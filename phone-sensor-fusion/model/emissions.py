@@ -64,18 +64,20 @@ def wheel_tables(p: dict, name: str) -> tuple[dict | None, bool]:
 
 def tone_ll(p: dict, f: dict) -> np.ndarray:
     """[T, N_V] log-likelihood of each speed from the audio's motor-tone lines."""
-    return _relative(comb.apply(p["tone"], f["tone_spec"], f["tone_f"], states.V_MOVING, frames.TONE_POOL_BINS))
+    spec = comb.steady_removed(f, "tone_spec")
+    return _relative(comb.apply(p["tone"], spec, f["tone_f"], states.V_MOVING, frames.TONE_POOL_BINS))
 
 
 def wheel_ll(p: dict, f: dict, phone_state_now: np.ndarray) -> np.ndarray:
     """[T, N_V] log-likelihood of each speed from the accelerometer's wheel-rotation
     lines; zero while the phone is being handled."""
     out = np.zeros((len(phone_state_now), states.N_V))
+    spec = comb.steady_removed(f, "accel_spec")  # over the whole recording, before picking frames
     for k, name in ((phone_state.RESTING, "resting"), (phone_state.HELD, "held")):
         tables, _ = wheel_tables(p, name)
         m = phone_state_now == k
         if tables and m.any():
-            out[m] = _relative(comb.apply(tables, f["accel_spec"][m], f["accel_f"], states.V_MOVING, frames.ACC_POOL_BINS))
+            out[m] = _relative(comb.apply(tables, spec[m], f["accel_f"], states.V_MOVING, frames.ACC_POOL_BINS))
     return out
 
 

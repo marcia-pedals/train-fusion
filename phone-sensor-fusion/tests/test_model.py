@@ -201,3 +201,24 @@ def test_comb_recovers_a_planted_partial():
 
 def test_isotonic():
     assert np.allclose(comb._isotonic(np.array([1.0, 3.0, 2.0, 4.0]), np.ones(4)), [1, 2.5, 2.5, 4])
+
+
+def test_steady_lines_removed():
+    """features/comb.py's background removal: a line that stays in one bin goes, after the
+    window has seen it, whether steady or flickering; one that moves keeps its level; nothing
+    is ever made louder."""
+    T, F = 60, 40
+    spec = np.zeros((T, F), np.float32)
+    spec[:, 5] = 12  # steady
+    spec[::2, 10] = 12  # on every other second
+    t = np.arange(T)
+    spec[t, 15 + t // 3] = 12  # moving one bin every 3 s (beyond the gap: survives)
+    for window, gap, stat in comb.BACKGROUND.values():
+        out = comb.subtract_background(spec, window, gap, stat)
+        assert (out <= spec + 1e-3).all() and (out >= 0).all()
+        late = slice(window + gap + 5, None)
+        assert out[late, 5].max() < 0.5
+        moving = out[t[late], 15 + t[late] // 3]
+        assert moving.min() > 11
+    p80 = comb.subtract_background(spec, *comb.BACKGROUND["tone_spec"])
+    assert p80[20:, 10].max() < 0.5  # the percentile removes the flicker; a mean would leave it

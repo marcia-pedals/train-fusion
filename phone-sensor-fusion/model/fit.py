@@ -386,11 +386,12 @@ def fit(frames: list[dict], labels: list[FrameLabels]) -> dict:
     vs = [np.nan_to_num(l.v) for l in labels]
     known = [l.confident & np.isfinite(l.v) for l in labels]
 
-    p["tone"] = comb.fit([f["tone_spec"] for f in frames], frames[0]["tone_f"], vs, known,
+    # the tables are fitted on what they are applied to: line spectra with steady lines taken out
+    p["tone"] = comb.fit([comb.steady_removed(f, "tone_spec") for f in frames], frames[0]["tone_f"], vs, known,
                          ratio_range=(12.0, 66.0), ratio_step=0.05)
     # wheel-rotation lines: one set of tables per phone state they can be seen in (a hand
     # damps and adds to what the phone feels, so the same line is fainter there)
-    p["wheel"] = {name: comb.fit([f["accel_spec"] for f in frames], frames[0]["accel_f"], vs,
+    p["wheel"] = {name: comb.fit([comb.steady_removed(f, "accel_spec") for f in frames], frames[0]["accel_f"], vs,
                                  [k & m for k, m in zip(known, masks)], ratio_range=(0.2, 1.38), ratio_step=0.0025)
                   for name, masks in (("resting", rest), ("held", held))}
     p["chime"] = {"open": fit_chime([f["open_chime"] for f in frames], labels, OPEN_CHIME),
