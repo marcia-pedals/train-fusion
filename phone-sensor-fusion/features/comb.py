@@ -136,3 +136,47 @@ def apply(p: dict | None, spec, f, v_grid, pooled_bins: int = 0) -> np.ndarray:
         zb = np.digitize(z[:, idx[ok]], Z_EDGES)
         out[:, ok] += table[vb[ok][None, :], zb]
     return out
+
+
+# What `steady_removed` takes out of each line spectrum before the tables see it: per bin, a
+# statistic of the excess power over the last WINDOW seconds, ending GAP seconds before the
+# frame. Without it, a steady line that isn't the train (a hum while the train stands, a
+# platform's tones, a hand's tremor) reads as motion at whatever speed puts a partial there,
+# for as long as it lasts, and nothing else in the model can outvote it.
+#   tone   the 80th percentile: removes a line that is there at least a quarter of the time,
+#          even one that flickers (a mean leaves half of such a line in), and ignores a
+#          second or two of a loud transient (a maximum would subtract a real tone for 10 s
+#          after one). Gap 3 s: the spectrum is pooled +-6 Hz, and under gentle traction
+#          the tone's first partial moves ~4 Hz/s, so the last two seconds still overlap
+#          this one's line and would take a slowly changing tone out with them.
+#   wheel  the mean. Gap 5 s: an accel frame's 5 s window is centred on it, so the four
+#          before it share samples with it.
+# A line at a steady speed (a cruise) is removed too: the dynamics carry the speed through
+# it. Leave-one-out against no subtraction: 90th-percentile leg distance error 11.1 -> 4.8 %
+# filtered, 4.2 -> 2.2 % smoothed; worst leg (smoothed) 304 -> 63 %.
+BACKGROUND = {"tone_spec": (10, 3, "p80"), "accel_spec": (10, 5, "mean")}  # window s, gap s, statistic
+
+
+def subtract_background(spec: np.ndarray, window: int, gap: int, stat: str) -> np.ndarray:
+    """[T, F] line prominence (dB above the spectral floor, features/frames.py) -> the same
+    with what was steady over the recent past taken out: per bin, the excess power over the
+    floor minus its mean (`stat` "mean") or a percentile ("p80") over the `window` frames
+    ending `gap` frames before (fewer at the start), clipped at 0, back to dB. Causal."""
+    e = np.maximum(10 ** (np.asarray(spec, dtype=np.float32) / 10) - 1, 0)
+    hi = np.maximum(np.arange(len(e)) - gap + 1, 0)  # the background of frame t is frames [hi - window, hi)
+    lo = np.maximum(hi - window, 0)
+    if stat == "mean":
+        c = np.r_[np.zeros((1, e.shape[1]), np.float64), np.cumsum(e, axis=0, dtype=np.float64)]
+        bg = (c[hi] - c[lo]) / np.maximum(hi - lo, 1)[:, None]
+    else:
+        q = float(stat.removeprefix("p"))
+        bg = np.zeros_like(e)
+        for t in np.flatnonzero(hi > 0):
+            bg[t] = np.percentile(e[lo[t]:hi[t]], q, axis=0)
+    return (10 * np.log10(1 + np.maximum(e - bg, 0))).astype(spec.dtype)
+
+
+def steady_removed(f: dict, key: str) -> np.ndarray:
+    """A recording's `tone_spec` or `accel_spec` (features/frames.py) as the tables are
+    fitted on and applied to: with BACKGROUND taken out."""
+    return subtract_background(f[key], *BACKGROUND[key])

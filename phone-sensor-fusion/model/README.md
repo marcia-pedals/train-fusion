@@ -36,7 +36,7 @@ Measurements, all conditionally independent given the state:
 | measurement | depends on | form | used when |
 |---|---|---|---|
 | door-open / door-close chime presence | mode | 3 categories × (in that chime's mode / not) | always |
-| audio line spectrum | speed | `features/comb.py` tables at the motor-tone partials, scaled per second so that it only says *which* speed, never *whether* moving | always |
+| audio line spectrum | speed | `features/comb.py` tables at the motor-tone partials, scaled per second so that it only says *which* speed, never *whether* moving; on the spectrum with its steady lines taken out (`features/README.md`) | always |
 | accelerometer line spectrum | speed | same, wheel-rotation partials; tables per phone state (borrowed from the other state if the training data had none) | phone resting or held |
 | rumble level | speed (0 = standing) | Gaussian around a learned curve, plus a flat floor for levels that fit nothing | always |
 | vibration levels (2 bands) | speed | same, separate curves for resting and held | phone resting or held |
