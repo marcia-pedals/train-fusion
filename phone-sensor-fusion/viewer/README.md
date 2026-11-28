@@ -1,6 +1,6 @@
 # Viewer
 
-A local web app over what the pipeline writes. Three pages:
+A local web app over what the pipeline writes. Four pages:
 
 - **Results** (`#/results?run=&vs=`): the evaluation's tables (`../model/evaluate.py`,
   `../model/schemas.py`), one ride or one leg per row, to search and sort; "Columns" picks
@@ -43,6 +43,14 @@ A local web app over what the pipeline writes. Three pages:
   plot puts a cursor at that speed on all of them and reads every table there in the row
   above. Runs from before the current dynamics have none to show.
 
+- **Offsets** (`#/offsets?run=&ride=&sensor=`, not linked from anywhere yet): how well the
+  gyro (yaw rate against the track's curvature) and the barometer (against its elevation) fit
+  the map if the phone were further north or south than the labels put the train
+  (`../model/offset_view.py`), scored with the localiser's own terms. One curve per ride,
+  coloured by direction and named at its best offset, and a table of each ride's best offset
+  per sensor with the offsets within 2 of it; click a ride for the same per leg. "gyro +
+  baro", "gyro", "baro" pick the term. For runs from before it: `python -m model.offset_view RUN`.
+
 React + TypeScript, built and served by Vite. Local only: what it shows names recordings,
 so it is never built for or deployed anywhere.
 
@@ -70,7 +78,8 @@ finishes.
   last stations, from the recording id and the labelled legs).
 - `src/components/Tooltip.tsx`: the app's tooltip; give any element a `data-tip` (not a
   `title`).
-- `src/dynamics/DynamicsPage.tsx`: the dynamics page (SVG).
+- `src/dynamics/DynamicsPage.tsx`: the dynamics page (SVG); `src/offsets/OffsetsPage.tsx`: the offsets page;
+  `src/lib/plot.ts`: what their plots share.
 - `src/results/`: the page, its table (TanStack Table: sorting), the column list
   (`columns.ts`: header, format, and when a value shows amber or red) and the menu that
   hides columns (`ColumnPicker.tsx`).

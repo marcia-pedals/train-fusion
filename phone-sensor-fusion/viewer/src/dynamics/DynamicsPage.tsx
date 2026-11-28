@@ -2,9 +2,10 @@
 // regime (braking / coasting / accelerating at part or full traction) and per speed, how the
 // speed changes over the next second and how likely the regime is to change, against the
 // labelled seconds they were fitted from. #/dynamics?run=<name>; the newest run by default.
-import {useEffect, useMemo, useRef, useState, type ReactNode} from "react";
+import {useEffect, useMemo, useState, type ReactNode} from "react";
 import {loadJson, useLoad} from "../lib/data";
 import {readHash, replaceHash} from "../lib/hash";
+import {lin, pathOf, ticks, useWidth} from "../lib/plot";
 import {loadRuns, runBase, runLabel, type RunMeta} from "../lib/runs";
 
 interface Dynamics {
@@ -53,27 +54,6 @@ function summarise(d: Dynamics) {
     return {mean: pn.reduce((a, x, s) => a + x * steps[s], 0), lo: quantile(pn, (1 - BAND) / 2), hi: quantile(pn, (1 + BAND) / 2)};
   }));
 }
-
-function useWidth<T extends HTMLElement>() {
-  const ref = useRef<T>(null);
-  const [w, setW] = useState(900);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => setW(el.clientWidth));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-  return [ref, w] as const;
-}
-
-const lin = (d0: number, d1: number, r0: number, r1: number) => (x: number) => r0 + ((x - d0) / (d1 - d0)) * (r1 - r0);
-const ticks = (lo: number, hi: number, step: number) => {
-  const out = [];
-  for (let x = Math.ceil(lo / step) * step; x <= hi + 1e-9; x += step) out.push(+x.toFixed(6));
-  return out;
-};
-const pathOf = (xs: number[], ys: number[]) => xs.map((x, i) => `${i ? "L" : "M"}${x.toFixed(1)},${ys[i].toFixed(1)}`).join("");
 
 interface Frame { w: number; h: number; x: (v: number) => number; y: (a: number) => number }
 

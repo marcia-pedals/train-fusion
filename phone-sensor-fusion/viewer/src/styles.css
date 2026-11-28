@@ -269,3 +269,11 @@ table.results.vs tfoot tr:first-child td { bottom: 42px; }
 .dyn-legend .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--muted); opacity: .6; }
 .dyn-legend .ln { width: 16px; height: 2px; background: var(--muted); }
 .dyn-legend .bd { width: 16px; height: 10px; border-radius: 2px; background: var(--muted); opacity: .25; }
+
+/* the offsets page (also uses the dynamics page's plot styles) */
+.off-intro { max-width: 760px; margin: 10px 20px 4px; color: var(--muted); }
+.off-note { margin: 6px 0 0; font-size: 11px; color: var(--muted); }
+table.off-table { width: auto; margin-top: 8px; }
+table.off-table tbody tr { cursor: pointer; }
+table.off-table thead th { position: static; }
+table.off-table tbody tr.selected td { background: var(--accent-soft); }
