@@ -17,9 +17,14 @@ Transitions (per second):
 - moving: the next second's regime is drawn from P(regime | regime, speed), then the speed
   changes by a step drawn from P(step | that regime, speed); a step that reaches 0 means
   stopping. Both are tables per speed, learned from the speed labels (below);
-- standing: leave each mode with probability 1 / (its mean duration, learned); from
+- standing: leave each mode with probability 1 / (its mean duration); from
   "stopped, doors closed" pull away accelerating (at part or full traction, as often as
-  the labels do), with a positive step;
+  the labels do), with a positive step. The chimes' durations are learned; the three
+  waits (before the doors open, doors open, after they close) are set to a mean of 1200 s
+  (`fit.LONG_WAIT_S`). A train can be held for many minutes, and with the learned means
+  (2-21 s) every second of a long hold counted against standing: one that the sensors can't
+  tell from slow motion (phone in a hand) read as moving. At 1200 s a waiting second costs
+  ~0.001 nats, and ending the wait ~7 nats once, which a chime or a departure pays easily;
 - rare escapes: pull away again without the doors having opened (1 %/s), doors re-open
   (0.2 %/s), and from *any* state straight into the door-open chime (10⁻⁶/s). The last one
   is what lets a chime override a wrong belief.
@@ -39,7 +44,7 @@ Measurements, all conditionally independent given the state:
 | audio line spectrum | speed | `features/comb.py` tables at the motor-tone partials, scaled per second so that it only says *which* speed, never *whether* moving; on the spectrum with its steady lines taken out (`features/README.md`) | always |
 | accelerometer line spectrum | speed | same, wheel-rotation partials; tables per phone state (borrowed from the other state if the training data had none) | phone resting or held |
 | rumble level | speed (0 = standing) | Gaussian around a learned curve, plus a flat floor for levels that fit nothing | always |
-| vibration levels (2 bands) | speed | same, separate curves for resting and held | phone resting or held |
+| vibration levels (2 bands) | speed | same | phone resting (in a hand they measure the hand: on the held curves, fitted, a still hand read like a train at 30 m/s) |
 | along-track acceleration | the speed *change* over the second | Gaussian around sign × Δv + offset, with an outlier share; multiplies the transition | phone resting |
 
 The Gaussian level terms are raised to a power < 1 (1 ÷ the autocorrelation time of their
@@ -99,7 +104,12 @@ The travel heading comes from the phone's attitude and the along-track axis, and
 sign of the along-track acceleration (which end of the axis faces forward); that still
 comes from layer 1's regression. Where the regression can't tell (a short or quiet
 stretch) and the recording has an attitude, the sign is taken from that stretch's heading
-agreeing with the others: a train doesn't turn round mid-ride.
+agreeing with the others: a train doesn't turn round mid-ride. Its offset then comes from
+the median of (acceleration − sign × speed change) over the stretch, re-estimated once
+after a pass with that stretch's acceleration in. The failed regression's intercept would
+be about 0, because `a_long` averages to 0 over its stretch by construction. A train
+standing still reads minus the stretch's mean acceleration, up to 0.2 m/s² on a stretch
+that spans a departure.
 
 Not every door opening layer 1 finds is a stop at a station: a misheard chime, or the
 doors reopened during a hold. Each opening may be false (prior 5 % each, so a run of them
@@ -153,7 +163,7 @@ checked in. The leave-one-out fits are named after recordings, so they go to
 `data/phone-sensor-fusion/params/without-<id>.json` instead.
 
 Set by hand rather than learned (each is a named constant with its reason next to it): the
-escape probabilities, the outlier shares and floors, the station layer's distance, yaw,
+escape probabilities, the mean length of a wait at a stop, the outlier shares and floors, the station layer's distance, yaw,
 heading and barometer sds and weights, the chime pseudo-count.
 
 Two things in the fitting are less clean than they look:

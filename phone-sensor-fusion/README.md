@@ -26,9 +26,12 @@ barometer when a recording has them.
 - **Wheel-rotation lines with the phone in a hand** use held tables fitted on the hand-held
   rides (two so far). Left out of training, one of them leaves too little held data, and its
   fold borrows tables from resting phones, which hurts it in cross-validation.
-- **A long stand with the phone in a hand** can read as creeping at a few m/s (ride J's
-  longest hold: about 7.5 m/s for over two minutes, which makes that leg 60-80 % long). The
-  motor tone says nothing below 10 m/s, and nothing else tells standing from slow enough.
+- **A long stand with the phone in a hand** can still read as creeping at a few m/s (ride J's
+  longest hold: about 3.4 m/s, up to 8, for most of the three minutes in a hand, which makes
+  that leg about 40 % long; it was 7.5 m/s and 75 % before the waits got a 1200 s mean and
+  the vibration levels stopped counting in a hand). The motor tone says nothing below
+  10 m/s, and its lines and the wheel lines pick up speech and handling: nothing tells
+  standing from slow enough.
 - **A leg with nothing to read the speed from** (no motor tone in view, as on ride J's leg
   after its long hold) runs at the dynamics' cruise, which can be far too fast; it then
   meets the stop from a speed no likely braking curve gets down from, and jumps to rest at

@@ -10,7 +10,11 @@ and offset per stretch of resting phone, so:
      nuisance parameters);
   3. infer again with the acceleration included (and repeat 2-3 once to refine the offset).
   4. if the recording has iOS's attitude: a stretch too short or too quiet for step 2 to
-     tell the sign gets it from its compass heading agreeing with the other stretches.
+     tell the sign gets it from its compass heading agreeing with the other stretches, and
+     its offset from the median residual with the slope held at that sign (the failed fit's
+     intercept is the stretch's mean acceleration reading, which is 0 by construction:
+     features/motion.py takes gravity as the stretch's mean, and with it the train's mean
+     acceleration over the stretch, so standing reads minus that, not 0).
 
 Everything in a pass is exact HMM inference (model/hmm.py). `v_filt` uses only the past
 (what an online filter would report at that moment, given the stretch parameters);
@@ -82,22 +86,22 @@ def _circ_mean(deg):
     return np.degrees(np.arctan2(np.sin(r).mean(), np.cos(r).mean())) % 360
 
 
-def _signs_from_heading(mo: dict, sign: np.ndarray, info: list) -> bool:
+def _signs_from_heading(mo: dict, sign: np.ndarray, info: list) -> list[int]:
     """A train doesn't turn round mid-ride: where the regression could not tell which way
     the phone points in a stretch, take the sign that makes its travel heading agree
-    (within 90 degrees) with the stretches where it could. Returns whether anything changed."""
+    (within 90 degrees) with the stretches where it could. Returns the stretches it set."""
     known = [s for s in range(len(sign)) if sign[s]]
     if not known:
-        return False
+        return []
     ref = _circ_mean(np.concatenate([(mo["axis_heading"][mo["stretch"] == s] + (180 if sign[s] > 0 else 0)) for s in known]))
-    changed = False
+    changed = []
     for s in range(len(sign)):
         if sign[s] == 0:
             h = _circ_mean(mo["axis_heading"][mo["stretch"] == s])
             off = abs((h - ref + 180) % 360 - 180)
             sign[s] = -1.0 if off < 90 else 1.0
             info[s]["sign"], info[s]["sign_from"] = float(sign[s]), "heading"
-            changed = True
+            changed.append(s)
     return changed
 
 
@@ -143,8 +147,19 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
                 info.append({"t0": int(np.flatnonzero(m)[0]), "t1": int(np.flatnonzero(m)[-1]) + 1,
                              "sign": float(sign[s]), "offset": float(off), "slope": float(slope)})
             gamma, alpha, loglik = hmm.forward_backward(log_b, trans, prior)
-        if "axis_heading" in mo:
-            _signs_from_heading(mo, sign, info)
+        if "axis_heading" in mo and (fallback := _signs_from_heading(mo, sign, info)):
+            # their offsets: the fit with the slope held at the sign, by the median, not the
+            # mean (the mean comes down to the speeds at the stretch's two ends, while standing
+            # and steady seconds all read the offset directly); first from a pass without
+            # their acceleration, then once more from a pass with it
+            for k in range(2):
+                if k:
+                    gamma, alpha, loglik = hmm.forward_backward(log_b, trans, prior)
+                dv = np.r_[np.diff(gamma @ states.V), 0.0] / states.DT
+                for s in fallback:
+                    m = (mo["stretch"] == s) & np.isfinite(mo["a_long"])
+                    offset[s] = np.median(mo["a_long"][m] - sign[s] * dv[m])
+                    info[s]["offset"] = float(offset[s])
     msgs = hmm.messages(log_b, trans, prior)
     gamma, alpha, loglik = msgs.gamma, msgs.alpha, msgs.loglik
     travel = np.full(T, np.nan)
