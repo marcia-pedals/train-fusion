@@ -16,6 +16,13 @@ and computed when needed. Each module's docstring has the details; the essential
 **Door chimes** (`frames.py`). A partial is present if its band is ≥ 12 dB above the
 spectrum 100–400 Hz to either side; a chime is present if two of its three partials are.
 The measurement is the fraction of the second for which that holds.
+A door-open frame doesn't count if 1100 and 3300 Hz are also present: a 1100 Hz tone's even
+harmonics land on all three open-chime partials (on ride J, a short tone while braking into a
+stop, which the filter took for doors opening at 28 m/s). The chime has nothing at the odd
+multiples of 1100 Hz: over every labelled open chime, 1100 Hz is at most 13 dB above its
+neighbours and 3300 Hz at most 4.5 dB, against 51 and 28 dB in that tone. The veto takes out 3
+of the 35,000 frames inside labelled chimes. Leave one out: ride J's live localiser lost
+433 → 386 s; no other ride moves by more than 0.2 points.
 
 **Line spectra** (`frames.py`). Power spectrum in dB minus its running median over frequency
 (±80 Hz for audio, ±1.5 Hz for the accelerometer): the smooth spectrum shape goes, narrow
