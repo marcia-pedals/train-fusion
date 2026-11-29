@@ -69,7 +69,7 @@ rides = Table("rides", "One row per test ride.", _RIDE_KEY + [
     col("stops", "i64", "labelled stops"),
     col("legs", "i64", "labelled legs (rows in legs)"),
     col("moving_s", "f64", "from leaving the first labelled stop to the end of the last labelled stop", "s"),
-    # the localiser run causally (stations.localise(causal=True)): at each door opening, on the
+    # the localiser run causally (stations.localise(causal=True)): at each stop, on the
     # speeds smoothed over everything up to it
     col("loc_filt_time_to_fix_s", "f64?",
         "from leaving the first labelled stop until the causal localiser first gives the true last station and "
@@ -81,15 +81,17 @@ rides = Table("rides", "One row per test ride.", _RIDE_KEY + [
         "from leaving the first labelled stop to the end of the last, total time the causal localiser's most probable "
         "station and direction is above fix_p (meta.json) and wrong: what the app would show as a confident wrong "
         "place", "s"),
-    col("loc_filt_openings", "i64", "door openings the causal localiser was given (onsets in the filtered modes)"),
-    # the localiser's most likely path over the whole ride (stations.localise(), Localisation.path):
-    # one explanation of every door opening at once
-    col("loc_ml_stops_missing", "i64",
-        "labelled stops where the localiser's most likely path has no stop within the stop's window"),
-    col("loc_ml_stops_spurious", "i64",
-        "stops in the localiser's most likely path where there was no labelled stop: outside every labelled stop's "
-        "window (between the first and the last), or a second stop within a labelled stop's window"),
-    col("loc_ml_openings", "i64", "door openings the localiser was given (onsets in the first layer's Viterbi path)"),
+    col("loc_filt_stops", "i64", "stops the causal localiser was given (the first door chime, then stands in the filtered modes, stations.stops)"),
+    # the localiser in hindsight, given the whole ride (stations.localise()), and its most likely
+    # path (Localisation.path):
+    # one explanation of every stop it is given at once
+    col("loc_hindsight_stops_missing", "i64",
+        "labelled stops where the hindsight localiser's most likely path has no stop within the stop's window (the first's "
+        "from the start of the recording, the last's to its end)"),
+    col("loc_hindsight_stops_spurious", "i64",
+        "stops in the hindsight localiser's most likely path where there was no labelled stop: outside every labelled stop's "
+        "window, or a second stop within a labelled stop's window"),
+    col("loc_hindsight_stops", "i64", "stops the hindsight localiser was given (the first door chime, then stands in the smoothed modes, stations.stops)"),
     # summaries of the ride's legs
     col("filt_dist_err_mean_abs", "f64?",
         "mean over the ride's legs of the relative error of each leg's distance from the filtered speeds (each second's "

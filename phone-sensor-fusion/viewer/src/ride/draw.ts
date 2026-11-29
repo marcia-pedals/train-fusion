@@ -1,6 +1,6 @@
 // Drawing the ride page's tracks on a canvas, for a view of recording time.
 import type {DoorEvent, View} from "./types";
-import {xOf} from "./timeline";
+import {cssVar, xOf} from "./timeline";
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -63,6 +63,40 @@ export function drawEvents(ctx: Ctx, w: number, h: number, v: View, events: Door
     ctx.moveTo(x, 0);
     ctx.lineTo(x, h);
     ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** An x at each of `ts` (frames: at the start of the frame), across the middle of the track,
+ *  and `between[k]`, if given, centred between ts[k] and ts[k + 1]: as is, or without its
+ *  unit (after the last space) if that doesn't fit, or not at all. */
+export function drawCrosses(ctx: Ctx, w: number, h: number, v: View, ts: number[], color: string,
+                            between?: (string | null)[], textColor = color) {
+  const r = Math.min(5, h / 2 - 2), y = h / 2;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.75;
+  ctx.beginPath();
+  for (const t of ts) {
+    if (t < v.t0 || t > v.t1) continue;
+    const x = xOf(t, v, w);
+    ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r);
+    ctx.moveTo(x - r, y + r); ctx.lineTo(x + r, y - r);
+  }
+  ctx.stroke();
+  if (between) {
+    ctx.fillStyle = textColor;
+    ctx.font = "11px " + cssVar("--sans");
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (let k = 0; k + 1 < ts.length; k++) {
+      const text = between[k];
+      if (text == null || ts[k + 1] < v.t0 || ts[k] > v.t1) continue;
+      const x0 = xOf(ts[k], v, w), x1 = xOf(ts[k + 1], v, w), room = x1 - x0 - 2 * r - 6;
+      const short = text.includes(" ") ? text.slice(0, text.lastIndexOf(" ")) : text;
+      const fit = [text, short].find((s) => ctx.measureText(s).width <= room);
+      if (fit) ctx.fillText(fit, (x0 + x1) / 2, y);
+    }
   }
   ctx.restore();
 }

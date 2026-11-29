@@ -231,3 +231,31 @@ def test_reanchor_is_the_only_way_from_moving_into_the_chime():
     with_, quiet = emissions.transition(p), emissions.transition(p, reanchor=False)
     assert np.allclose(quiet.sum(axis=1), 1)
     assert (with_[states.N_STOPPED:, CHIME] > 0).all() and (quiet[states.N_STOPPED:, CHIME] == 0).all()
+
+
+def test_stops_start_at_a_chime_then_are_stands_after_a_leg():
+    from types import SimpleNamespace
+    from labels.frames import CLOSE_CHIME, MOVING, OPEN, OPEN_CHIME, POST, PRE
+    from model.stations import STAND_AFTER_MOVING_S as L, STAND_MIN_S as S, stops
+    path = ([PRE] * S + [MOVING] * L + [POST] * S         # on the platform, before any chime: none
+            + [OPEN_CHIME] * 2 + [OPEN] * S               # the chime: the first stop, and its stand isn't another
+            + [MOVING] * L + [POST] * (S - 1)             # too short a stand: none
+            + [MOVING] * L + [PRE, OPEN, MOVING, OPEN, CLOSE_CHIME] + [POST] * S  # a blip of moving restarts the count: one
+            + [MOVING] * (L - 1) + [POST] * S             # too short a leg: none
+            + [MOVING] * L + [CLOSE_CHIME] * S)           # whatever the doors do: one
+    T = len(path)
+    a = 2 * S + L
+    f = {"open_chime": np.zeros(T), "close_chime": np.zeros(T)}
+    f["close_chime"][S + 3] = 0.5  # a short tone on the platform doesn't start it
+    f["open_chime"][a:a + 2] = 0.6  # heard 1.2 s over two seconds: starts at the second
+    t1 = a + 2 + S + L + S - 1 + L
+    t2 = t1 + 5 + S + L - 1 + S
+    want = [a + 1, t1 + 3 + S - 1, t2 + L + S - 1]
+    res = SimpleNamespace(path_mode=np.array(path), mode_p=np.eye(6)[path], mode_p_filt=np.eye(6)[path])
+    for causal in (False, True):
+        assert stops(res, f, causal).tolist() == want
+    # the recording ends during a stand that would have counted: at its last frame
+    cut = SimpleNamespace(path_mode=np.array(path[:-1]), mode_p=np.eye(6)[path[:-1]], mode_p_filt=np.eye(6)[path[:-1]])
+    assert stops(cut, {k: x[:-1] for k, x in f.items()}, False).tolist() == want[:-1] + [T - 2]
+    # no chime, no stops
+    assert stops(res, {k: np.zeros(T) for k in f}, False).tolist() == []

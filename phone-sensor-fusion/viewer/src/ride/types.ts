@@ -45,8 +45,21 @@ export interface RideMeta {
     loc_p_true: number[]; loc_p_best: number[];
     loc_p_wrong?: number[];  // the most probable (station, direction) that isn't the truth; absent in older runs
     phone: number[];  // the most likely phone state (index into phone_states)
+    // fraction of each second the door-open / door-close chime is heard (features/frames.py); absent in older runs
+    open_chime?: number[]; close_chime?: number[];
   };
-  loc_openings: number[];
+  chime_edges?: number[];  // where the model cuts the chime fractions into categories (fit.CHIME_EDGES)
+  // the stops the live localiser is given (stations.stops, from the filtered modes); older
+  // runs have loc_openings instead (door openings, as it was then given)
+  loc_stops?: number[]; loc_openings?: number[];
+  loc_stops_hindsight?: number[];  // ... and the hindsight one's (from the smoothed modes); absent in older runs
+  // the distance (m) each is given between each two stops in a row (between k and k + 1
+  // at k); absent in older runs
+  loc_stops_m?: number[]; loc_stops_hindsight_m?: number[];
+  // the stops the labels make under the same rule, with the distance (m) from the one
+  // before (map distance between labelled stops, else the labelled speed summed; null: the
+  // first, or unknown); absent in older runs
+  true_stops?: {t: number; m: number | null}[];
   // the live localiser's best guess through the ride: stretches [t0, t1) of one guess and
   // one status (confident: confidently wrong); absent in older runs
   loc_guesses?: {t0: number; t1: number; station: string; dir: "south" | "north"; status: "right" | "wrong" | "confident"}[];

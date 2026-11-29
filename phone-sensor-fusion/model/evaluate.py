@@ -20,17 +20,18 @@ end stop's door opening, which is what the causal localiser is given for it.
 
 Per ride:
   the causal localiser (stations.localise(causal=True), on speeds smoothed up to each
-  opening): its belief, after each door opening
-  it is given, about the station and direction of the last real stop (Localisation.now_filt);
-  the truth is the last labelled stop's station and the ride's direction (within PAD_S either
-  side of a labelled door opening, the stops before and after it both count). Time to fix: from
+  stop): its belief, after each stop
+  it is given (stations.stops), about the station and direction of the last real stop (Localisation.now_filt);
+  the truth is the last labelled stop's station and the ride's direction (while the ride is
+  at a stop, from its first labelled time to its last, that stop and the one before both
+  count: the localiser hears of a stop some time into it). Time to fix: from
   leaving the first labelled stop until that belief puts FIX_P on the truth. Lost: after
   that, the seconds it is below LOST_P. Confidently wrong: the seconds its most probable
   station and direction are above FIX_P and not the truth (the app then shows a wrong place
-  as "confident"). The belief only changes at door openings for now.
-  the localiser's most likely path given the whole ride (stations.localise(),
-  Localisation.path): which door openings it takes for stops, all at once, against the
-  labelled stops.
+  as "confident"). The belief only changes at its stops for now.
+  the localiser in hindsight, given the whole ride (stations.localise(): stops and legs from
+  the smoothed belief), and its most likely path (Localisation.path): which of its stops it
+  takes for real ones, all at once, against the labelled stops.
 """
 
 from __future__ import annotations
@@ -110,31 +111,29 @@ def _p_true(loc: stations.Localisation, stops: list[load.Stop], T: int, wrong: n
     above FIX_P and not the truth: where the app would show a wrong place as confident.
     `best` ([T] float), if given, gets the probability of that most probable one, and
     `best_place` ([T, 2] int) its station index (maps/track.py) and direction (0 south,
-    1 north); -1 before the first opening. `best_wrong` ([T] bool), if given, is set where
+    1 north); -1 before the first stop. `best_wrong` ([T] bool), if given, is set where
     that most probable one is not the truth, however probable. `top_wrong` ([T] float), if
     given, gets the probability of the most probable (station, direction) that is not the
     truth."""
     tr = trackmod.load()
     s_of = load.station_s()
     d_true = 0 if s_of[stops[-1].station] > s_of[stops[0].station] else 1  # 0: station index increasing
-    switch = np.array([_anchor(st) for st in stops])
+    # each stop's labelled span: from its first labelled time to its last
+    span = np.array([(_times(st).min(), _times(st).max()) for st in stops])
     idx = [tr.stations.index(st.station) for st in stops]
     t = np.arange(T) + 0.5
-    k = np.searchsorted(switch, t, side="right") - 1  # last labelled stop at t (-1: none yet)
-    j = np.searchsorted(loc.t_stop, np.arange(T), side="right") - 1  # last opening given by frame t
+    k = np.searchsorted(span[:, 0], t, side="right") - 1  # last labelled stop at t (-1: none yet)
+    j = np.searchsorted(loc.t_stop, np.arange(T), side="right") - 1  # last stop given by frame t
     p = np.zeros(T)
     for tt in range(T):
         if j[tt] < 0:
             continue
         now = loc.now_filt[j[tt]]
-        # Within PAD_S of a labelled door opening, either side, the stop before it and the
-        # stop it opens are both right: the model's own opening may come a little later
-        # (it is still waiting) or a little earlier (it heard the chime first).
+        # At a stop, it and the one before are both right: the localiser hears of a stop
+        # some time into it (stations.stops).
         right = {k[tt]}
-        if k[tt] >= 0 and t[tt] < switch[k[tt]] + PAD_S:
+        if k[tt] >= 0 and t[tt] < span[k[tt], 1]:
             right.add(k[tt] - 1)
-        if k[tt] + 1 < len(stops) and t[tt] >= switch[k[tt] + 1] - PAD_S:
-            right.add(k[tt] + 1)
         p[tt] = max((now[idx[i], d_true] for i in right if i >= 0), default=0.0)
         a, d = np.unravel_index(np.argmax(now), now.shape)
         if best is not None:
@@ -181,7 +180,7 @@ def ride(res: Result, f: dict, lab: FrameLabels, stops: list[load.Stop], leg_row
     p = _p_true(loc_c, stops, T, wrong, best, best_place, best_wrong, top_wrong)
     if trace is not None:
         trace.update(p_true=p, p_best=best, p_top_wrong=top_wrong, best_place=best_place, best_wrong=best_wrong,
-                     wrong=wrong, openings=loc_c.t_stop)
+                     wrong=wrong, stops=loc_c.t_stop, stops_m=loc_c.leg_m)
     row["loc_filt_confident_wrong_s"] = float(np.sum(wrong[t_move0:t_end]))
     fixed = np.flatnonzero(p[t_move0:t_end] >= FIX_P)
     if len(fixed):
@@ -190,11 +189,13 @@ def ride(res: Result, f: dict, lab: FrameLabels, stops: list[load.Stop], leg_row
         row["loc_filt_lost_s"] = float(np.sum(p[t_fix:t_end] < LOST_P))
     else:
         row["loc_filt_time_to_fix_s"] = row["loc_filt_lost_s"] = None
-    row["loc_filt_openings"] = len(loc_c.t_stop)
+    row["loc_filt_stops"] = len(loc_c.t_stop)
 
     loc = stations.localise(res, f)
-    row.update(_stop_scores(loc.t_stop[loc.path >= 0], stops))
-    row["loc_ml_openings"] = len(loc.t_stop)
+    if trace is not None:
+        trace.update(stops_hindsight=loc.t_stop, stops_hindsight_m=loc.leg_m)
+    row.update(_stop_scores(loc.t_stop[loc.path >= 0], stops, T))
+    row["loc_hindsight_stops"] = len(loc.t_stop)
 
     for name in ("filt", "live", "smooth"):
         err = [abs(r[f"{name}_dist_err"]) for r in leg_rows]
@@ -205,17 +206,21 @@ def ride(res: Result, f: dict, lab: FrameLabels, stops: list[load.Stop], leg_row
     return row
 
 
-def _stop_scores(t_real: np.ndarray, stops: list[load.Stop]) -> dict:
-    """The localiser's stops (frames of the openings its most likely path takes for stops)
-    against the labelled ones. Every labelled stop counts, whether or not the measurements
-    could show it."""
+def _stop_scores(t_real: np.ndarray, stops: list[load.Stop], T: int) -> dict:
+    """The localiser's real stops (frames of the stops its most likely path takes for real)
+    against the labelled ones, each in its window (_window), except that the first stop's
+    reaches back to the start of the recording and the last's on to its end: before
+    boarding and after getting off, the phone is at those stations. Every labelled stop
+    counts, whether or not the measurements could show it."""
     t = t_real + 0.5
     windows = [_window(st) for st in stops]
+    windows[0] = (0, windows[0][1])
+    windows[-1] = (windows[-1][0], T)
     inside = [(t >= w0) & (t < w1) for w0, w1 in windows]
     in_any = np.any(inside, axis=0) if len(t) else np.zeros(0, bool)
     between = (t >= windows[0][0]) & (t < windows[-1][1])
-    return {"loc_ml_stops_missing": int(sum(not w.any() for w in inside)),
-            "loc_ml_stops_spurious": int(sum(max(int(w.sum()) - 1, 0) for w in inside) + np.sum(between & ~in_any))}
+    return {"loc_hindsight_stops_missing": int(sum(not w.any() for w in inside)),
+            "loc_hindsight_stops_spurious": int(sum(max(int(w.sum()) - 1, 0) for w in inside) + np.sum(between & ~in_any))}
 
 
 def _nan_to_none(row: dict) -> dict:
@@ -229,4 +234,4 @@ def summary_line(r: dict) -> str:
             f"  stops missed {r['filt_missed_stops']:.2f}/{r['smooth_missed_stops']:.2f}"
             f" false {r['filt_false_stops']:.2f}/{r['smooth_false_stops']:.2f} (filt/smooth, expected)"
             f"  localiser: fix after {fix}{lost};"
-            f" most likely path: stops missing {r['loc_ml_stops_missing']}/{r['stops']}, spurious {r['loc_ml_stops_spurious']}")
+            f" hindsight: stops missing {r['loc_hindsight_stops_missing']}/{r['stops']}, spurious {r['loc_hindsight_stops_spurious']}")

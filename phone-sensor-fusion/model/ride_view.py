@@ -8,7 +8,12 @@ shared by every run, in data/phone-sensor-fusion/rides/<id>/:
                    states.REGIMES), the most likely (Viterbi) path's mode, regime and
                    speed, the causal localiser's
                    belief about the truth, and its best guess through the ride, right,
-                   wrong or confidently wrong), the labelled door events and stops, where the
+                   wrong or confidently wrong), the stops the localiser is given
+                   (stations.stops; live: from the filtered modes; hindsight: from the
+                   smoothed ones) and the distance it is given between each two, the
+                   stops the labels make under the same rule and the distance between
+                   each two,
+                   the labelled door events and stops, where the
                    audio is, and how to read the binary files (spec and accel: in the shared folder)
   speed_filt.bin, speed_smooth.bin
                    the belief over speed per second, filtered and smoothed, uint8
@@ -40,9 +45,9 @@ from common.dsp import spectrogram_db
 from common.recording import Recording
 from features import frames, phone_state
 from labels import load
-from labels.frames import FrameLabels, MODE_NAMES
+from labels.frames import CLOSE_CHIME, MOVING, OPEN_CHIME, UNKNOWN, FrameLabels, MODE_NAMES
 from maps import track as trackmod
-from model import emissions, states
+from model import emissions, fit, states, stations
 from model.infer import Result
 
 SPEC_FPS, SPEC_NWIN, SPEC_FMAX = 10, 1024, 5000.0
@@ -75,7 +80,7 @@ def _over_regimes(post: np.ndarray) -> np.ndarray:
 def _guesses(place: np.ndarray, best_wrong: np.ndarray, wrong: np.ndarray) -> list[dict]:
     """The causal localiser's best guess through the ride, as stretches [t0, t1) of one
     (station, direction) and one status: "right", "wrong" (not the truth) or "confident"
-    (confidently wrong, evaluate.FIX_P). Nothing before its first door opening."""
+    (confidently wrong, evaluate.FIX_P). Nothing before its first stop."""
     stations = trackmod.load().stations
     out = []
     for t in np.flatnonzero(place[:, 0] >= 0):
@@ -86,6 +91,46 @@ def _guesses(place: np.ndarray, best_wrong: np.ndarray, wrong: np.ndarray) -> li
             out[-1]["t1"] = int(t) + 1
         else:
             out.append({"t0": int(t), "t1": int(t) + 1, **g})
+    return out
+
+
+def _true_stops(lab: FrameLabels, stops: list[load.Stop]) -> list[dict]:
+    """The stops the labels make under the localiser's own rule (stations.stops): from the
+    first labelled door chime, then each labelled stand of STAND_MIN_S after moving for
+    STAND_AFTER_MOVING_S. Each with the distance (m) from the one before (None for the
+    first): the map distance if both are at labelled stops (within one's labelled times;
+    the first's reaching back to the start of the recording, the last's on to its end),
+    else the labelled speed summed between them, if it is labelled throughout."""
+    T = len(lab.mode)
+    chime = {"open_chime": (lab.mode == OPEN_CHIME).astype(float), "close_chime": (lab.mode == CLOSE_CHIME).astype(float)}
+    # standing: a labelled mode other than moving; where the mode isn't labelled, the
+    # labelled speed; where neither is, as the second before
+    stand = np.zeros(T, bool)
+    for t in range(T):
+        if lab.mode[t] != UNKNOWN:
+            stand[t] = lab.mode[t] != MOVING
+        elif np.isfinite(lab.v[t]):
+            stand[t] = lab.v[t] < 0.5
+        else:
+            stand[t] = stand[t - 1] if t else True
+    ts = stations.stops_from(stations.start(chime), stand)
+    s_of = load.station_s()
+    spans = []
+    for st in stops:
+        x = np.array([st.t_arrive, st.t_open, st.t_open_end, st.t_close, st.t_close_end, st.t_depart])
+        x = x[np.isfinite(x)]
+        spans.append([x.min(), x.max()])
+    if spans:
+        spans[0][0], spans[-1][1] = 0, T
+    at = [next((st.station for st, (a, b) in zip(stops, spans) if a <= t + 0.5 <= b), None) for t in ts]
+    out = []
+    for k, t in enumerate(ts):
+        m = None
+        if k and at[k] is not None and at[k - 1] is not None:
+            m = round(abs(s_of[at[k]] - s_of[at[k - 1]]), 1)
+        elif k and np.isfinite(lab.v[ts[k - 1]:t]).all():
+            m = round(float(np.sum(lab.v[ts[k - 1]:t])), 1)
+        out.append({"t": int(t), "m": m})
     return out
 
 
@@ -191,8 +236,14 @@ def export(rid: str, p: dict, res: Result, f: dict, lab: FrameLabels, stops: lis
             "loc_p_true": _r(trace["p_true"], 3), "loc_p_best": _r(trace["p_best"], 3),
             "loc_p_wrong": _r(trace["p_top_wrong"], 3),
             "phone": [int(k) for k in phone_now],
+            "open_chime": _r(f["open_chime"], 2), "close_chime": _r(f["close_chime"], 2),
         },
-        "loc_openings": [int(t) for t in trace["openings"]],
+        "chime_edges": list(fit.CHIME_EDGES),
+        "loc_stops": [int(t) for t in trace["stops"]],
+        "loc_stops_m": _r(trace["stops_m"], 1),
+        "loc_stops_hindsight": [int(t) for t in trace["stops_hindsight"]],
+        "loc_stops_hindsight_m": _r(trace["stops_hindsight_m"], 1),
+        "true_stops": _true_stops(lab, stops),
         "loc_guesses": _guesses(trace["best_place"], trace["best_wrong"], trace["wrong"]),
     }
     (out / "meta.json").write_text(json.dumps(meta, separators=(",", ":")))

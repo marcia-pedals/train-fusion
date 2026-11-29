@@ -1,9 +1,10 @@
 """Second layer: where on the line are we? An HMM over station stops.
 
-The first layer (model/infer.py) knows nothing about the map; it reports when the doors
-opened and how far the train ran in between. This layer explains those with the map:
+The first layer (model/infer.py) knows nothing about the map; it reports when the train
+stood and how far it ran in between, which stops() turns into the stops this layer is given.
+This layer explains those with the map:
 
-  hidden state at the j-th door opening:  (station, direction of travel)
+  hidden state at the j-th stop:          (station, direction of travel)
   transition j -> j+1:                    to any station further along in that direction
                                           (a skipped station costs P_SKIP)
   measurements of a transition a -> b:
@@ -21,22 +22,22 @@ opened and how far the train ran in between. This layer explains those with the 
   treated exactly as before.
 
 Start: any station, either direction, equally likely. The forward pass gives, after every
-door opening, the probability of each station using only the past, which is what a phone
+stop, the probability of each station using only the past, which is what a phone
 could show live; between stops, position = that station + direction x distance since.
-With `causal=True` its inputs are causal too: the door openings are read off the first
-layer's filtered modes, and at each opening the whole layer is run again on the first
-layer's speeds smoothed over everything up to that opening (Result.v_upto), so every leg so
+With `causal=True` its inputs are causal too: the stops are read off the first
+layer's filtered modes, and at each stop the whole layer is run again on the first
+layer's speeds smoothed over everything up to that stop (Result.v_upto), so every leg so
 far is measured with all that is known by then. `filt`, `now_filt` and `p_real_filt` are
-then what a phone running both layers live would show at each opening.
+then what a phone running both layers live would show at each stop.
 
-Not every door opening the first layer finds is a stop at a station (a chime misheard, doors
-reopened during a hold): each may be false, with prior P_FALSE, and then the leg runs on to
-the next opening. Whether openings were stops is decided by the distances, which a false
-one splits into two legs that fit no pair of stations; the other measurements only say
-which stations. filt and smooth are given that the opening was a stop; p_real_filt and
-p_real say how likely that was. `path` is instead the single most likely explanation of all
-the openings together (which were stops, and at which stations): one consistent story,
-where p_real >= 0.5 taken opening by opening need not be.
+Not every stop the first layer finds is a stop at a station (a hold at a signal, other
+trains' noise on a platform taken for motion): each may be false, with prior P_FALSE, and
+then the leg runs on to the next stop. Whether stops were at stations is decided by the
+distances, which a false one splits into two legs that fit no pair of stations; the other
+measurements only say which stations. filt and smooth are given that the stop was at a
+station; p_real_filt and p_real say how likely that was. `path` is instead the single most
+likely explanation of all the stops together (which were real, and at which stations): one
+consistent story, where p_real >= 0.5 taken stop by stop need not be.
 
 This two-layer split is exact inference for the joint model only in so far as the map says
 nothing about speed (we ignore speed limits) and the first layer's stop detections are
@@ -52,16 +53,17 @@ from dataclasses import dataclass
 import numpy as np
 
 from features import motion, phone_state
-from labels.frames import MOVING, OPEN, OPEN_CHIME
+from labels.frames import MOVING
 from maps import track as trackmod
 from model.infer import Result
+from model import states
 from model.states import DT
 
 ALL = ("yaw", "heading", "baro")  # the optional measurements; distance is always used
 P_SKIP = 0.3  # each station passed without stopping
 DIST_REL, DIST_ABS = 0.04, 60.0  # sd of a leg's distance: 4 % and 60 m (where trains stop along a platform)
 P_UNEXPLAINED = 1e-6  # a leg that fits nothing (a bad distance): any hop ahead is then equally likely
-P_FALSE = 0.05  # a door opening the first layer found that wasn't a stop at a station
+P_FALSE = 0.05  # a stop the first layer found that wasn't at a station
 YAW_SD = 0.004  # rad/s: gyro noise and the bias left after removing the stretch median
 YAW_OUTLIER = 0.05  # share of yaw readings that aren't the track (a nudge of the phone)
 YAW_WEIGHT = 0.2  # consecutive seconds of yaw residual are correlated: count 1 in 5
@@ -95,19 +97,19 @@ MIN_BARO_SPEED = 2.0  # m/s: leave out the dwell, where opening doors step the p
 
 @dataclass
 class Localisation:
-    t_stop: np.ndarray  # [J] frame of each door opening
+    t_stop: np.ndarray  # [J] frame of each stop (stops())
     leg_m: np.ndarray  # [J-1] first-layer distance of each leg
     filt: np.ndarray  # [J, n_stations, 2] P(station, direction | stops so far); direction 0 = south
     smooth: np.ndarray  # [J, n_stations, 2] given all stops
-    # filt and smooth are given that the opening was a stop at a station; how likely that was:
+    # filt and smooth are given that the stop was at a station (real); how likely that was:
     p_real_filt: np.ndarray  # [J] given the stops so far
     p_real: np.ndarray  # [J] given all
-    # where the train last stopped, as known right after each opening: P(the last real stop
-    # among openings 0..j was at station, direction | openings 0..j), not conditioned on j
+    # where the train last stopped, as known right after each stop: P(the last real stop
+    # among stops 0..j was at station, direction | stops 0..j), not conditioned on j
     # being real; the rest of the mass is "no real stop yet"
     now_filt: np.ndarray  # [J, n_stations, 2]
-    # the most likely explanation of all the openings at once (Viterbi): the station of
-    # each opening it calls a stop, -1 for those it calls false; and the direction travelled
+    # the most likely explanation of all the stops at once (Viterbi): the station of
+    # each stop it calls real, -1 for those it calls false; and the direction travelled
     path: np.ndarray = None  # [J] int
     path_dir: int = -1  # 0 south, 1 north, -1 none
 
@@ -146,7 +148,7 @@ def _leg_loglik(tr, dist, v, meas, use, t0, t1, s_a, s_b, d_meas):
 
 
 def _stop_loglik(tr, meas, use, t):
-    """[n_stations, 2] log p(heading measured around a door opening | station, direction)."""
+    """[n_stations, 2] log p(heading measured around a stop | station, direction)."""
     n = len(tr.stations)
     out = np.zeros((n, 2))
     if "heading" in use and meas["heading"] is not None:
@@ -165,9 +167,9 @@ def _stop_loglik(tr, meas, use, t):
 
 def _span_logw(tr, dist, v, meas, use, t0, t1, d, n_false, p_false):
     """[n, n] log p(a span of the first layer's output | it ran from station a to station b),
-    including that n_false door openings inside it were false and the one at its end real.
+    including that n_false stops inside it were false and the one at its end real.
 
-    Whether openings were stops is decided by the distance alone: the span's total is what
+    Whether stops were real is decided by the distance alone: the span's total is what
     the distance (and the skip and false priors) give it, and the other measurements only
     move weight between the station pairs within it, like the heading at a stop. (Let them
     vote on it too and a ride whose yaw or heading fits the track badly everywhere is
@@ -188,7 +190,7 @@ def _span_logw(tr, dist, v, meas, use, t0, t1, d, n_false, p_false):
             if use:
                 ls[a, b] = _leg_loglik(tr, dist, v, meas, use, t0, t1, tr.station_s[a], tr.station_s[b], d)
     if n_false:
-        # where the false openings fell: anywhere along the leg (ordered uniforms)
+        # where the false stops fell: anywhere along the leg (ordered uniforms)
         D = np.abs(tr.station_s[None, :] - tr.station_s[:, None])
         np.fill_diagonal(D, 1.0)
         ld += math.lgamma(n_false + 1) - n_false * np.log(D)
@@ -233,41 +235,103 @@ def _backward(lb, lw):
                      _lse(np.where(south.T, lw, -np.inf) + lb[None, :, 1], axis=1)], axis=1)
 
 
-def openings(res: Result, causal: bool) -> np.ndarray:
-    """Frames where the first layer's doors start opening, in the Viterbi path or (causal) the
-    filtered most probable mode: where it enters the door-open chime, or enters doors open
-    from standing. The second is for stops where no chime is heard (this car's doors
-    shut): the filtered belief passes through the chime state without it ever being the
-    most probable. From moving it doesn't count: doors don't open at speed (it is what a
-    platform before boarding, read as a fast train, looks like)."""
-    mode = np.argmax(res.mode_p_filt, axis=1) if causal else res.path_mode
-    prev = np.r_[MOVING, mode[:-1]]
-    chime = (mode == OPEN_CHIME) & (prev != OPEN_CHIME)
-    doors = (mode == OPEN) & ~np.isin(prev, [OPEN_CHIME, OPEN, MOVING])
-    return np.flatnonzero(chime | doors)
+START_CHIME_S = 1.0  # the localiser starts once a door chime has been heard this long in a row,
+START_CHIME_MIN = 0.15  # counting only seconds with at least this much of it (fit.CHIME_EDGES[0])
+STAND_AFTER_MOVING_S = 20  # after that, a stand counts only after moving this long in a row since the last stop
+STAND_MIN_S = 10  # ... and once it has lasted this long
+
+
+def start(f: dict) -> int | None:
+    """The frame the localiser starts at: when a door chime, opening or closing, has been
+    heard for START_CHIME_S over consecutive seconds (each second counting the fraction of
+    it the chime is heard, features/frames.py, if at least START_CHIME_MIN: a smear of
+    faint seconds doesn't add up to one). None: never."""
+    best = None
+    for x in (np.asarray(f["open_chime"], float), np.asarray(f["close_chime"], float)):
+        acc = 0.0
+        for t, v in enumerate(x):
+            acc = acc + v if v >= START_CHIME_MIN else 0.0
+            if acc >= START_CHIME_S:
+                best = t if best is None else min(best, t)
+                break
+    return best
+
+
+def stops(res: Result, f: dict, causal: bool) -> np.ndarray:
+    """The stops the second layer is given. Nothing until the first door chime (start()):
+    before it the phone may not be on a train at all (a platform's other trains sound like
+    one moving). That moment is the first stop, the train standing at a station with its
+    doors working. After it, frames where the first layer has the train standing for
+    STAND_MIN_S, after moving for STAND_AFTER_MOVING_S in a row since the last stop (so the
+    stand the chime was in isn't another). Standing: standing(), smoothed (hindsight) or
+    filtered (causal). The frame is when the stand becomes known, not when it
+    started: the train hasn't moved since, so the distances are the same. A stand the
+    recording ends in that would have counted had it gone on counts, at the last frame.
+
+    What the doors do after the start doesn't matter: a stop where they don't open in this
+    car, or whose opening chime isn't heard, is a stop all the same, and doors reopening
+    during a hold are not another one. (The door-open chime still matters: it re-anchors
+    the first layer to standing, model/emissions.py.)"""
+    return stops_from(start(f), standing(res, causal))
+
+
+def standing(res: Result, causal: bool) -> np.ndarray:
+    """[T] whether stops() takes the train to be standing in each frame: P(standing) above
+    1/2, smoothed over the whole ride (hindsight) or (causal) filtered. Not the first layer's
+    Viterbi path: as one path it can stand where the belief second by second says moving
+    (on one ride, the last 48 s of an approach), which drops that distance and puts the
+    stop early."""
+    p = res.mode_p_filt if causal else res.mode_p
+    return p[:, MOVING] < 0.5
+
+
+def stops_from(t0: int | None, stand: np.ndarray) -> np.ndarray:
+    """stops()' rule, given where it starts (None: never) and whether the train stands in
+    each frame ([T] bool). Also applied to the labels (model/ride_view.py)."""
+    if t0 is None:
+        return np.zeros(0, int)
+    out, moving, standing, leg = [t0], 0, 0, False
+    for t in range(t0 + 1, len(stand)):
+        moving, standing = (0, standing + 1) if stand[t] else (moving + 1, 0)
+        leg |= moving >= STAND_AFTER_MOVING_S
+        if leg and standing >= STAND_MIN_S:
+            out.append(t)
+            leg = False
+    if leg and standing > 0:  # the recording ends during a stand that would have counted
+        out.append(len(stand) - 1)
+    return np.array(out, dtype=int)
 
 
 def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE) -> Localisation:
     """`use`: which optional measurements to include; each also needs the recording to
     have the sensor (and, for yaw and heading, the phone to be resting). `causal`: what a
-    phone could show live at each opening (see above). `p_false`: prior that a door opening
-    the first layer found was not a stop at a station (0: trust them all).
+    phone could show live at each stop (see above). `p_false`: prior that a stop the
+    first layer found was not at a station (0: trust them all).
 
-    Causal: `smooth` and `p_real` are from the last opening's run (given everything up to it)."""
+    Causal: `smooth` and `p_real` are from the last stop's run (given everything up to it)."""
     tr = trackmod.load()
     meas = {"yaw": motion.extract(f, res.phone[:, phone_state.RESTING])["yaw_rate"] if "yaw" in use else None,
             "heading": res.travel_heading if res.travel_heading is not None and np.isfinite(res.travel_heading).any() else None,
             "baro": f["baro_alt"].astype(float) if "baro_alt" in f else None}
-    t_stop = openings(res, causal)
+    t_stop = stops(res, f, causal)
+    # the legs' distances: no distance while the train is taken to be standing, else a long
+    # hold, at a P(moving) of a few tenths, adds hundreds of metres to the next leg.
+    # Standing as the stops' own rule has it, except that live, at each stop, it is read off
+    # the same smoothing over everything up to then as the speeds: the filter is slow to
+    # believe a departure, and would take tens of seconds off the start of every leg.
+    odometry = lambda v, stand: np.r_[0, np.cumsum(np.where(stand, 0.0, v) * DT)]
     if not causal:
-        return _localise(tr, meas, use, t_stop, res.distance, res.v, p_false)
+        return _localise(tr, meas, use, t_stop, odometry(res.v, standing(res, False)), res.v, p_false)
+    moving = states.MODE == MOVING
     runs = []
     for j, tj in enumerate(t_stop):
-        v = res.v_filt.copy()  # (frames after tj aren't looked at)
-        v[:tj + 1] = res.v_upto(int(tj))
-        runs.append(_localise(tr, meas, use, t_stop[:j + 1], np.r_[0, np.cumsum(v * DT)], v, p_false))
+        g = res.gamma_upto(int(tj))  # (frames after tj aren't looked at)
+        v, stand = res.v_filt.copy(), np.zeros(len(res.v_filt), bool)
+        v[:tj + 1] = g @ states.V
+        stand[:tj + 1] = g[:, moving].sum(axis=1) < 0.5
+        runs.append(_localise(tr, meas, use, t_stop[:j + 1], odometry(v, stand), v, p_false))
     if not runs:
-        return _localise(tr, meas, use, t_stop, res.distance_filt, res.v_filt, p_false)
+        return _localise(tr, meas, use, t_stop, odometry(res.v_filt, standing(res, True)), res.v_filt, p_false)
     last = runs[-1]
     return Localisation(t_stop=t_stop, leg_m=np.array([r.leg_m[-1] for r in runs[1:]]),
                         filt=np.array([r.filt[-1] for r in runs]), smooth=last.smooth,
@@ -276,7 +340,7 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE) -> Lo
 
 
 def _localise(tr, meas, use, t_stop, dist, v, p_false) -> Localisation:
-    """The layer over the openings t_stop, given the first layer's odometry and speed."""
+    """The layer over the stops t_stop, given the first layer's odometry and speed."""
     n = len(tr.stations)
     leg_m = np.diff(dist[t_stop])
     J = len(t_stop)
@@ -284,7 +348,7 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false) -> Localisation:
         z = np.zeros((0, n, 2))
         return Localisation(t_stop=t_stop, leg_m=leg_m, filt=z, smooth=z, p_real_filt=np.zeros(0), p_real=np.zeros(0),
                             now_filt=z, path=np.zeros(0, int))
-    # spans between two real stops k < j, with the j - k - 1 openings between them false
+    # spans between two real stops k < j, with the j - k - 1 stops between them false
     # (any number of them: each costs a factor p_false; none at all when that is 0)
     spans = [(k, j) for j in range(J) for k in range(j) if p_false > 0 or k == j - 1]
     logw = {(k, j): _span_logw(tr, dist, v, meas, use, t_stop[k], t_stop[j], dist[t_stop[j]] - dist[t_stop[k]], j - k - 1, p_false)
@@ -295,17 +359,17 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false) -> Localisation:
         e = _stop_loglik(tr, meas, use, int(t_stop[j]))
         loge.append(e - _lse(e, axis=None) + np.log(e.size))
     line_m = tr.station_s.max() - tr.station_s.min()
-    # a false opening with no real stop after it (before the first, after the last):
+    # a false stop with no real stop after it (before the first, after the last):
     # anywhere on an average leg; times how many
     l_open = lambda m: _times_log(m, p_false * (n - 1) / line_m)
     l_real = np.log1p(-p_false)
-    # forward: la[j] = log p(openings up to j, j real, state at j)
+    # forward: la[j] = log p(stops up to j, j real, state at j)
     la = np.zeros((J, n, 2))
     for j in range(J):
         terms = [np.full((n, 2), l_open(j) + l_real - np.log(2 * n))]  # the first real stop
         terms += [_forward(la[k], logw[k, j]) for k in range(j) if (k, j) in logw]
         la[j] = _lse(np.stack(terms), axis=0) + loge[j]
-    # backward: lb[k] = log p(openings after k | k real, state at k)
+    # backward: lb[k] = log p(stops after k | k real, state at k)
     lb = np.zeros((J, n, 2))
     for k in range(J - 1, -1, -1):
         terms = [np.full((n, 2), l_open(J - 1 - k))]  # the last real stop
@@ -313,12 +377,12 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false) -> Localisation:
         lb[k] = _lse(np.stack(terms), axis=0)
     lreal = np.array([_lse(la[j], axis=None) for j in range(J)])
     lz = _lse(lreal + l_open(J - 1 - np.arange(J)), axis=0)
-    # p(j real | openings up to j): against "j false", every real stop before it (or none)
+    # p(j real | stops up to j): against "j false", every real stop before it (or none)
     p_real_filt = np.ones(J)
     for j in range(J):
         lfalse = _lse(np.r_[l_open(j + 1), lreal[:j] + l_open(j - np.arange(j))], axis=0)
         p_real_filt[j] = 1 / (1 + np.exp(lfalse - lreal[j])) if np.isfinite(lreal[j]) else 0.0
-    # the last real stop among 0..j is k: k real, the j - k openings after it false
+    # the last real stop among 0..j is k: k real, the j - k stops after it false
     now_filt = np.zeros((J, n, 2))
     for j in range(J):
         terms = np.stack([la[k] + l_open(j - k) for k in range(j + 1)])
@@ -342,7 +406,7 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false) -> Localisation:
 
 def _viterbi(J, n, logw, loge, l_open, l_real):
     """The forward pass of _localise with max for sum, and back again: ([J] station of each
-    opening in the most likely explanation or -1 where it calls it false, its direction)."""
+    stop in the most likely explanation or -1 where it calls it false, its direction)."""
     path = np.full(J, -1)
     if J == 0:
         return path, -1
@@ -364,7 +428,7 @@ def _viterbi(J, n, logw, loge, l_open, l_real):
                 back[j, better, d, 0] = k
                 back[j, better, d, 1] = a[better]
         m[j] = best + loge[j]
-    # the last real stop is j, the openings after it false; or none real at all
+    # the last real stop is j, the stops after it false; or none real at all
     ends = np.array([np.max(m[j]) + l_open(J - 1 - j) for j in range(J)])
     j = int(np.argmax(ends))
     if not ends[j] > l_open(J):
@@ -377,7 +441,7 @@ def _viterbi(J, n, logw, loge, l_open, l_real):
 
 
 def describe(loc: Localisation, truth: list[str] | None = None) -> list[str]:
-    """One line per door opening: what the forward pass believes at that moment."""
+    """One line per stop: what the forward pass believes at that moment."""
     tr = trackmod.load()
     lines = []
     for j in range(len(loc.t_stop)):
