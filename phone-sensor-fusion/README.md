@@ -15,7 +15,7 @@ barometer when a recording has them.
   boarding and ends after getting off. Steady platform tones sit exactly where the motor tone is at
   36 m/s, so until the first door chime the model believes it is on a fast train, and it
   can find a false stop on a platform. The first door-open chime re-anchors it
-  (`P_REANCHOR`). When the rider is on the train is *labelled*
+  (`P_REANCHOR`; only in a second where the chime is heard). When the rider is on the train is *labelled*
   (`presence.csv` in the labels, now about 25 minutes of off-train time), so an off-train
   state can be learned; a hand-built one was tried and removed (it could only be made to
   work by reporting every mid-ride start as "off the train").
@@ -29,6 +29,11 @@ barometer when a recording has them.
 - **A long stand with the phone in a hand** can read as creeping at a few m/s (ride J's
   longest hold: about 7.5 m/s for over two minutes, which makes that leg 60-80 % long). The
   motor tone says nothing below 10 m/s, and nothing else tells standing from slow enough.
+- **A leg with nothing to read the speed from** (no motor tone in view, as on ride J's leg
+  after its long hold) runs at the dynamics' cruise, which can be far too fast; it then
+  meets the stop from a speed no likely braking curve gets down from, and jumps to rest at
+  the door-open chime (before the re-anchor needed a heard chime, it "stopped" early
+  through a door cycle nobody heard, and crept the rest of the way).
 - **Switches and level crossings** show nothing in one-second vibration levels.
 
 ## To come back to when there is more data
@@ -64,7 +69,7 @@ The pipeline is five folders, each with its own README, used in this order:
 
 `app/` exports the fitted model for the phone app's online inference (not yet ported to the
 regime dynamics: the app still expects the 157-state model; nor to the steady lines taken out of
-the line spectra before the tables see them, nor to the door-open chime's veto on 1100 + 3300 Hz, `features/README.md`) and checks the app's
+the line spectra before the tables see them, nor to the door-open chime's veto on 1100 + 3300 Hz, `features/README.md`; nor to the re-anchor only where a chime is heard, `model/emissions.py`) and checks the app's
 port against this pipeline ([docs/recorder.md](../docs/recorder.md)). [`viewer/`](viewer/README.md) is a web app with the evaluation's per-ride and per-leg
 tables, and each ride in detail: spectrograms, the model's beliefs and the audio on one time axis. `common/` has the recording loader (the only code that reads the raw files) and paths;
 `pipeline.py` runs features → fit → infer → evaluate; `tests/` checks the inference code

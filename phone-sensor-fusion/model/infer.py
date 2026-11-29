@@ -26,6 +26,7 @@ from scipy import sparse
 
 from features import motion, phone_state
 from model import emissions, hmm, states
+from model.fit import CHIME_EDGES
 
 MIN_SLOPE = 0.3  # a stretch whose acceleration doesn't follow the speed changes is left out
 N_REFINE = 2
@@ -107,6 +108,13 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
     log_b = emissions.log_emissions(p, f, phone, use)
     # sparse, by column (model/hmm.py); the acceleration factor only touches its nonzeros
     A = sparse.csc_array(emissions.transition(p))
+    # the same without the re-anchor, on A's sparsity pattern (dv_nz and the acceleration
+    # factor index A's nonzeros); used for every step into a second with no open chime heard
+    cols = np.repeat(np.arange(A.shape[1]), np.diff(A.indptr))
+    A_quiet = sparse.csc_array((emissions.transition(p, reanchor=False)[A.indices, cols], A.indices, A.indptr), shape=A.shape)
+    heard = np.zeros(len(f["open_chime"]), bool)  # [t]: the step t -> t + 1 may re-anchor
+    if "chime" in use:
+        heard[:-1] = f["open_chime"][1:] >= CHIME_EDGES[0]
     dv_nz = states.V[np.repeat(np.arange(A.shape[1]), np.diff(A.indptr))] - states.V[A.indices]  # to - from
     prior = emissions.prior()
     T = len(p_rest)
@@ -115,11 +123,12 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
     info = []
 
     def trans(t):
+        B = A if heard[t] else A_quiet
         s = mo["stretch"][t]
         if s < 0 or sign[s] == 0 or not np.isfinite(mo["a_long"][t]) or mo["stretch"][min(t + 1, T - 1)] != s:
-            return A
+            return B
         f = emissions.accel_factor(mo["a_long"][t], sign[s], offset[s], p["accel"]["sd"], dv_nz)
-        return sparse.csc_array((A.data * f, A.indices, A.indptr), shape=A.shape)
+        return sparse.csc_array((B.data * f, B.indices, B.indptr), shape=B.shape)
 
     gamma, alpha, loglik = hmm.forward_backward(log_b, trans, prior)
     if "accel" in use:

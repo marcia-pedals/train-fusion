@@ -29,6 +29,9 @@ LEVEL_OUTLIER, LEVEL_FLOOR = 0.1, 0.1  # share of such levels; their density rel
 # reaches the stop in time. A door-open chime is unmistakable, so it is allowed to
 # override whatever was believed before, at this price. Consequence: before the first
 # chime of a recording that starts on a platform, the model's output is meaningless.
+# Only into a second where an open chime is heard (model/infer.py): otherwise, where the
+# speed is believed too high to brake to the coming stop, a door cycle nobody heard is
+# cheaper than hard braking, and the train "stops" early and creeps to the platform.
 P_REANCHOR = 1e-6
 N_ST = states.N_STOPPED
 
@@ -109,7 +112,9 @@ def log_emissions(p: dict, f: dict, phone: np.ndarray, use=ALL) -> np.ndarray:
     return lb
 
 
-def transition(p: dict) -> np.ndarray:
+def transition(p: dict, reanchor: bool = True) -> np.ndarray:
+    """[N, N] per-second transitions; `reanchor`: with the jump into the door-open chime
+    from anywhere (P_REANCHOR), which model/infer.py allows only where a chime is heard."""
     d = p["dynamics"]
     M = d["max_step"]
     p_step = np.asarray(d["p_step"])  # [regime, speed (0, then the grid), step]
@@ -142,8 +147,9 @@ def transition(p: dict) -> np.ndarray:
     A[states.idx(POST), states.idx(OPEN_CHIME)] = P_REOPEN
     for m in order:
         A[states.idx(m), states.idx(m)] = 1.0 - A[states.idx(m)].sum()
-    A *= 1 - P_REANCHOR
-    A[:, states.idx(OPEN_CHIME)] += P_REANCHOR
+    if reanchor:
+        A *= 1 - P_REANCHOR
+        A[:, states.idx(OPEN_CHIME)] += P_REANCHOR
     assert (A >= 0).all() and np.allclose(A.sum(axis=1), 1, atol=1e-3)
     return A / A.sum(axis=1, keepdims=True)
 
