@@ -78,7 +78,9 @@ measured acceleration on the inferred change of speed per stretch (the slope com
 
 ## Layer 2: which station (`stations.py`)
 
-Hidden state at each door opening = (station, direction). Transition to any station further
+Hidden state at each stop layer 1 finds (`stations.stops`: the first door chime heard for
+1 s, then each time the train has stood for 10 s after at least 20 s moving) =
+(station, direction). Transition to any station further
 along. Start: uniform over 26 stations × 2 directions. Forward pass = the belief after each
 stop given the past; between stops, position = that station ± distance since.
 
@@ -111,16 +113,16 @@ be about 0, because `a_long` averages to 0 over its stretch by construction. A t
 standing still reads minus the stretch's mean acceleration, up to 0.2 m/s² on a stretch
 that spans a departure.
 
-Not every door opening layer 1 finds is a stop at a station: a misheard chime, or the
-doors reopened during a hold. Each opening may be false (prior 5 % each, so a run of them
-costs that per opening); the leg then runs on to the next one, and the false openings fall
-anywhere along it. A
-false opening splits a leg into two that fit no pair of stations, while the leg run on
+Not every stop layer 1 finds is a stop at a station: a hold at a signal, or other
+trains' noise on a platform taken for motion. Each stop may be false (prior 5 % each, so a
+run of them costs that per stop); the leg then runs on to the next one, and the false stops
+fall anywhere along it. A
+false stop splits a leg into two that fit no pair of stations, while the leg run on
 through it fits one; that is how it shows. Only the distances decide this: the span's
 total is what its distance gives it, and yaw, heading and barometer just share it out
 among station pairs. (With them voting too, a ride whose heading fits the track badly
 everywhere was best explained by calling most of its stops false.) The belief at each stop
-is given that it was a stop; `p_real_filt` and `p_real` say how likely that was, from the
+is given that it was at a station; `p_real_filt` and `p_real` say how likely that was, from the
 stops so far and from all of them. With this prior and the compass one above both at 0,
 this is the layer as it was before.
 
@@ -200,20 +202,26 @@ log10.
 
 Per ride:
 
-- the station layer run **causally** (`stations.localise(causal=True)`): door openings read
-  off the filtered modes, and at each one the layer is run again on speeds smoothed over
+- the station layer run **causally** (`stations.localise(causal=True)`): stops read
+  off the filtered modes (`stations.stops`: nothing until a door chime has been heard
+  for 1 s, which is the first; then once the train has stood for 10 s after at least 20 s
+  moving, whatever the doors do), and at each one the layer is run again on speeds smoothed over
   everything heard up to then (`Result.v_upto`), so each leg is measured knowing how it
-  ended. Per leg, `live_dist_err` is that distance against the map. After each opening it says where
+  ended. Per leg, `live_dist_err` is that distance against the map. After each stop it says where
   the train last stopped (`now_filt`); against the last labelled stop and the ride's
-  direction (within 5 s either side of a labelled door opening, the stop before it and the
-  one it opens both count), **time to fix** is from leaving the first labelled stop until that belief
+  direction (while the ride is at a stop, from its first labelled time to its last, that
+  stop and the one before both count: the localiser hears of a stop some time into it), **time to fix** is from leaving the first labelled stop until that belief
   first reaches 0.9, and **lost** is the time after that it spends below 0.5. The belief
-  only changes at door openings so far.
-- the station layer's **most likely path** given the whole ride (`Localisation.path`): its
-  Viterbi decode, which says which openings were stops, and where, all at once (thresholding
-  `p_real` opening by opening need not give one consistent story). Labelled stops with no
-  stop in the path (**missing**), and stops in the path beyond one per labelled stop
-  (**spurious**).
+  only changes at its stops so far.
+- the station layer in **hindsight**, given the whole ride (`stations.localise()`): its stops,
+  and which seconds of a leg count as standing (no distance), from the smoothed P(moving)
+  rather than the first layer's Viterbi path, which as one path can stand where the train
+  was creeping in. Its **most likely path** (`Localisation.path`) is its
+  Viterbi decode, which says which of its stops were real, and where, all at once (thresholding
+  `p_real` stop by stop need not give one consistent story). Labelled stops with no
+  stop in the path within 5 s of their labelled times (**missing**; the first stop's
+  window reaches back to the start of the recording and the last's on to its end), and
+  stops in the path beyond one per labelled stop (**spurious**).
 
 `pipeline.py` writes them to `data/phone-sensor-fusion/eval/` as `legs.parquet` and
 `rides.parquet` (columns in `schemas.py`, declared with the repo's schema language) and the

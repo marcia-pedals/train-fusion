@@ -16,12 +16,17 @@ A local web app over what the pipeline writes. Three pages:
   chimes as lines (green opening, red closing; solid where the chime starts, dashed where
   it ends); what the features say about speed: the motor tone's and the wheel lines'
   log-likelihood over speed, the very term the HMM gets (red: favoured, blue: against; the
-  labelled speed on top, switchable), and the rumble and two vibration levels against the
+  labelled speed on top, switchable), the door tones (the fraction of each second the
+  door-open and door-close chimes are heard, with lines where the model cuts them into
+  categories), and the rumble and two vibration levels against the
   curve the model expects them on (grey: at the labelled speed ± sd; dashed: at the model's
   speed; the measured line faint where the model doesn't use it); the filtered and smoothed beliefs over speed (m/s) and the most likely path's speed; mode
-  (labelled, filtered, smoothed, and the most likely path, whose entries into the door-open
-  chime, or into doors open from standing, are the localiser's door openings); regime (braking, coasting, part or full traction: filtered,
-  smoothed, and the most likely path's); and the live
+  (labelled, filtered, smoothed, and the most likely path); regime (braking, coasting, part or full traction: filtered,
+  smoothed, and the most likely path's); the stops (`stations.stops`), an x at each with the
+  distance between each two written between them: the labelled ones (the same rule applied
+  to the labelled modes and chimes) with the map distance, and the ones the localiser is
+  given with the distance it is given, the live one's (from the
+  filtered modes) and the hindsight one's (from the smoothed modes); and the live
   localiser's probability for the truth and for its most probable wrong guess (red); under it, that best guess (station code, SB or NB) through the
   ride, yellow where it is wrong and red where it is confidently wrong. Each track can be switched off in the toolbar, one by one, by
   group (click its name), alone (⌥-click), or by preset; which are off is remembered and

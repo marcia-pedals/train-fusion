@@ -12,7 +12,7 @@ import {loadRuns, runBase} from "../lib/runs";
 import {rideStart, TIME_ZONE} from "../lib/rides";
 import {stationCode} from "../lib/stations";
 import Canvas, {type Draw} from "./Canvas";
-import {DOOR_CLOSE, DOOR_OPEN, MODE_SHORT, drawBand, drawEvents, drawGrid, drawLine, drawStack, drawStrip, drawTiles, makeTiles, type Tiles} from "./draw";
+import {DOOR_CLOSE, DOOR_OPEN, MODE_SHORT, drawBand, drawCrosses, drawEvents, drawGrid, drawLine, drawStack, drawStrip, drawTiles, makeTiles, type Tiles} from "./draw";
 import {
   BLUES, BLUES_DARK, DIVERGING, DIVERGING_DARK, MAGMA, MODE_COLORS, clampView, clock, cssVar, tOf, ticks, xOf, zoomView,
 } from "./timeline";
@@ -78,6 +78,7 @@ const GROUPS = {
   belief: "Speed",
   mode: "Mode",
   regime: "Regime",
+  locin: "Localiser input",
   loc: "Localiser",
 } as const;
 type GroupKey = keyof typeof GROUPS;
@@ -445,6 +446,27 @@ function useTracks(ride: Ride, tiles: Record<string, Tiles>, view: View,
       },
     });
 
+    // ---- door chimes: the fraction of each second their partials are heard ----
+    const chimeTrack = (open: number[], close: number[]): Track => {
+      const edges = meta.chime_edges ?? [];
+      const yy = (h: number) => (x: number) => h - 3 - x * (h - 6);
+      return {
+        key: "chimes", name: "Door tones", short: "Tones", group: "evidence", height: 70,
+        legend: <>
+          <Key color={DOOR_OPEN}>open chime</Key><Key color={DOOR_CLOSE}>close chime</Key>
+          {edges.length > 0 && <span className="key muted">lines: the model's category edges</span>}
+        </>,
+        value: (i) => i >= T ? null : <>
+          <span>open <b>{open[i].toFixed(2)}</b></span><span>close <b>{close[i].toFixed(2)}</b></span>
+        </>,
+        draw: (ctx, w, h) => {
+          drawGrid(ctx, w, [0, ...edges, 1], yy(h), (v) => `${v}`, colors.grid, colors.text);
+          drawLine(ctx, w, view, close, yy(h), {color: DOOR_CLOSE, width: 1.25});
+          drawLine(ctx, w, view, open, yy(h), {color: DOOR_OPEN, width: 1.25});
+        },
+      };
+    };
+
     // ---- levels against the curve the model expects them on ----
     const levelTrack = (key: string, name: string, short: string, x: (number | null)[],
                         curveAt: (i: number) => LevelCurve | null): Track => {
@@ -505,6 +527,21 @@ function useTracks(ride: Ride, tiles: Record<string, Tiles>, view: View,
       key, name, short, group: "regime", height: 44, below: regimeLegend, sharedBelow: true,
       value: (i) => { const k = argmax(ps[i]); return `${regimeShort[k]} ${ps[i][k].toFixed(2)}`; },
       draw: (ctx, w, h) => drawStack(ctx, w, h, view, ps, regimeColors)});
+    // stops, an x at each, and the distance between each two in a row (`m[k]`:
+    // between k and k + 1); the value: which stop, or which two the mouse is between
+    const km = (m: number | null | undefined) => (m == null ? null : `${(m / 1000).toFixed(2)} km`);
+    const stopsTrack = (key: string, name: string, short: string, ts: number[], m: (number | null)[] | undefined,
+                        color: string): Track => ({
+      key, name, short, group: "locin", height: 28,
+      value: (i) => {
+        const k = ts.filter((t) => Math.floor(t) <= i).length;  // stops up to second i
+        if (k > 0 && Math.floor(ts[k - 1]) === i) return <>stop <b>{k}</b> of {ts.length}</>;
+        if (k === 0 || k === ts.length) return <>{k} of {ts.length} so far</>;
+        return <>{k} → {k + 1}{m && m[k - 1] != null && <>: <b>{km(m[k - 1])}</b></>}</>;
+      },
+      draw: (ctx, w, h) => drawCrosses(ctx, w, h, view, ts, color, m?.map(km), colors.text)});
+    const truth = meta.true_stops;
+    const locStops = meta.loc_stops ?? meta.loc_openings ?? [];
     const tracksOut: Track[] = [
       {key: "audio", name: "Audio", short: "Audio", group: "spectra", height: 150, legend: doorLegend, sharedLegend: true,
         draw: (ctx, w, h) => {
@@ -520,6 +557,7 @@ function useTracks(ride: Ride, tiles: Record<string, Tiles>, view: View,
         }},
       combTrack("comb-tone", "Motor tone says", "Tone", ride.combTone, tiles.combTone),
       combTrack("comb-wheel", "Wheel lines say", "Wheel", ride.combWheel, tiles.combWheel),
+      ...(s.open_chime && s.close_chime ? [chimeTrack(s.open_chime, s.close_chime)] : []),
       levelTrack("rumble", "Rumble level", "Rumble", meta.levels.rumble.x, () => meta.levels.rumble.curve),
       levelTrack("vib-low", "Vibration 2–10 Hz", "Vib lo", meta.levels.vib_low.x, phoneCurve(meta.levels.vib_low.curves)),
       levelTrack("vib-high", "Vibration 10–45 Hz", "Vib hi", meta.levels.vib_high.x, phoneCurve(meta.levels.vib_high.curves)),
@@ -555,6 +593,11 @@ function useTracks(ride: Ride, tiles: Record<string, Tiles>, view: View,
           value: (i: number) => regimeShort[s.regime_path![i]], below: regimeLegend, sharedBelow: true,
           draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => drawStrip(ctx, w, h, view, s.regime_path!, regimeColors)} satisfies Track,
       ] : []),
+      ...(truth ? [stopsTrack("loc-in-truth", "Stops, labelled", "Truth", truth.map((o) => o.t),
+        truth.slice(1).map((o) => o.m), colors.label)] : []),
+      stopsTrack("loc-in-live", "Stops, live", "Live", locStops, meta.loc_stops_m, colors.text),
+      ...(meta.loc_stops_hindsight ? [stopsTrack("loc-in-hindsight", "Stops, hindsight", "Hindsight", meta.loc_stops_hindsight,
+        meta.loc_stops_hindsight_m, colors.text)] : []),
       {key: "loc", name: "Localiser, live", short: "Localiser", group: "loc", height: meta.loc_guesses ? 80 + GUESS_H : 80,
         below: meta.loc_guesses ? guessLegend : undefined,
         value: (i) => {
@@ -576,7 +619,7 @@ function useTracks(ride: Ride, tiles: Record<string, Tiles>, view: View,
           ctx.save(); ctx.setLineDash([4, 3]); ctx.strokeStyle = colors.text;
           ctx.beginPath(); ctx.moveTo(0, y(0.9)); ctx.lineTo(w, y(0.9)); ctx.stroke(); ctx.restore();
           ctx.fillStyle = colors.text;
-          for (const t of meta.loc_openings) if (t >= view.t0 && t <= view.t1) ctx.fillRect(xOf(t, view, w) - 0.5, 0, 1.5, 6);
+          for (const t of locStops) if (t >= view.t0 && t <= view.t1) ctx.fillRect(xOf(t, view, w) - 0.5, 0, 1.5, 6);
           drawLine(ctx, w, view, s.loc_p_wrong ?? s.loc_p_best, y, {color: s.loc_p_wrong ? colors.bad : colors.label, width: 1.25});
           drawLine(ctx, w, view, s.loc_p_true, y, {color: colors.good, width: 1.75});
           if (!meta.loc_guesses) return;

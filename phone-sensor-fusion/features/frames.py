@@ -8,7 +8,8 @@ Frame n covers recording time [n, n+1) s. Per recording, features/<id>.frames.np
 
   open_chime, close_chime [T]  fraction of the second in which the door-open /
                                door-close chime's partials are present (0..1); for
-                               the open chime, not while a tone an octave below sounds
+                               the open chime, not while a tone an octave below sounds;
+                               for the close chime, only with its fundamental
   tone_spec [T, F], tone_f [F] audio line spectrum 0..2.4 kHz: dB above the local
                                spectral floor, pooled over +-6 Hz and the 4 sub-frames
   rumble_db [T]                audio level, 20..70 Hz (rolling noise), dB
@@ -45,6 +46,13 @@ CHIME_MIN_PARTIALS = 2
 # three door-open partials (on one ride, a short tone while braking into a stop). The chime
 # itself has nothing at the odd ones. A frame doesn't count if both of these are present.
 CHIME_VETO = {"open": (1100.0, 3300.0), "close": ()}
+# The door-close chime's partials are the 2nd to 4th harmonics of 1760 Hz, and it sounds
+# that fundamental too; a train's horn (approaching a platform) has harmonics that land on
+# 3520 and 5280 but nothing at 1760. A frame counts only if the fundamental is present too
+# (a little: it is often weaker than the partials). Labelled rides: no false close chime
+# before boarding, against 76 s of them without this.
+CHIME_FUNDAMENTAL = {"open": None, "close": 1760.0}
+CHIME_FUNDAMENTAL_DB = 6.0
 CHIME_NWIN, CHIME_HOP = 1024, 256  # 64 ms window, 16 ms hop
 
 TONE_NWIN, TONE_NFFT, TONE_HOP = 4096, 8192, 4000  # 0.26 s window, ~2 Hz bins, 4 per second
@@ -102,6 +110,8 @@ def extract(rec: Recording) -> dict:
         on = (prom > CHIME_DB).sum(axis=0) >= CHIME_MIN_PARTIALS
         if CHIME_VETO[name]:
             on &= ~np.all([band_prominence(db, f, fc) > CHIME_DB for fc in CHIME_VETO[name]], axis=0)
+        if CHIME_FUNDAMENTAL[name]:
+            on &= band_prominence(db, f, CHIME_FUNDAMENTAL[name]) > CHIME_FUNDAMENTAL_DB
         frac = np.bincount(frame_of, on, minlength=T)[:T] / np.maximum(np.bincount(frame_of, minlength=T)[:T], 1)
         out[f"{name}_chime"] = frac.astype(np.float32)
 

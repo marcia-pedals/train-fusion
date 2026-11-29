@@ -61,10 +61,14 @@ class Result:
         """[T, 6] filtered mode probabilities."""
         return states.mode_probs(self.alpha)
 
-    def v_upto(self, t1: int) -> np.ndarray:
-        """[t1 + 1] posterior mean speed of each frame up to t1, given the measurements up to
+    def gamma_upto(self, t1: int) -> np.ndarray:
+        """[t1 + 1, N] state posteriors of each frame up to t1, given the measurements up to
         t1: what a phone could know at frame t1 about the ride so far."""
-        return hmm.smooth_upto(self.msgs, self.log_b, self.trans, t1) @ states.V
+        return hmm.smooth_upto(self.msgs, self.log_b, self.trans, t1)
+
+    def v_upto(self, t1: int) -> np.ndarray:
+        """[t1 + 1] posterior mean speed of each frame up to t1, given the measurements up to t1."""
+        return self.gamma_upto(t1) @ states.V
 
     def p_mode_visit(self, mode: int, t0: int, t1: int, smoothed: bool, frames=None) -> tuple[float, float]:
         """(P(the train is in `mode` at some frame in [t0, t1) (of those `frames` says)), P(it

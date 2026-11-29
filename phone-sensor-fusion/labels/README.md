@@ -39,8 +39,12 @@ on the train or not, phone state), which is what `features/` and `model/` train 
   the four rides, and not at their first and last stops, when it was in a hand). They come
   from the accelerometer: braking holds until the wheels stop and then releases in a jerk.
   With the phone in a hand there is nothing comparable, and the tone can't say either (it is
-  inaudible below 10 m/s). Ride A's stop times are therefore blank rather
-  than guessed.
+  inaudible below 10 m/s). Ride A's (phone in a hand throughout) are instead the model's:
+  the start and end of the stand around each door opening in the most likely path of the
+  model fitted without A (`model/infer.py`), not measured, so scoring A against them
+  partly scores the model against itself. Neither the accelerometer's brake jerk nor the
+  audio or vibration levels gave usable times there. First and last stops blank, as on
+  the other rides.
 - **Which stations**: from announcements on every ride ("next stop" after each departure
   names every station on rides B, C and D; ride A, with a conversation next to the phone,
   has only a few). On C and D the leg durations matching the earlier rides and the
