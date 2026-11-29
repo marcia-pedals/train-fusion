@@ -8,6 +8,7 @@ import itertools
 import numpy as np
 
 from features import comb
+from labels.frames import OPEN_CHIME
 from model import emissions, hmm, states
 
 
@@ -222,3 +223,11 @@ def test_steady_lines_removed():
         assert moving.min() > 11
     p80 = comb.subtract_background(spec, *comb.BACKGROUND["tone_spec"])
     assert p80[20:, 10].max() < 0.5  # the percentile removes the flicker; a mean would leave it
+
+
+def test_reanchor_is_the_only_way_from_moving_into_the_chime():
+    p = {"dynamics": _dynamics(), "dwell": {"1": 2.0, "2": 6.0, "3": 20.0, "4": 8.0, "5": 5.0}}
+    CHIME = states.idx(OPEN_CHIME)
+    with_, quiet = emissions.transition(p), emissions.transition(p, reanchor=False)
+    assert np.allclose(quiet.sum(axis=1), 1)
+    assert (with_[states.N_STOPPED:, CHIME] > 0).all() and (quiet[states.N_STOPPED:, CHIME] == 0).all()
