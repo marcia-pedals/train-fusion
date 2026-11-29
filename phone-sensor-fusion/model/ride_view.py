@@ -104,7 +104,7 @@ def _levels(p: dict, f: dict) -> dict:
     return {
         "rumble": {"x": _r(f["rumble_db"], 2), "curve": curve(lv["rumble"])},
         **{band: {"x": _r(f["vib_db"][:, i], 2),
-                  "curves": {name: curve(lv[f"{band}/{name}"]) for name in ("resting", "held")}}
+                  "curves": {name: curve(lv.get(f"{band}/{name}")) for name in ("resting", "held")}}
            for i, band in enumerate(("vib_low", "vib_high"))},
     }
 

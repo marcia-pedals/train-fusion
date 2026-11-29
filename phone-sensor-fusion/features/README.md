@@ -52,8 +52,8 @@ never visible (the motor tone below 10 m/s) the table comes out flat by itself.
 
 **Phone state** (`phone_state.py`). Resting / held / handled from the log gyro RMS: Gaussian
 per state, sticky transitions, forward filter. It decides what else is believed: the IMU
-describes the train only when the phone is resting; vibration levels have separate models
-for resting and held and none for handled.
+describes the train only when the phone is resting, and so do the vibration levels (the
+model uses them for a resting phone only).
 
 **Motion** (`motion.py`). Per stretch of resting phone: vertical = mean accelerometer
 reading; along-track axis = principal axis of the horizontal acceleration; yaw rate =

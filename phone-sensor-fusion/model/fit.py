@@ -7,14 +7,14 @@ the training recordings. Output: one JSON-able dict (written to params/all.json,
   tone, wheel  features/comb.py's tables, for the audio and the accelerometer line spectra
                (wheel: separately for a resting and for a held phone)
   chime        P(chime measurement category | that chime's mode / any other mode)
-  level        rumble_db and vib_db as Gaussians whose mean depends on speed (per phone
-               state for vib), with a weight < 1 that discounts the frame-to-frame
+  level        rumble_db and vib_db as Gaussians whose mean depends on speed (vib: for a
+               resting phone only), with a weight < 1 that discounts the frame-to-frame
                correlation of their residuals (an HMM assumes there is none)
   accel        sd of along-track acceleration around the labelled dv/dt
   dynamics     per regime (braking, coasting, accelerating at part or at full traction)
                and per speed: P(speed change over the next second), P(next second's
                regime); P(regime | pulling away)
-  dwell        mean time spent in each stopped mode
+  dwell        mean time spent in each stopped mode (the chimes; the waits are LONG_WAIT_S)
 
 Every block has a prior (a few pseudo-observations of a sensible default), so a training
 set lacking some situation, e.g. no resting phone, still yields a complete model.
@@ -25,7 +25,7 @@ from __future__ import annotations
 import numpy as np
 
 from features import comb, motion, phone_state
-from labels.frames import CLOSE_CHIME, MOVING, OPEN, OPEN_CHIME, POST, PRE, UNKNOWN, FrameLabels
+from labels.frames import CLOSE_CHIME, OPEN, OPEN_CHIME, POST, PRE, UNKNOWN, FrameLabels
 from model import states
 
 CHIME_EDGES = [0.15, 0.7]  # measurement (fraction of the second) -> 3 categories
@@ -52,8 +52,15 @@ SPLIT_GRID = np.arange(0.0, 38.01, 0.5)  # m/s: where its parameters are kept
 SPLIT_H = 1.5  # m/s: kernel sd of the M step
 SPLIT_SD_MIN = 0.03  # m/s^2
 SPLIT_ITER = 200
-DWELL_PRIOR_S = {PRE: 2.0, OPEN_CHIME: 6.0, OPEN: 20.0, CLOSE_CHIME: 8.0, POST: 5.0}
+DWELL_PRIOR_S = {OPEN_CHIME: 6.0, CLOSE_CHIME: 8.0}
 DWELL_PRIOR_WEIGHT = 2.0
+# Mean dwell of the three waits (stopped before the doors open, doors open, stopped after
+# they close), set rather than fitted: a train can be held at a platform for many minutes,
+# and the labels have too few such holds to learn it. With the fitted means (2-21 s) every
+# second of a long hold cost evidence, and a stand that the sensors can't tell from slow
+# motion (phone in a hand) read as moving. At 1200 s a second's wait costs ~0.001 nats, and
+# leaving the wait costs log(1200) ~ 7 nats once, which a door chime or a departure pays easily.
+LONG_WAIT_S = 1200.0
 ACCEL_PRIOR = (0.15, 50.0)  # sd m/s^2, weight in frames
 MIN_LEVEL_FRAMES = 15
 
@@ -337,18 +344,13 @@ def dynamics_observations(labels: list[FrameLabels], label_regimes):
 
 
 def fit_dwell(labels: list[FrameLabels]) -> dict:
-    """Mean seconds in each stopped mode (complete visits only)."""
-    out = {}
+    """Mean seconds in each stopped mode: the chimes' from complete visits, the waits LONG_WAIT_S."""
+    out = {str(mode): LONG_WAIT_S for mode in (PRE, OPEN, POST)}
     for mode in DWELL_PRIOR_S:
         durs = []
         for l in labels:
             for a, b in _runs(l.mode == mode):
-                complete = a > 0 and b < len(l.mode) and l.mode[a - 1] != UNKNOWN and l.mode[b] != UNKNOWN
-                # standing with the doors shut and pulling away again (P_RESUME, e.g. a stop
-                # where this car's doors don't open) is not a wait for the doors
-                if mode == PRE and complete and l.mode[b] == MOVING:
-                    complete = False
-                if complete:
+                if a > 0 and b < len(l.mode) and l.mode[a - 1] != UNKNOWN and l.mode[b] != UNKNOWN:
                     durs.append(b - a)
         w, m0 = DWELL_PRIOR_WEIGHT, DWELL_PRIOR_S[mode]
         out[str(mode)] = round((sum(durs) + w * m0) / (len(durs) + w), 2)
@@ -401,9 +403,10 @@ def fit(frames: list[dict], labels: list[FrameLabels]) -> dict:
     p["chime"] = {"open": fit_chime([f["open_chime"] for f in frames], labels, OPEN_CHIME),
                   "close": fit_chime([f["close_chime"] for f in frames], labels, CLOSE_CHIME)}
     p["level"] = {"rumble": fit_level([f["rumble_db"] for f in frames], labels, [np.ones(len(l.v), bool) for l in labels])}
+    # vibration only for a resting phone: in a hand it measures the hand (a still hand
+    # reads like a train at 30 m/s on the held curves, which barely change with speed)
     for i, band in enumerate(("vib_low", "vib_high")):
-        for name, masks in (("resting", rest), ("held", held)):
-            p["level"][f"{band}/{name}"] = fit_level([f["vib_db"][:, i] for f in frames], labels, masks)
+        p["level"][f"{band}/resting"] = fit_level([f["vib_db"][:, i] for f in frames], labels, rest)
     p["accel"] = fit_accel(frames, labels, p_rests)
     p["dynamics"] = fit_dynamics(labels)
     p["dwell"] = fit_dwell(labels)

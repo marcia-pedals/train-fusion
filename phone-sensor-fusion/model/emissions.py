@@ -89,19 +89,18 @@ def log_emissions(p: dict, f: dict, phone: np.ndarray, use=ALL) -> np.ndarray:
     T = len(phone)
     lb = np.zeros((T, states.N))
     state = phone.argmax(axis=1)
-    resting, held = state == phone_state.RESTING, state == phone_state.HELD
+    resting = state == phone_state.RESTING
     if "tone" in use:
         lb[:, N_ST:] += states.over_regimes(tone_ll(p, f))
     if "wheel" in use:
         lb[:, N_ST:] += states.over_regimes(wheel_ll(p, f, state))
     if "rumble" in use and p["level"]["rumble"]:
         lb += _level_ll(p["level"]["rumble"], f["rumble_db"])
-    if "vib" in use:
+    if "vib" in use:  # a resting phone only (model/fit.py)
         for i, band in enumerate(("vib_low", "vib_high")):
-            for name, m in (("resting", resting), ("held", held)):
-                q = p["level"][f"{band}/{name}"]
-                if q:
-                    lb[m] += _level_ll(q, f["vib_db"][:, i])[m]
+            q = p["level"][f"{band}/resting"]
+            if q:
+                lb[resting] += _level_ll(q, f["vib_db"][:, i])[resting]
     if "chime" in use:
         for name, mode in (("open", OPEN_CHIME), ("close", CLOSE_CHIME)):
             cat = np.digitize(f[f"{name}_chime"], CHIME_EDGES)
