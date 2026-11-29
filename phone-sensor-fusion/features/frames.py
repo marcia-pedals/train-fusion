@@ -7,7 +7,8 @@ it can run on the phone as the samples arrive. Nothing here knows about labels o
 Frame n covers recording time [n, n+1) s. Per recording, features/<id>.frames.npz holds:
 
   open_chime, close_chime [T]  fraction of the second in which the door-open /
-                               door-close chime's partials are present (0..1)
+                               door-close chime's partials are present (0..1); for
+                               the open chime, not while a tone an octave below sounds
   tone_spec [T, F], tone_f [F] audio line spectrum 0..2.4 kHz: dB above the local
                                spectral floor, pooled over +-6 Hz and the 4 sub-frames
   rumble_db [T]                audio level, 20..70 Hz (rolling noise), dB
@@ -40,6 +41,10 @@ IMU_FS = 100
 CHIME_PARTIALS = {"open": (2200.0, 4400.0, 6600.0), "close": (3520.0, 5280.0, 7040.0)}
 CHIME_DB = 12.0  # a partial counts if it is this far above the neighbouring spectrum
 CHIME_MIN_PARTIALS = 2
+# ... unless a tone an octave below is sounding: a 1100 Hz tone's even harmonics land on all
+# three door-open partials (on one ride, a short tone while braking into a stop). The chime
+# itself has nothing at the odd ones. A frame doesn't count if both of these are present.
+CHIME_VETO = {"open": (1100.0, 3300.0), "close": ()}
 CHIME_NWIN, CHIME_HOP = 1024, 256  # 64 ms window, 16 ms hop
 
 TONE_NWIN, TONE_NFFT, TONE_HOP = 4096, 8192, 4000  # 0.26 s window, ~2 Hz bins, 4 per second
@@ -95,6 +100,8 @@ def extract(rec: Recording) -> dict:
     for name, partials in CHIME_PARTIALS.items():
         prom = np.array([band_prominence(db, f, fc) for fc in partials])
         on = (prom > CHIME_DB).sum(axis=0) >= CHIME_MIN_PARTIALS
+        if CHIME_VETO[name]:
+            on &= ~np.all([band_prominence(db, f, fc) > CHIME_DB for fc in CHIME_VETO[name]], axis=0)
         frac = np.bincount(frame_of, on, minlength=T)[:T] / np.maximum(np.bincount(frame_of, minlength=T)[:T], 1)
         out[f"{name}_chime"] = frac.astype(np.float32)
 
