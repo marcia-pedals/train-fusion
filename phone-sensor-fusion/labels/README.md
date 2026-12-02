@@ -35,29 +35,29 @@ on the train or not, phone state), which is what `features/` and `model/` train 
   and say so in `evidence`. `frames.py` labels the whole stand `pre` (standing, doors not
   open), and the model's per-leg door metrics skip such stops (there is no opening to find).
 
-- **Wheel-stop and wheel-start times exist only where the phone was resting** (three of
-  the four rides, and not at their first and last stops, when it was in a hand). They come
+- **Wheel-stop and wheel-start times exist only where the phone was resting** (usually
+  not at a ride's first and last stops, when it was in a hand). They come
   from the accelerometer: braking holds until the wheels stop and then releases in a jerk.
   With the phone in a hand there is nothing comparable, and the tone can't say either (it is
-  inaudible below 10 m/s). Ride A's (phone in a hand throughout) are instead the model's:
-  the start and end of the stand around each door opening in the most likely path of the
-  model fitted without A (`model/infer.py`), not measured, so scoring A against them
-  partly scores the model against itself. Neither the accelerometer's brake jerk nor the
-  audio or vibration levels gave usable times there. First and last stops blank, as on
-  the other rides.
+  inaudible below 10 m/s). On a ride with the phone in a hand throughout they are instead
+  the model's: the start and end of the stand around each door opening in the most likely
+  path of the model fitted without that ride (`model/infer.py`), not measured, so scoring
+  that ride against them partly scores the model against itself. Neither the
+  accelerometer's brake jerk nor the audio or vibration levels gave usable times there.
+  First and last stops blank, as on the other rides.
 - **Which stations**: from announcements on every ride ("next stop" after each departure
-  names every station on rides B, C and D; ride A, with a conversation next to the phone,
-  has only a few). On C and D the leg durations matching the earlier rides and the
-  accelerometer's own leg distances matching the map agree with them (`journey.toml`).
-- **Speed on ride C**: the motor tone is barely audible there, so the tone
-  trace fails (implied tone constants of 26–36 Hz per m/s). Seven legs have accelerometer
-  speed; the other three (phone in a hand for part of the leg) have no speed label at all:
+  names every station on most rides; a ride with a conversation next to the phone may
+  have only a few). Leg durations matching other rides and the accelerometer's own leg
+  distances matching the map agree with them (`journey.toml`).
+- **Speed where the motor tone is barely audible**: on a ride like that the tone trace
+  fails (implied tone constants of 26–36 Hz per m/s). Legs with the phone resting get
+  accelerometer speed; the others (phone in a hand for part of the leg) get no speed label:
   `build_speed.py` rejects a traced leg whose implied constant is more than 4 % off 26.4 or
   whose ridge is visible less than 20 % of the time.
 - **On / off the train** (`presence.csv`) is labelled for the rider, separately from the
   train's own mode: a door chime heard from the platform is still a door chime. Every
-  recording starts before boarding and ends after stepping off; rides C and D include
-  time before reaching the platform and on it (`elsewhere`, `platform`).
+  recording starts before boarding and ends after stepping off; some include time before
+  reaching the platform and on it (`elsewhere`, `platform`).
   Stepping through the door isn't directly visible; what brackets it is the door chime
   before, continuous steps, and the ambience changing (platform tones fading or appearing,
   the level dropping), so each
@@ -75,8 +75,8 @@ Each second gets the best source available (`speed.csv`, column `source`):
 | source | where | how |
 |---|---|---|
 | `dwell` | at a platform | 0, from wheel-stop (else the opening chime) to wheel-start (else the end of the closing chime) |
-| `accel` | 6 legs of ride B through which the phone lay still | integral of the along-track acceleration between wheel-start and wheel-stop |
-| `tone` | the other 14 legs | the traced motor tone ÷ a constant |
+| `accel` | legs through which the phone lay still | integral of the along-track acceleration between wheel-start and wheel-stop |
+| `tone` | the other legs | the traced motor tone ÷ a constant |
 
 On `accel` and `tone` legs **one constant per leg is chosen so that the leg's integral
 equals the map distance between its stations.** So the labels' scale is the map's; a model
@@ -91,16 +91,16 @@ crosses that zone as a straight ramp.
 
 How good:
 
-- Where both sources exist (the six `accel` legs), tone and accelerometer speeds differ by
+- Where both sources exist (`accel` legs), tone and accelerometer speeds differ by
   0.2–0.6 m/s rms wherever the tone is visible.
 - `confident = 0` marks seconds where the label is a guess: on `tone` legs wherever the
-  ridge isn't actually seen (below 250 Hz, or under speech), about half of each leg on
-  ride B and two thirds on ride A. Mid-leg the trace is interpolating
+  ridge isn't actually seen (below 250 Hz, or under speech), between half and two thirds
+  of each leg on a ride. Mid-leg the trace is interpolating
   between visible stretches and is probably right; at the two ends of a leg (below 10 m/s)
   it is a straight line and can be several seconds off. Scoring and fitting use confident
   seconds only.
-- Ride A's first leg is the weakest: the rider is walking
-  to a seat for its first 40 s and the tone is visible 24 % of the time.
+- A first leg on which the rider walks to a seat is the weakest: the tone can be visible
+  as little as a quarter of the time.
 
 ## Adding a recording
 

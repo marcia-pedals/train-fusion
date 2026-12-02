@@ -16,7 +16,7 @@ from here; figures go to `data/phone-sensor-fusion/exploration/`. Rides are call
 
 ## The first two recordings
 
-| | ride A | ride B |
+| | one ride | the other |
 |---|---|---|
 | length | 10 legs | 10 legs |
 | phone | in a hand the whole way; starts on the platform | lying flat on a surface for nearly all of it |
@@ -39,14 +39,14 @@ At every station stop, and nowhere else:
 
 A two-of-three-partials detector finds 11 opening and 10 closing chimes in each ride and
 nothing else on the train (two 1 s false closings on the platform before boarding).
-The stop sequence is very regular on ride B: wheels stop, 1.9 s (± 0.15) later
+The stop sequence is very regular on the ride with the phone resting: wheels stop, 1.9 s (± 0.15) later
 the opening chime starts; the train pulls away 13.3 s (± 1.2) after the closing chime starts.
 
 **2. A phone lying still is a good odometer on its own.** (`tone_vs_speed.py`)
 Take the horizontal acceleration along its principal axis, integrate it from wheel-start to
 wheel-stop, with the zero level interpolated between the two dwells:
 
-Over the six legs of ride B through which the phone lay still, integral ÷ map distance is
+Over the six legs of a ride through which the phone lay still, integral ÷ map distance is
 0.987, 0.996, 0.998, 0.996, 0.999 and 1.045.
 
 (The other four legs had the phone picked up part-way.) Peak speeds come out at 31–36 m/s;
@@ -76,7 +76,7 @@ and not at all when it is in a hand (the hand's own motion is 20–30 dB above t
 
 **6. Curves show in the gyro; switches and crossings don't show in vibration.** (`track_features.py`)
 Rotation rate about the vertical against speed × map curvature at the labelled position,
-ride B: slope 0.82, r = 0.69, residual 0.001 rad/s (robust) against curve signals of
+on a ride with the phone resting: slope 0.82, r = 0.69, residual 0.001 rad/s (robust) against curve signals of
 0.01–0.02 rad/s. The sign and the timing of every curve match.
 
 One-second vibration level within 30 m of a mapped switch: −0.1 dB against elsewhere
@@ -85,7 +85,7 @@ a transient of a few tens of ms; finding it needs a different feature (and proba
 lateral axis), which wasn't tried.
 
 **7. Things that mislead.**
-- On the platform (ride A, before boarding) there are steady tones at 950, 1425 and 1925 Hz. 950 Hz
+- On the platform (before boarding) there are steady tones at 950, 1425 and 1925 Hz. 950 Hz
   is where the motor tone is at 36 m/s.
 - Inside the train there are steady lines near 200 Hz at stops (blower?) and a family at
   3.7–4.2 kHz and 7.8 kHz while moving; they are not proportional to speed.
@@ -97,7 +97,7 @@ lateral axis), which wasn't tried.
 
 ## The sensors added later
 
-Two rides (C and D, in opposite directions) also have a raw
+Two later rides (in opposite directions) also have a raw
 magnetometer (100 Hz), a barometer (0.75 Hz) and iOS's fused device motion (100 Hz:
 attitude, gravity, "user" acceleration, bias-corrected rotation rate, calibrated field).
 The phone lay still for nearly all of both rides, so everything below is for a resting
@@ -110,7 +110,7 @@ attitude turns it into a compass heading; the map says what it should be.
 
 | source of attitude | error against the track heading | within 20° | pointing the wrong way |
 |---|---|---|---|
-| iOS fused attitude | median +2°, spread ±7° (ride C); −1°, ±1° (ride D) | 100 % | 0 % |
+| iOS fused attitude | median +2°, spread ±7° on one ride; −1°, ±1° on the other | 100 % | 0 % |
 | magnetic field + gravity, no gyro | median +45°, spread ±47° | 23–37 % | 0–24 % |
 | gyro only, heading *change* since the stretch began | +1°, ±1° | 100 % | – |
 
@@ -142,7 +142,7 @@ Follow-ups (`magnet_gaps.py`), closing what the first look left open:
   60 Hz field before sampling cannot be told from these recordings.
 - *Is the 60 Hz line the train's supply?* No. A line that a 60 Hz source would fold to is
   there **off** the train in both rides at ~4 nT, and on the train it is no stronger
-  (3.5 nT ride D, 1.2 nT ride C). Whatever it is (ambient mains, or the phone), the
+  (3.5 nT on one ride, 1.2 nT on the other). Whatever it is (ambient mains, or the phone), the
   overhead wire adds nothing measurable to it: at most a few nT, where a naive estimate
   for a wire carrying 200 A four metres away is several µT.
 - *Lines proportional to speed at any ratio?* Searched 0.1–40 Hz per m/s on each axis,
@@ -188,8 +188,8 @@ Sliding the map under the ride, the misfit is smallest within ±0.2–0.5 km of 
 position and half as large again 1 km away (2.4 → 3.3 m; 3.7 → 4.3–4.6 m): a whole ride's
 pressure trace places it to roughly a kilometre, with no stops needed. What spoils it:
 the car's own pressure. It dips by the equivalent of several metres while moving, and it
-steps when the doors open: +5.8 ± 0.8 m within 8 s at every stop of ride D
-(a pressurised car venting), but only a −1.5 m blip that recovers in ride C.
+steps when the doors open: +5.8 ± 0.8 m within 8 s at every stop of one ride
+(a pressurised car venting), but only a −1.5 m blip that recovers on the other.
 So doors are visible in pressure, but not the same way in every car. The DEM has its own
 flaw: it drops into every road underpass (spikes in the profile) and needs a median
 filter.

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import csv
-import re
+import json
 import tomllib
 from dataclasses import dataclass
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
@@ -95,11 +97,12 @@ def station_s() -> dict[str, float]:
     return {r["station"]: float(r["s_m"]) for r in rows}
 
 
-def ride_names() -> dict[str, str]:
-    """Recording id -> the letter the docs call that ride (RIDES.md in the labels; rides
-    not in it yet are left out)."""
-    path = paths.LABELS / "RIDES.md"
-    if not path.exists():
-        return {}
-    rows = re.findall(r"^\|\s*([A-Z]+)\s*\|\s*(\d{8}T\d{6}Z)\s*\|", path.read_text(), re.M)
-    return {rid: name for name, rid in rows}
+def describe(rid: str) -> str:
+    """How to name a ride on a terminal: its start date (Pacific) and first and last
+    labelled stations, e.g. "Mar 3, San Francisco -> Palo Alto" (made up). Printed only, never
+    written to a file git sees (AGENTS.md)."""
+    meta = json.loads((paths.RECORDINGS / rid / "meta.json").read_text())
+    day = datetime.fromtimestamp(meta["started_unix_s"], ZoneInfo("America/Los_Angeles"))
+    s = stops(rid) if (paths.LABELS / rid / "stops.csv").exists() else []
+    ends = f"{s[0].station} -> {s[-1].station}" if s else "no stops labelled"
+    return f"{day:%b} {day.day}, {ends}"

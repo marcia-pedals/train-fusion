@@ -70,8 +70,10 @@ In files git sees:
 - **No dates, times of day, trip or car numbers, origins or destinations of a ride**, and
   no named station in connection with a ride ("the leg into X"). Station names as facts
   about the line (the map, the model's station list, a made-up example) are fine.
-- **Rides are called A, B, C, …** in docs and comments. The key is
-  `data/recordings/labels/RIDES.md`; add to it when a ride gets labelled.
+- **Rides have no names.** Don't give them letters, numbers or nicknames, and keep no key
+  file mapping names to recordings. In docs, comments and commit messages a ride is just
+  "a ride" ("one ride", "the other", "a ride with the phone resting"), with nothing that
+  tells which ride it was or how many there are.
 - **No quotes from transcripts**, of announcements or of people.
 - **No figures made from a recording.** Say which command draws it instead.
 - Only `phone-sensor-fusion/params/all.json` is checked in: it is fitted on every ride
@@ -80,3 +82,8 @@ In files git sees:
 Before committing, look at what is being added for these (and for anything large):
 `git diff --cached --stat`, and grep the diff for recording ids (`20\d{6}T\d{6}Z`), dates
 and station names.
+
+When talking to the user (chat, not files), name a ride by its date and end stations, e.g.
+"the Mar 3 ride, San Francisco → Palo Alto" (made-up example), not by a letter or an id
+alone. `just recordings` lists each labelled ride's date and end stations, and
+`labels.load.describe(rid)` gives the same for one recording.

@@ -4,7 +4,6 @@ The bucket and data/recordings/ have the same layout:
 
     raw/<id>/...       a recording, as the phone uploaded it
     labels/<id>/...    its labels (labels/README.md), made by hand on a laptop
-    labels/RIDES.md    which ride is which
     labels/HIDDEN      recordings kept in the bucket but not downloaded (below)
 
 <id> is the upload's directory name, which the recorder API chooses: the recording id (its

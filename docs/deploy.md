@@ -201,8 +201,8 @@ and nothing is deleted until you've seen it: it gives the number of pending requ
 account (with its email, if the account still exists) or the device that asked, with each
 Train Measurement's duration and number of stops and each Full Recording's duration, size
 and labels. Type `delete` and it deletes all of it: the measurements (skipping any shared
-again since); each recording's `raw/` and `labels/` in the bucket, its lines in the
-bucket's `RIDES.md` and its upload record in Firestore; and marks the requests done.
+again since); each recording's `raw/` and `labels/` in the bucket, its line in the
+bucket's `HIDDEN` and its upload record in Firestore; and marks the requests done.
 Anything else deletes nothing. It doesn't touch laptops' copies (`data/`): those go when
 they're cleared and fetched afresh. It's safe to rerun: what failed is reported and the
 request stays pending.

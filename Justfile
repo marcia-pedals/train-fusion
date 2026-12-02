@@ -112,7 +112,7 @@ hide *args:
 unhide *args:
     cd phone-sensor-fusion && python -m common.hide --unhide {{args}}
 
-# phone recordings synced locally:unlabelled, then labelled (with RIDES.md notes), newest
+# phone recordings synced locally:unlabelled, then labelled (with their end stations), newest
 # first, with size, duration and phone (phone-sensor-fusion/common/status.py)
 recordings:
     cd phone-sensor-fusion && python -m common.status

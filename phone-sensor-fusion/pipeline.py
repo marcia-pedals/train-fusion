@@ -121,19 +121,18 @@ def main():
     run_name, run = start_run(args.name, args.ablate)
     print(f"run {run_name}: {run}")
     dynamics_view.export([L[i] for i in ids], run)
-    names = label_load.ride_names()
     leg_rows, ride_rows = [], []
     for test in ids:
         train = [i for i in ids if i != test]
         p = fit.fit([F[i] for i in train], [L[i] for i in train])
         save_json(paths.CV_PARAMS / f"without-{test}.json", p)
         stops = label_load.stops(test)
-        print(f"\n## test {names.get(test, test)}   (trained on {len(train)} others)")
+        print(f"\n## test {test} ({label_load.describe(test)})   (trained on {len(train)} others)")
         for name, use in variants(args.ablate).items():
             res = infer.infer(p, F[test], use)
             if name == "all measurements":
                 save_result(test, "cv", res)
-            key = {"ride": test, "ride_name": names.get(test, ""), "variant": name}
+            key = {"ride": test, "variant": name}
             legs = evaluate.legs(res, L[test], stops, key)
             trace = {}
             r = evaluate.ride(res, F[test], L[test], stops, legs, key, trace)

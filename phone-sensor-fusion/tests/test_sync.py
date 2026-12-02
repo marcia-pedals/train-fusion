@@ -123,14 +123,14 @@ def test_labels_edits_go_whichever_way_they_were_made(env):
 def test_labels_deletions_are_not_propagated(env):
     bucket, local, state = env
     write(local, "r1/stops.csv", "v1")
-    write(local, "RIDES.md", "key")
+    write(local, "HIDDEN", "r9")
     run(env)
     for p in local.rglob("*"):  # cleared the laptop's labels (state file kept)
         if p.is_file():
             p.unlink()
-    assert sorted(run(env)["downloaded"]) == ["RIDES.md", "r1/stops.csv"]
-    del bucket.store["labels/RIDES.md"], bucket.gen["labels/RIDES.md"]
-    assert run(env)["uploaded"] == ["RIDES.md"]
+    assert sorted(run(env)["downloaded"]) == ["HIDDEN", "r1/stops.csv"]
+    del bucket.store["labels/HIDDEN"], bucket.gen["labels/HIDDEN"]
+    assert run(env)["uploaded"] == ["HIDDEN"]
 
 
 def test_labels_conflicts_are_left_alone_until_resolved(env):
@@ -202,7 +202,7 @@ def test_dry_run_changes_nothing(env):
 def test_stray_objects_outside_raw_and_labels(env):
     bucket, _, _ = env
     bucket.put("raw/r1/meta.json", b"{}")
-    bucket.put("labels/RIDES.md", b"")
+    bucket.put("labels/HIDDEN", b"")
     bucket.put("r9/meta.json", b"{}")
     assert sync.stray(bucket) == ["r9/"]
 

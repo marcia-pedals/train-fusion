@@ -74,7 +74,7 @@ read off that). Distance is the running sum of posterior-mean speed.
 The along-track acceleration has two nuisance parameters per stretch of resting phone (which
 way the phone points, and a zero offset). `infer.py` runs once without it, regresses the
 measured acceleration on the inferred change of speed per stretch (the slope comes out at
-±0.9–1.0 on ride B), and runs again with it.
+±0.9–1.0 on a ride with the phone resting), and runs again with it.
 
 ## Layer 2: which station (`stations.py`)
 
@@ -98,8 +98,8 @@ calibration high throughout, and heading, trusted, put the train going the wrong
 Hence the chance that a leg's heading is off and says nothing.
 
 Heading is also compared with the track's heading at each candidate station at the stop
-itself. **A recording without a sensor simply contributes nothing for it**: the two
-Rides A and B, which have neither attitude nor barometer, get exactly the beliefs they
+itself. **A recording without a sensor simply contributes nothing for it**: rides
+that have neither attitude nor barometer get exactly the beliefs they
 got before these terms existed (checked: layer 1 identical, layer 2 within 3 × 10⁻⁶).
 
 The travel heading comes from the phone's attitude and the along-track axis, and needs the
