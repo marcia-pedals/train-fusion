@@ -10,6 +10,7 @@ import {rideInfo} from "../lib/rides";
 import {loadRuns, runBase, runLabel, type RunMeta} from "../lib/runs";
 import {stationCode} from "../lib/stations";
 import Nav from "../components/Nav";
+import Segmented from "../components/Segmented";
 import ColumnPicker, {useHiddenColumns} from "./ColumnPicker";
 import {EXTRA_DESCRIPTIONS, LEG_COLUMNS, RIDE_COLUMNS, legRowHref, rideRowHref, type Column, type LegRow, type RideRow} from "./columns";
 import ResultsTable from "./ResultsTable";
@@ -17,16 +18,6 @@ import {changed} from "./diff";
 
 const describe = (table: keyof typeof TABLES) => ({...EXTRA_DESCRIPTIONS, ...Object.fromEntries(TABLES[table].columns.map((c) =>
   [c.name, c.unit ? `${c.desc} [${c.unit}]` : c.desc]))});
-
-function Segmented<T extends string>({options, value, onChange}: {options: readonly T[]; value: T; onChange: (v: T) => void}) {
-  return (
-    <div className="segmented" role="group">
-      {options.map((o) => (
-        <button key={o} aria-pressed={o === value} onClick={() => onChange(o)}>{o}</button>
-      ))}
-    </div>
-  );
-}
 
 /** Every word of the query appears in the row's text (its strings, station codes included). */
 function matches(r: object, q: string) {
@@ -89,7 +80,7 @@ function Results({runs, view}: {runs: RunMeta[]; view: View}) {
   const [byChange, setByChange] = useState(false);
   const [hidden, setHidden] = useHiddenColumns();
   const visible = <R,>(cols: Column<R>[]) => cols.filter((c) => !hidden[view]?.includes(c.key));
-  const baseline = vs && vs !== run ? vs : null;
+  const baseline = vs;
   useEffect(() => replaceHash([view], {run, ...(baseline ? {vs: baseline} : {})}), [run, baseline, view]);
 
   const data = useLoad(() => Promise.all([loadTables(run), baseline ? loadTables(baseline) : Promise.resolve(null)]),
@@ -115,7 +106,7 @@ function Results({runs, view}: {runs: RunMeta[]; view: View}) {
   const pick = (label: string, value: string | null, onChange: (v: string) => void, none?: string) => (
     <select aria-label={label} value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
       {none && <option value="">{none}</option>}
-      {runs.map((r) => <option key={r.name} value={r.name} disabled={!!none && r.name === run}>{runLabel(r)}</option>)}
+      {runs.map((r) => <option key={r.name} value={r.name}>{runLabel(r)}</option>)}
     </select>
   );
 
@@ -123,7 +114,7 @@ function Results({runs, view}: {runs: RunMeta[]; view: View}) {
     <div className="results-page has-nav">
       <Nav current={view} params={{run, ...(baseline ? {vs: baseline} : {})}}>
         {pick("Run", run, setRun)}
-        {runs.length > 1 && pick("Baseline", baseline, (v) => setVs(v || null), "no baseline")}
+        {pick("Baseline", baseline, (v) => setVs(v || null), "no baseline")}
       </Nav>
       <div className="toolbar" ref={toolbar}>
         {baseline && <>
