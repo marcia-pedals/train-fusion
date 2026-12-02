@@ -12,6 +12,8 @@ from here; figures go to `data/phone-sensor-fusion/exploration/`. Rides are call
 | `tone_vs_speed.py <id>` | accelerometer-only odometry against the map; which spectral lines are proportional to speed |
 | `track_features.py <id>` | do the map's curves, switches and level crossings show up in the IMU? |
 | `heading.py`, `magnet.py`, `baro.py`, `fused.py` | the sensors added later (magnetometer, barometer, iOS device motion): see the last section |
+| `accel_steps.py` | short-term acceleration steps in a gyro-integrated frame as regime-change evidence, against the labels; iOS attitude's leak. Drawn by the viewer's `#/accel-steps` page |
+| `leg_heading.py` | does the integrated gyro keep track over a whole leg? Launch and landing impulse directions against the map's turn, gravity at both ends; three gyro biases. Same page |
 | `transcribe.py` | whisper transcripts, for station announcements (kept out of the repo: other people's conversations) |
 
 ## The first two recordings

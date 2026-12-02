@@ -3,6 +3,7 @@
 // #/dynamics (the train dynamics a run learned).
 import {useHash} from "./lib/hash";
 import DynamicsPage from "./dynamics/DynamicsPage";
+import AccelStepsPage from "./explore/AccelStepsPage";
 import ResultsPage from "./results/ResultsPage";
 import RidePage from "./ride/RidePage";
 
@@ -10,5 +11,6 @@ export default function App() {
   const {path} = useHash();
   if (path[0] === "ride" && path[1]) return <RidePage key={path[1]} id={path[1]} />;
   if (path[0] === "dynamics") return <DynamicsPage />;
+  if (path[0] === "accel-steps") return <AccelStepsPage />;  // throwaway: exploration/accel_steps.py
   return <ResultsPage />;
 }
