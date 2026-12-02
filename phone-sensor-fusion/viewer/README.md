@@ -1,16 +1,17 @@
 # Viewer
 
-A local web app over what the pipeline writes. Four pages; all but the ride page are linked
+A local web app over what the pipeline writes. Five pages; all but the ride page are linked
 from a panel down the left edge (`src/components/Nav.tsx`), which also holds, above the
 links, the run and baseline pickers, and keeps the run and baseline from page to page (the
-dynamics page has no use for a baseline: it shows the baseline picker greyed out, and keeps it):
+leg errors and dynamics pages have no use for a baseline: they show the baseline picker
+greyed out, and keep it):
 
 - **Rides** and **Legs** (`#/rides?run=&vs=`, `#/legs?run=&vs=`; the older `#/results` is
   Rides): the evaluation's two tables (`../model/evaluate.py`, `../model/schemas.py`), one
   ride or one leg per row, to search and sort; going between the two keeps the settings; "Columns" picks
   which columns show (remembered per table). A row links to the ride page, for the whole
   ride or zoomed to the leg. Every pipeline run is
-  kept (`../pipeline.py`); the page shows the newest unless the run picker (top left) picks another. Pick a baseline in the picker under it and each
+  kept (`../pipeline.py`); the page shows the newest unless the run picker (top left) picks another. Pick a baseline in the picker under it (the run itself too: everything then shows "=") and each
   metric also shows its value there, green where this run is better, red where worse, grey
   where the change is too small to count (`diff` in `src/results/columns.ts` says how much
   is enough), "=" where it is the same; "Changed only" keeps the rows with a real change,
@@ -44,6 +45,14 @@ dynamics page has no use for a baseline: it shows the baseline picker greyed out
   section in view: no date or first and last stations, no whole-ride strip, and times
   counted from the view's left edge (so the view reads 0:00–its length). The address still has the recording id. The address keeps the view and cursor.
 
+- **Leg errors** (`#/leg-errors?run=`): how the legs' distance errors are spread. A
+  histogram of each leg's error, from the smoothed or the filtered speeds, relative or in
+  metres; its bins (as many as chosen) cover a chosen percentile range, one bin centred on 0,
+  with one grey bin each side for the legs outside it. Over it, the fit of a Gaussian core
+  and Laplace outliers, both centred on 0 (`src/legerrors/fit.ts`), with its parameters;
+  pointing at a bin shows its middle, its legs and the fit's expected legs. Under it, a
+  table of the legs by station pair, each direction apart or both together: their count and
+  median errors.
 - **Train dynamics** (`#/dynamics?run=`): the dynamics the run
   learned (`../model/dynamics_view.py`), fitted on every labelled ride. Acceleration against
   speed, with every labelled second as a dot in its regime's colour and each regime's learned
@@ -78,6 +87,9 @@ finishes.
   last stations, from the recording id and the labelled legs).
 - `src/components/Tooltip.tsx`: the app's tooltip; give any element a `data-tip` (not a
   `title`).
+- `src/components/Segmented.tsx`: a row of buttons to choose one option from.
+- `src/legerrors/`: the leg errors page (`LegErrorsPage.tsx`, SVG) and the distribution
+  fitted over its histogram (`fit.ts`).
 - `src/dynamics/DynamicsPage.tsx`: the dynamics page (SVG).
 - `src/results/`: the page, its table (TanStack Table: sorting), the column list
   (`columns.ts`: header, format, and when a value shows amber or red) and the menu that

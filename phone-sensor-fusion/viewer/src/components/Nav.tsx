@@ -8,6 +8,7 @@ import type {ReactNode} from "react";
 const PAGES = [
   {page: "rides", label: "Rides"},
   {page: "legs", label: "Legs"},
+  {page: "leg-errors", label: "Leg errors"},
   {page: "dynamics", label: "Train dynamics"},
 ] as const;
 

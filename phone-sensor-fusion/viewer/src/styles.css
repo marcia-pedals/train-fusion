@@ -112,7 +112,8 @@ table.results.vs td span.now { line-height: 18px; }
 td.bad span.now, td.worse span.now { color: var(--bad); background: var(--bad-bg); }
 td.warn span.now { color: var(--warn); background: var(--warn-bg); }
 td.better span.now { color: var(--good); background: var(--good-bg); }
-td.empty { text-align: center; color: var(--muted); height: 60px; }
+/* outranks the rules above and the baseline's top alignment below */
+table.results tbody tr td.empty { text-align: center; vertical-align: middle; height: 160px; padding: 0; font-size: 16px; color: var(--muted); }
 
 tfoot td { position: sticky; background: var(--surface-2); height: 24px; color: var(--muted); font-weight: 550; z-index: 1; }
 tfoot tr:first-child td { bottom: 24px; border-top: 1px solid var(--line-strong); }
@@ -281,3 +282,31 @@ table.results.vs tfoot tr:first-child td { bottom: 42px; }
 .dyn-legend .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--muted); opacity: .6; }
 .dyn-legend .ln { width: 16px; height: 2px; background: var(--muted); }
 .dyn-legend .bd { width: 16px; height: 10px; border-radius: 2px; background: var(--muted); opacity: .25; }
+
+/* the leg errors page */
+.hist-page { padding-bottom: 40px; }
+.hist-section { padding: 14px 20px 4px; }
+.hist-plot { display: block; }
+.hist-plot .grid { stroke: var(--line); stroke-width: 1; }
+.hist-plot .zero { stroke: var(--text); stroke-width: 1; opacity: .5; }
+.hist-plot .bar { fill: var(--accent); }
+.hist-plot .tick { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.hist-plot .bar.out { fill: var(--muted); }
+.hist-plot .hit { fill: transparent; }
+.hist-plot .bin:hover .hit { fill: var(--surface-2); }
+.pair-table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.pair-table th, .pair-table td { padding: 0 10px; height: 24px; white-space: nowrap; text-align: right; border-bottom: 1px solid var(--line); }
+.pair-table th.left, .pair-table td.left { text-align: left; }
+.pair-table th { font-weight: 600; color: var(--muted); border-bottom-color: var(--line-strong); cursor: pointer; user-select: none; position: static; }
+.pair-table th:hover { color: var(--text); }
+.pair-table th[aria-sort="ascending"], .pair-table th[aria-sort="descending"] { color: var(--accent); }
+.pair-table tbody tr:hover td { background: var(--surface-2); }
+.pair-layout { display: flex; align-items: flex-start; gap: 20px; }
+.options-card {
+  flex: none; padding: 10px 12px; background: var(--surface); border-radius: var(--radius);
+  position: sticky; top: 50px;
+}
+.options-card .option { display: flex; flex-direction: column; gap: 4px; }
+.options-card .option-label { color: var(--muted); }
+.hist-plot .fit { fill: none; stroke: var(--text); stroke-width: 1.5; opacity: .7; pointer-events: none; }
+.hist-plot .fit-params { fill: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }

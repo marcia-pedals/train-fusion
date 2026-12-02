@@ -218,9 +218,9 @@ function Dyn({runs}: {runs: RunMeta[]}) {
       <Nav current="dynamics" params={{run, ...(vs ? {vs} : {})}}>
         <select aria-label="Run" value={run} onChange={(e) => setRun(e.target.value)}>
           {runs.map((r) => <option key={r.name} value={r.name}>{runLabel(r)}</option>)}</select>
-        {runs.length > 1 && <select aria-label="Baseline" value={vs ?? ""} disabled>
+        <select aria-label="Baseline" value={vs ?? ""} disabled>
           <option value="">no baseline</option>
-          {runs.map((r) => <option key={r.name} value={r.name}>{runLabel(r)}</option>)}</select>}
+          {runs.map((r) => <option key={r.name} value={r.name}>{runLabel(r)}</option>)}</select>
       </Nav>
       {data.status === "loading" && <p className="status">Loading…</p>}
       {(data.status === "error" || (data.status === "ok" && !d)) && <div className="status error">
