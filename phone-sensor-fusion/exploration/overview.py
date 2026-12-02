@@ -28,7 +28,7 @@ def main(only=None):
         tg, g = rec.gyro
         fs = 1 / np.median(np.diff(ta))
         print(rec.id, f"dur {rec.duration:.0f}s accel fs {fs:.2f} max gap {np.diff(ta).max():.3f}",
-              f"gyro max gap {np.diff(tg).max():.3f}", "audio t0", rec.audio()[0])
+              f"gyro max gap {np.diff(tg).max():.3f}", "audio t0", rec.audio_t0)
         fig, ax = plt.subplots(6, 1, figsize=(28, 20), sharex=True)
         al = lowpass(a, fs, 0.5)
         for i, c in enumerate("xyz"):

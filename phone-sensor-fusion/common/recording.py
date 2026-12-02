@@ -64,13 +64,13 @@ class Recording:
     @cached_property
     def accel(self) -> tuple[np.ndarray, np.ndarray]:
         """(t [n], xyz in g [n,3]); gravity included; phone axes."""
-        a = self._cached_npy("accel", lambda: _read_csv_gz(self.dir / "accel.csv.gz"))
+        a = _read_csv_gz(self.dir / "accel.csv.gz")
         return a[:, 0] - self.t0_uptime, a[:, 1:]
 
     @cached_property
     def gyro(self) -> tuple[np.ndarray, np.ndarray]:
         """(t [n], xyz in rad/s [n,3]); phone axes."""
-        g = self._cached_npy("gyro", lambda: _read_csv_gz(self.dir / "gyro.csv.gz"))
+        g = _read_csv_gz(self.dir / "gyro.csv.gz")
         return g[:, 0] - self.t0_uptime, g[:, 1:]
 
     # The sensors below exist only in newer recordings (`has` says which).
@@ -85,13 +85,13 @@ class Recording:
     def mag(self) -> tuple[np.ndarray, np.ndarray]:
         """(t [n], xyz in microtesla [n,3]); raw magnetometer, phone axes, uncalibrated
         (includes the phone's own hard-iron offset, hundreds of uT)."""
-        m = self._cached_npy("mag", lambda: _read_csv_gz(self.dir / "mag.csv.gz"))
+        m = _read_csv_gz(self.dir / "mag.csv.gz")
         return m[:, 0] - self.t0_uptime, m[:, 1:]
 
     @cached_property
     def baro(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """(t [n], pressure kPa [n], iOS relative altitude m [n]); about 0.8 Hz."""
-        b = self._cached_npy("baro", lambda: _read_csv_gz(self.dir / "baro.csv.gz"))
+        b = _read_csv_gz(self.dir / "baro.csv.gz")
         return b[:, 0] - self.t0_uptime, b[:, 1], b[:, 2]
 
     @cached_property
@@ -100,41 +100,40 @@ class Recording:
         t [n]; q [n,4] attitude quaternion (x, y, z, w); rot [n,3] bias-corrected rotation
         rate rad/s; gravity [n,3] and user_accel [n,3] in g, phone axes; mag [n,3]
         calibrated field uT; mag_accuracy [n]; heading [n] degrees."""
-        d = self._cached_npy("device_motion", lambda: _read_csv_gz(self.dir / "device_motion.csv.gz"))
+        d = _read_csv_gz(self.dir / "device_motion.csv.gz")
         return {"t": d[:, 0] - self.t0_uptime, "q": d[:, 1:5], "rot": d[:, 5:8], "gravity": d[:, 8:11],
                 "user_accel": d[:, 11:14], "mag": d[:, 14:17], "mag_accuracy": d[:, 17], "heading": d[:, 18]}
 
-    def _cached_npy(self, name: str, make) -> np.ndarray:
-        p = paths.derived("cache", f"{self.id}.{name}.npy")
-        if not p.exists():
-            np.save(p, make())
-        return np.load(p)
+    @cached_property
+    def _audio_runs(self) -> list[tuple[int, int, int | None, float]]:
+        return audio_runs(_read_csv_gz(self.dir / "audio_timing.csv.gz"), self.meta["audio"]["segments"],
+                          self.t0_uptime + (self.meta["audio"].get("input_latency_s") or 0.0))
+
+    @property
+    def audio_t0(self) -> float:
+        """Recording time of audio()'s first sample, without decoding the audio."""
+        return min(t for _, _, _, t in self._audio_runs)
 
     def audio(self, sample_rate: int = 16000) -> tuple[float, np.ndarray]:
-        """(t of sample 0, float32 samples) resampled to `sample_rate`: sample k was captured
-        at recording time t + k / sample_rate.
+        """(t of sample 0 (audio_t0), float32 samples) resampled to `sample_rate`: sample k
+        was captured at recording time t + k / sample_rate.
 
         Every audio segment goes in, each run of buffers at the time its timing rows say.
         Where capture stopped (a dropped buffer, or between segments) the gap is filled with
         zeros, so nothing after it shifts.
         """
         segs = self.meta["audio"]["segments"]
-        runs = audio_runs(_read_csv_gz(self.dir / "audio_timing.csv.gz"), segs,
-                          self.t0_uptime + (self.meta["audio"].get("input_latency_s") or 0.0))
-        t_first = min(t for _, _, _, t in runs)
-        p = paths.derived("cache", f"{self.id}.audio{sample_rate}.npy")
-        if not p.exists():
-            decoded = [self._decode(seg["file"], sample_rate) for seg in segs]
-            pieces = []  # (first output sample, samples)
-            for i, f0, f1, t in runs:
-                r = sample_rate / segs[i]["sample_rate"]
-                x = decoded[i][int(round(f0 * r)):None if f1 is None else int(round(f1 * r))]
-                pieces.append((int(round((t - t_first) * sample_rate)), x))
-            out = np.zeros(max(k + len(x) for k, x in pieces), np.float32)
-            for k, x in pieces:
-                out[k:k + len(x)] = x
-            np.save(p, out)
-        return t_first, np.load(p, mmap_mode="r")
+        t_first = self.audio_t0
+        decoded = [self._decode(seg["file"], sample_rate) for seg in segs]
+        pieces = []  # (first output sample, samples)
+        for i, f0, f1, t in self._audio_runs:
+            r = sample_rate / segs[i]["sample_rate"]
+            x = decoded[i][int(round(f0 * r)):None if f1 is None else int(round(f1 * r))]
+            pieces.append((int(round((t - t_first) * sample_rate)), x))
+        out = np.zeros(max(k + len(x) for k, x in pieces), np.float32)
+        for k, x in pieces:
+            out[k:k + len(x)] = x
+        return t_first, out
 
     def _decode(self, file: str, sample_rate: int) -> np.ndarray:
         raw = subprocess.run(

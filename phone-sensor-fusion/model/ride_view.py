@@ -24,8 +24,9 @@ shared by every run, in data/phone-sensor-fusion/rides/<id>/:
                    speed beliefs (standing gets 0), uint8 128 + 127 x ll / COMB_LL_MAX
 
   rides/<id>/
-  spec.bin         audio spectrogram, SPEC_FPS frames/s, 0..SPEC_FMAX Hz, uint8 [frame][bin]
-                   (dB over each frequency's median)
+  spec.bin, spec.json
+                   audio spectrogram: written with the features (features/spectrogram.py),
+                   not here; its shape is copied into each run's meta.json
   accel.bin        accelerometer line spectrum, 1 frame/s, 0..50 Hz, uint8 [second][bin]
 
 Recording time t is seconds since the recording started; frame n covers [n, n + 1).
@@ -41,17 +42,14 @@ from pathlib import Path
 import numpy as np
 
 from common import paths
-from common.dsp import spectrogram_db
 from common.recording import Recording
-from features import frames, phone_state
+from features import phone_state, spectrogram
 from labels import load
 from labels.frames import CLOSE_CHIME, MOVING, OPEN_CHIME, UNKNOWN, FrameLabels, MODE_NAMES
 from maps import track as trackmod
 from model import emissions, fit, states, stations
 from model.infer import Result
 
-SPEC_FPS, SPEC_NWIN, SPEC_FMAX = 10, 1024, 5000.0
-SPEC_DB = (-4.0, 30.0)  # dB over each frequency's median, mapped to 0..255
 ACC_DB_MAX = 20.0  # accelerometer line prominence, 0..this dB mapped to 0..255
 COMB_LL_MAX = 5.0  # comb log-likelihoods, nats: -this..this mapped to 1..255
 
@@ -186,12 +184,6 @@ def export(rid: str, p: dict, res: Result, f: dict, lab: FrameLabels, stops: lis
     rec = Recording(rid)
     T = len(res.v)
 
-    x = frames.aligned_audio(rec)
-    fq, db = spectrogram_db(x, frames.FS, SPEC_NWIN, frames.FS // SPEC_FPS)
-    keep = fq <= SPEC_FMAX
-    db = db[keep] - np.median(db[keep], axis=1, keepdims=True)
-    spec = np.round(255 * np.clip((db - SPEC_DB[0]) / (SPEC_DB[1] - SPEC_DB[0]), 0, 1)).astype(np.uint8).T
-    spec.tofile(shared / "spec.bin")
     acc = np.round(255 * np.clip(f["accel_spec"].astype(float) / ACC_DB_MAX, 0, 1)).astype(np.uint8)
     acc.tofile(shared / "accel.bin")
     _peak_scaled(states.speed_probs(res.alpha)).tofile(out / "speed_filt.bin")
@@ -206,9 +198,8 @@ def export(rid: str, p: dict, res: Result, f: dict, lab: FrameLabels, stops: lis
     seg = rec.meta["audio"]["segments"][0]
     meta = {
         "id": rid, "T": T,
-        "audio": {"file": seg["file"], "t0": float(rec.audio(frames.FS)[0])},
-        "spec": {"file": "spec.bin", "fps": SPEC_FPS, "bins": int(spec.shape[1]), "frames": int(spec.shape[0]),
-                 "fmax": float(fq[keep][-1])},
+        "audio": {"file": seg["file"], "t0": float(rec.audio_t0)},
+        "spec": spectrogram.shape(rid),
         "accel": {"file": "accel.bin", "fps": 1, "bins": int(acc.shape[1]), "frames": int(acc.shape[0]),
                   "fmax": float(f["accel_f"][-1])},
         "speed_post": {"filt": "speed_filt.bin", "smooth": "speed_smooth.bin", "bins": states.N_V + 1,

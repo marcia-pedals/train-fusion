@@ -20,6 +20,8 @@ log p(spectrum | no lines at all), which is exactly the term an HMM needs; stand
 gets 0.
 """
 
+import weakref
+
 import numpy as np
 from scipy import ndimage, signal
 
@@ -176,7 +178,20 @@ def subtract_background(spec: np.ndarray, window: int, gap: int, stat: str) -> n
     return (10 * np.log10(1 + np.maximum(e - bg, 0))).astype(spec.dtype)
 
 
+_steady = {}  # id(spec) -> (weakref to spec, steady_removed of it); an entry goes with its spec
+
+
 def steady_removed(f: dict, key: str) -> np.ndarray:
     """A recording's `tone_spec` or `accel_spec` (features/frames.py) as the tables are
-    fitted on and applied to: with BACKGROUND taken out."""
-    return subtract_background(f[key], *BACKGROUND[key])
+    fitted on and applied to: with BACKGROUND taken out. Read-only, and computed once per
+    spectrum array: cross-validation asks for every recording's in every fold, and the
+    rolling percentile is slow."""
+    spec = f[key]
+    hit = _steady.get(id(spec))
+    if hit is not None and hit[0]() is spec:
+        return hit[1]
+    out = subtract_background(spec, *BACKGROUND[key])
+    out.flags.writeable = False
+    k = id(spec)
+    _steady[k] = (weakref.ref(spec, lambda _: _steady.pop(k, None)), out)
+    return out

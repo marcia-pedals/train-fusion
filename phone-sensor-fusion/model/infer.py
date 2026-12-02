@@ -119,6 +119,9 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
     if "chime" in use:
         heard[:-1] = f["open_chime"][1:] >= CHIME_EDGES[0]
     dv_nz = states.V[np.repeat(np.arange(A.shape[1]), np.diff(A.indptr))] - states.V[A.indices]  # to - from
+    # the factor depends on the step only through its speed change, of which there are few
+    # (~160 among ~30k nonzeros): computed for each once and spread out, every second
+    dv_u, dv_at = np.unique(dv_nz, return_inverse=True)
     prior = emissions.prior()
     T = len(p_rest)
     n_stretch = mo["stretch"].max() + 1
@@ -130,7 +133,7 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
         s = mo["stretch"][t]
         if s < 0 or sign[s] == 0 or not np.isfinite(mo["a_long"][t]) or mo["stretch"][min(t + 1, T - 1)] != s:
             return B
-        f = emissions.accel_factor(mo["a_long"][t], sign[s], offset[s], p["accel"]["sd"], dv_nz)
+        f = emissions.accel_factor(mo["a_long"][t], sign[s], offset[s], p["accel"]["sd"], dv_u)[dv_at]
         return sparse.csc_array((B.data * f, B.indices, B.indptr), shape=B.shape)
 
     gamma, alpha, loglik = hmm.forward_backward(log_b, trans, prior)

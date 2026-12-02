@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, cached_property
 
 import numpy as np
 from scipy import ndimage
@@ -29,10 +29,18 @@ class Track:
         return np.interp(s, self.s, self.curvature)
 
     def heading_at(self, s, direction=1):
-        """Compass heading of travel (degrees): southbound for direction +1, else northbound."""
-        h = np.radians(self.heading)
-        east, north = np.interp(s, self.s, np.sin(h)), np.interp(s, self.s, np.cos(h))
-        return (np.degrees(np.arctan2(east, north)) + (0 if direction > 0 else 180)) % 360
+        """Compass heading of travel (degrees): southbound for direction +1, else northbound
+        (direction may be an array, broadcast against s)."""
+        east, north = np.interp(s, self.s, self._heading_east), np.interp(s, self.s, self._heading_north)
+        return (np.degrees(np.arctan2(east, north)) + np.where(np.asarray(direction) > 0, 0, 180)) % 360
+
+    @cached_property
+    def _heading_east(self):
+        return np.sin(np.radians(self.heading))
+
+    @cached_property
+    def _heading_north(self):
+        return np.cos(np.radians(self.heading))
 
     def elevation_at(self, s):
         """Track elevation (m): maps/data/elevation.csv (maps/fetch_elevation.py) after a

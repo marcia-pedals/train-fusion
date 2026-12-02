@@ -8,7 +8,8 @@
     python -m pipeline --final         # fit on everything, write params/all.json
 
 Uses the recordings that have labels (labels/README.md) and leaves the rest out; assumes
-the track model is built (maps/). Features are (re)computed when missing or with --features.
+the track model is built (maps/). Features, and the viewer's audio spectrogram, are
+(re)computed when missing or with --features (features/frames.py build()).
 
 Each cross-validation run is kept, to compare runs (the viewer's results page does), in its
 own folder data/phone-sensor-fusion/eval/runs/<run>/:
@@ -37,7 +38,6 @@ import numpy as np
 import polars as pl
 
 from common import paths
-from common.recording import Recording
 from features import frames
 from labels import load as label_load
 from labels.frames import frame_labels
@@ -59,13 +59,9 @@ def save_json(path, obj):
 
 
 def load_features(ids, recompute=False):
-    out = {}
     for rid in ids:
-        path = paths.derived("features", f"{rid}.frames.npz")
-        if recompute or not path.exists():
-            np.savez_compressed(path, **frames.extract(Recording(rid)))
-        out[rid] = frames.load(rid)
-    return out
+        frames.build(rid, recompute)
+    return {rid: frames.load(rid) for rid in ids}
 
 
 def save_result(rid, name, res):
@@ -101,7 +97,7 @@ def variants(ablate: bool) -> dict[str, tuple]:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--features", action="store_true", help="recompute the features")
+    ap.add_argument("--features", action="store_true", help="recompute the features (and the audio spectrogram)")
     ap.add_argument("--ablate", action="store_true")
     ap.add_argument("--final", action="store_true")
     ap.add_argument("--name", help="name the run (default: when it started)")
