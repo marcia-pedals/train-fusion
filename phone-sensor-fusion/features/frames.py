@@ -24,8 +24,12 @@ Only in recordings that have the sensor (absent otherwise, and everything downst
   att_q [T, 4]                 iOS's fused attitude as a quaternion (x, y, z, w) turning phone
                                axes into world axes: x magnetic north, y west, z up
 
-    python -m features.frames
+    python -m features.frames [recording-id ...]   # (re)build the cache: these, or every recording
+
+`load` builds a recording's cache the first time it is asked for.
 """
+
+import sys
 
 import numpy as np
 from scipy import ndimage, signal
@@ -159,16 +163,28 @@ def extract(rec: Recording) -> dict:
     return out
 
 
+def save(rec: Recording) -> dict:
+    """Extract a recording's frames and write them to the cache."""
+    out = extract(rec)
+    np.savez_compressed(paths.derived("features", f"{rec.id}.frames.npz"), **out)
+    return out
+
+
 def load(rid: str) -> dict:
-    return dict(np.load(paths.derived("features", f"{rid}.frames.npz")))
+    """A recording's frames from the cache, built first if they aren't there yet."""
+    path = paths.derived("features", f"{rid}.frames.npz")
+    if not path.exists():
+        save(Recording(rid))
+    return dict(np.load(path))
 
 
-def main():
+def main(only=()):
     for rec in load_all():
-        out = extract(rec)
-        np.savez_compressed(paths.derived("features", f"{rec.id}.frames.npz"), **out)
+        if only and rec.id not in only:
+            continue
+        out = save(rec)
         print(rec.id, {k: v.shape for k, v in out.items()})
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

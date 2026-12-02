@@ -106,11 +106,14 @@ sync-recordings *args:
 
 # keep recordings in the bucket but stop downloading them (labels/HIDDEN; a local copy is
 # left alone): `just hide <upload id>... [--reason "..."]`; `just unhide <upload id>...` undoes it
+# (positional arguments, so that a quoted reason stays one argument)
+[positional-arguments]
 hide *args:
-    cd phone-sensor-fusion && python -m common.hide {{args}}
+    cd phone-sensor-fusion && python -m common.hide "$@"
 
+[positional-arguments]
 unhide *args:
-    cd phone-sensor-fusion && python -m common.hide --unhide {{args}}
+    cd phone-sensor-fusion && python -m common.hide --unhide "$@"
 
 # phone recordings synced locally:unlabelled, then labelled (with their end stations), newest
 # first, with size, duration and phone (phone-sensor-fusion/common/status.py)
