@@ -12,7 +12,7 @@ import {
   type ColumnDef, type SortingState,
 } from "@tanstack/react-table";
 import type {Column} from "./columns";
-import {isNum, log10p, logText} from "../lib/format";
+import {isNum} from "../lib/format";
 import {compare} from "./diff";
 
 interface Props<R> {
@@ -74,7 +74,7 @@ export default function ResultsTable<R extends Record<string, any>>({rows, colum
 
   const summarise = (rs: R[]) => Object.fromEntries(columns.filter((c) => c.summary).map((c) => {
     const xs = rs.map((r) => r[c.key]).filter(isNum)
-      .map((x) => (c.summary === "abs" ? Math.abs(x) : c.summary === "log" ? log10p(x) : x));
+      .map((x) => (c.summary === "abs" ? Math.abs(x) : x));
     return [c.key, xs.length ? {mean: mean(xs), median: median(xs)} : null];
   }));
   const stats = useMemo(() => summarise(rows), [rows, columns]);
@@ -152,19 +152,17 @@ export default function ResultsTable<R extends Record<string, any>>({rows, colum
               {columns.map((c, i) => {
                 const s = stats[c.key];
                 const text = (s: {mean: number; median: number} | null) => {
-                  const t = !s ? "" : c.summary === "log" ? logText(s[k]) : cell(c, s[k]);
+                  const t = !s ? "" : cell(c, s[k]);
                   return s && c.summary === "abs" ? `|${t.replace(/^[+−]/, "")}|` : t;
                 };
                 const bs = baseStats?.[c.key];
-                // summaries of |x| are compared as they are; of log10 p, a factor of 10 is a change
-                const sc = c.summary === "abs" ? {...c, diff: c.diff && {...c.diff, badness: undefined}}
-                  : c.summary === "log" ? {...c, diff: {eps: 1}} : c;
+                // summaries of |x| are compared as they are
+                const sc = c.summary === "abs" ? {...c, diff: c.diff && {...c.diff, badness: undefined}} : c;
                 const change = s && bs && c.diff ? compare(sc, s[k], bs[k]).change : undefined;
                 return (
                   <td key={c.key} className={cls(i === 0 ? "left label" : "num", (change === "better" || change === "worse") && change,
                                                  groupStart.has(c.key) && "gs")}>
-                    <span className="now" data-tip={s && c.summary === "abs" ? `${k} of |${c.header.toLowerCase()}|`
-                      : s && c.summary === "log" ? `${k} of the log10 probabilities` : undefined}>
+                    <span className="now" data-tip={s && c.summary === "abs" ? `${k} of |${c.header.toLowerCase()}|` : undefined}>
                       {i === 0 ? k : text(s)}
                     </span>
                     {change && <Prev baseName={baseName} text={text(bs!)} now={text(s!)} change={change} />}

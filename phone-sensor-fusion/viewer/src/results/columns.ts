@@ -34,7 +34,7 @@ export interface Column<R> {
   tone?: (x: any) => Tone;
   align?: "left" | "right";
   /** summarise in the footer: the mean (and median) of x, of |x|, or of log10 x */
-  summary?: "value" | "abs" | "log";
+  summary?: "value" | "abs";
   /** sort by this instead of the value */
   sortBy?: (row: R) => string | number | null | undefined;
   noSort?: boolean;
@@ -43,17 +43,14 @@ export interface Column<R> {
 }
 
 const errTone = (x: number | null): Tone => (x == null ? undefined : Math.abs(x) > 0.1 ? "bad" : Math.abs(x) > 0.03 ? "warn" : undefined);
-const pLow = (x: number | null): Tone => (x == null ? undefined : x > 0.5 ? "bad" : x > 0.1 ? "warn" : undefined);
 const above = (warn: number, bad: number) => (x: number | null): Tone =>
   x == null ? undefined : x > bad ? "bad" : x > warn ? "warn" : undefined;
 const abs = (k: string) => (r: any) => (r[k] == null ? null : Math.abs(r[k]));
 
 // what counts as a real change, per kind of metric
 const errDiff: Diff = {badness: Math.abs, eps: 0.005};  // half a percentage point of |error|
-const pDiff: Diff = {eps: 0.01};  // probabilities: on the probability scale, so 1e-7 -> 1e-5 is no change
 const secDiff: Diff = {eps: 5};
 const countDiff: Diff = {eps: 0.5};
-const expDiff: Diff = {eps: 0.01};
 
 const RIDE = "Ride";
 const LEG = "Leg";
@@ -88,14 +85,8 @@ export const LEG_COLUMNS: Column<LegRow>[] = [
   {key: "duration_s", header: "Duration", group: LEG, format: f.duration},
   {key: "filt_dist_err", header: "Dist err", group: "Filtered", format: f.pctSigned, tone: errTone, diff: errDiff, summary: "abs",
     sortBy: abs("filt_dist_err")},
-  {key: "filt_p_missed_stop", header: "log P(miss)", group: "Filtered", format: f.logp, tone: pLow, diff: pDiff, summary: "log"},
-  {key: "filt_p_false_stop", header: "log P(false stop)", group: "Filtered", format: f.logp, tone: pLow, diff: pDiff, summary: "log"},
-  {key: "live_dist_err", header: "Dist err", group: "Live", format: f.pctSigned, tone: errTone, diff: errDiff, summary: "abs",
-    sortBy: abs("live_dist_err")},
   {key: "smooth_dist_err", header: "Dist err", group: "Smoothed", format: f.pctSigned, tone: errTone, diff: errDiff, summary: "abs",
     sortBy: abs("smooth_dist_err")},
-  {key: "smooth_p_missed_stop", header: "log P(miss)", group: "Smoothed", format: f.logp, tone: pLow, diff: pDiff, summary: "log"},
-  {key: "smooth_p_false_stop", header: "log P(false stop)", group: "Smoothed", format: f.logp, tone: pLow, diff: pDiff, summary: "log"},
 ];
 
 export const RIDE_COLUMNS: Column<RideRow>[] = [
@@ -103,21 +94,16 @@ export const RIDE_COLUMNS: Column<RideRow>[] = [
   endpointsColumn<RideRow>(),
   {key: "stops", header: "Stops", group: RIDE},
   {key: "moving_s", header: "Moving", group: RIDE, format: f.duration},
-  {key: "loc_filt_time_to_fix_s", header: "Time to fix", group: "Localiser, filtered", format: f.duration,
+  {key: "loc_filt_time_to_fix_s", header: "Time to fix", group: "Localiser, live", format: f.duration,
     nullText: "never", diff: secDiff, tone: (x) => (x == null ? "bad" : above(300, 600)(x)), summary: "value"},
-  {key: "loc_filt_lost_s", header: "Lost after fix", group: "Localiser, filtered", format: f.duration,
+  {key: "loc_filt_lost_s", header: "Lost after fix", group: "Localiser, live", format: f.duration,
     tone: above(10, 60), diff: secDiff, summary: "value"},
-  {key: "loc_filt_confident_wrong_s", header: "Confidently wrong", group: "Localiser, filtered", format: f.duration,
+  {key: "loc_filt_confident_wrong_s", header: "Confidently wrong", group: "Localiser, live", format: f.duration,
     tone: above(0, 60), diff: secDiff, summary: "value"},
   {key: "loc_hindsight_stops_missing", header: "Missing", group: "Localiser, hindsight", tone: above(0, 0), diff: countDiff, summary: "value",
     format: f.count},
   {key: "loc_hindsight_stops_spurious", header: "Spurious", group: "Localiser, hindsight", tone: above(0, 0), diff: countDiff, summary: "value",
     format: f.count},
   {key: "filt_dist_err_mean_abs", header: "Mean |dist err|", group: "Legs, filtered", format: f.pct, tone: errTone, diff: errDiff, summary: "value"},
-  {key: "filt_missed_stops", header: "E[missed]", group: "Legs, filtered", format: f.expected, tone: above(0.1, 0.5), diff: expDiff, summary: "value"},
-  {key: "filt_false_stops", header: "E[false]", group: "Legs, filtered", format: f.expected, tone: above(0.1, 0.5), diff: expDiff, summary: "value"},
-  {key: "live_dist_err_mean_abs", header: "Mean |dist err|", group: "Legs, live", format: f.pct, tone: errTone, diff: errDiff, summary: "value"},
   {key: "smooth_dist_err_mean_abs", header: "Mean |dist err|", group: "Legs, smoothed", format: f.pct, tone: errTone, diff: errDiff, summary: "value"},
-  {key: "smooth_missed_stops", header: "E[missed]", group: "Legs, smoothed", format: f.expected, tone: above(0.1, 0.5), diff: expDiff, summary: "value"},
-  {key: "smooth_false_stops", header: "E[false]", group: "Legs, smoothed", format: f.expected, tone: above(0.1, 0.5), diff: expDiff, summary: "value"},
 ];
