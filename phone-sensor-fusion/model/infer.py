@@ -53,8 +53,8 @@ class Result:
     travel_heading: np.ndarray = None  # [T] compass heading of travel, degrees true; nan where unknown
     # (needs iOS's attitude in the recording, a resting phone, and that stretch's sign)
     msgs: hmm.Messages = None  # the last pass's messages, its emissions and transitions,
-    log_b: np.ndarray = None  # for questions about paths rather than single frames
-    trans: object = None  # (hmm.p_visit)
+    log_b: np.ndarray = None  # for smoothing given only the measurements up to a frame
+    trans: object = None  # (gamma_upto)
 
     @property
     def mode_p_filt(self) -> np.ndarray:
@@ -69,11 +69,6 @@ class Result:
     def v_upto(self, t1: int) -> np.ndarray:
         """[t1 + 1] posterior mean speed of each frame up to t1, given the measurements up to t1."""
         return self.gamma_upto(t1) @ states.V
-
-    def p_mode_visit(self, mode: int, t0: int, t1: int, smoothed: bool, frames=None) -> tuple[float, float]:
-        """(P(the train is in `mode` at some frame in [t0, t1) (of those `frames` says)), P(it
-        never is)), smoothed or filtered (given the measurements up to t1 - 1)."""
-        return hmm.p_visit(self.msgs, self.log_b, self.trans, states.MODE == mode, t0, t1, smoothed, frames)
 
     @property
     def distance(self) -> np.ndarray:

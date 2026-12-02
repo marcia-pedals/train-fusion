@@ -41,28 +41,10 @@ legs = Table("legs", "One row per labelled leg (consecutive labelled stops) of e
     col("filt_dist_err", "f64",
         "relative error of the leg's distance from the filtered speeds (each second's speed given only the "
         "measurements up to it), door opening to door opening, against the map: model / map - 1"),
-    col("filt_p_missed_stop", "f64?",
-        "P(the doors did not start opening anywhere in the leg's end stop's window), given the measurements up to the "
-        "end of that window; null where this car's doors stayed shut at that stop"),
-    col("filt_p_false_stop", "f64?",
-        "P(the doors started opening at least once while moving between the two stops, away from any door opening "
-        "labelled there), given the measurements up to the end of that window; null if the window is empty"),
-    col("live_dist_m", "f64",
-        "speed smoothed over everything up to the end stop's door opening, summed over the leg: what the causal "
-        "localiser is given for the leg", "m"),
-    col("live_dist_err", "f64",
-        "relative error of the leg's distance from the speeds smoothed over everything up to the end stop's door "
-        "opening (what the causal localiser is given), against the map: model / map - 1"),
     col("smooth_dist_m", "f64", "smoothed speed summed over the leg", "m"),
     col("smooth_dist_err", "f64",
         "relative error of the leg's distance from the speeds smoothed over the whole ride, door opening to door "
         "opening, against the map: model / map - 1"),
-    col("smooth_p_missed_stop", "f64?",
-        "P(the doors did not start opening anywhere in the leg's end stop's window), given the whole ride; null where "
-        "this car's doors stayed shut at that stop"),
-    col("smooth_p_false_stop", "f64?",
-        "P(the doors started opening at least once while moving between the two stops, away from any door opening "
-        "labelled there), given the whole ride; null if the window is empty"),
 ])
 
 rides = Table("rides", "One row per test ride.", _RIDE_KEY + [
@@ -96,24 +78,9 @@ rides = Table("rides", "One row per test ride.", _RIDE_KEY + [
     col("filt_dist_err_mean_abs", "f64?",
         "mean over the ride's legs of the relative error of each leg's distance from the filtered speeds (each second's "
         "speed given only the measurements up to it), against the map"),
-    col("live_dist_err_mean_abs", "f64?",
-        "mean over the ride's legs of the relative error of each leg's distance from the speeds smoothed over "
-        "everything up to its end stop's door opening (what the causal localiser is given), against the map"),
     col("smooth_dist_err_mean_abs", "f64?",
         "mean over the ride's legs of the relative error of each leg's distance from the speeds smoothed over the "
         "whole ride, against the map"),
-    col("filt_missed_stops", "f64",
-        "expected number of the ride's stops (each leg's end stop) where the doors were not heard opening, from the "
-        "filter: the sum over legs of P(no door opening in the end stop's window | measurements up to its end)"),
-    col("filt_false_stops", "f64",
-        "expected number of the ride's legs with a door opening while moving (a false stop), from the filter: the sum "
-        "over legs of P(a door opening in the moving window | measurements up to its end)"),
-    col("smooth_missed_stops", "f64",
-        "expected number of the ride's stops (each leg's end stop) where the doors were not heard opening, given the "
-        "whole ride: the sum over legs of P(no door opening in the end stop's window)"),
-    col("smooth_false_stops", "f64",
-        "expected number of the ride's legs with a door opening while moving (a false stop), given the whole ride: the "
-        "sum over legs of P(a door opening in the moving window)"),
 ])
 
 TABLES = [legs, rides]

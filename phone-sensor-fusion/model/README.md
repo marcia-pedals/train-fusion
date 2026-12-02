@@ -181,24 +181,11 @@ Two things in the fitting are less clean than they look:
 
 Leave one ride out, fit on the rest, infer on it, and score it against its labels. The
 labels only cut the ride up: each labelled stop gets a window (its labelled times ± 5 s),
-and a leg runs from one labelled stop to the next, its moving window between the two
-stops' windows (less any door opening labelled there, such as doors reopened in a hold).
+and a leg runs from one labelled stop to the next.
 
-Per leg, once with the filter (measurements up to the end of the window in question) and
-once smoothed (the whole ride):
-
-- **distance error**: speed summed from one labelled door opening to the next, against the
-  map distance between the two stations;
-- **p(missed stop)**: the probability that the doors did not start opening anywhere in the
-  end stop's window;
-- **p(false stop)**: the probability that they started opening at least once within the
-  moving window.
-
-Both are the probability of being wrong, and both are over paths, not frames
-(`hmm.p_visit`: the forward pass over the window on two copies of the chain, paths that
-have entered the door-open chime and paths that haven't). Each is computed directly rather
-than as one minus the other, so tiny values keep their precision; the viewer shows them as
-log10.
+Per leg, once with the filter (each second's speed given the measurements up to it) and
+once smoothed (the whole ride): the **distance error**, speed summed from one labelled
+door opening to the next, against the map distance between the two stations.
 
 Per ride:
 
@@ -207,10 +194,13 @@ Per ride:
   for 1 s, which is the first; then once the train has stood for 10 s after at least 20 s
   moving, whatever the doors do), and at each one the layer is run again on speeds smoothed over
   everything heard up to then (`Result.v_upto`), so each leg is measured knowing how it
-  ended. Per leg, `live_dist_err` is that distance against the map. After each stop it says where
+  ended. It hears of a stop 10 s into the stand, and by then what comes after no longer
+  changes the leg, so those distances are the smoothed ones. After each stop it says where
   the train last stopped (`now_filt`); against the last labelled stop and the ride's
-  direction (while the ride is at a stop, from its first labelled time to its last, that
-  stop and the one before both count: the localiser hears of a stop some time into it), **time to fix** is from leaving the first labelled stop until that belief
+  direction (while the ride is at a stop, from its first labelled time (the first stop:
+  the start of the recording) until the train is known to have left it (its labelled departure, else the first labelled moving second,
+  else the next stop's labels, else the end of the recording), that stop and the one before
+  both count: the localiser hears of a stop some time into it), **time to fix** is from leaving the first labelled stop until that belief
   first reaches 0.9, and **lost** is the time after that it spends below 0.5. The belief
   only changes at its stops so far.
 - the station layer in **hindsight**, given the whole ride (`stations.localise()`): its stops,
