@@ -132,7 +132,8 @@ struct ContentView: View {
     }
 
     /// For testing from the command line (the simulator):
-    ///   -autoreplay <recording id> [-replayspeed <x> | max] [-dump] [-replayskips n,n,p] [-expandsensors]
+    ///   -autoreplay <recording id> [-replayspeed <x> | max] [-dump] [-exact] [-replayskips n,n,p] [-expandsensors]
+    /// (exact: the model without what the app estimates its own way, Replay.run)
     /// (skips: next / previous stop, one every two seconds, to exercise the controls)
     private func autoReplay() {
         let args = ProcessInfo.processInfo.arguments

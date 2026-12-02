@@ -22,7 +22,7 @@ final class InferenceStore {
 }
 
 enum SharedModel {
-    /// Loaded once (a quarter of a megabyte of JSON).
+    /// Loaded once (about a megabyte of JSON).
     static let result = Result { try Model.load() }
 }
 
@@ -207,10 +207,10 @@ final class ReplayPlayer {
         }
     }
 
-    /// Skip to the next door opening the model hears (or the end of the recording).
+    /// Skip to the next stop the model finds (or the end of the recording).
     func nextStop() { control.send(.nextStop) }
 
-    /// Back to the latest door opening before now (or the beginning).
+    /// Back to the latest stop before now (or the beginning).
     func previousStop() { control.send(.previousStop) }
 
     /// Leave replay altogether.
@@ -243,17 +243,34 @@ enum Replay {
         let source: ReplaySource = try isSample(recording.url) ? SampleRide(model: model) : FileSource(recording.url)
         let duration = source.duration
 
-        var out: FileHandle?
+        // -exact: without what the app estimates its own way (app/compare.py)
+        let options: InferenceEngine.Options = ProcessInfo.processInfo.arguments.contains("-exact") ? .exact : .init()
+        // <id>.jsonl: a line per second; <id>.tone.f32, <id>.accel.f32: every second's line
+        // spectra, float32, one after the other (app/compare.py runs the pipeline on them)
+        var out: FileHandle?, toneOut: FileHandle?, accelOut: FileHandle?
         if dump {
             let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("replay_dump")
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let url = folder.appendingPathComponent("\(recording.id).jsonl")
-            FileManager.default.createFile(atPath: url.path, contents: nil)
-            out = try FileHandle(forWritingTo: url)
+            func create(_ suffix: String) throws -> FileHandle {
+                let url = folder.appendingPathComponent("\(recording.id).\(suffix)")
+                FileManager.default.createFile(atPath: url.path, contents: nil)
+                return try FileHandle(forWritingTo: url)
+            }
+            (out, toneOut, accelOut) = (try create("jsonl"), try create("tone.f32"), try create("accel.f32"))
         }
-        defer { try? out?.close() }
+        defer { try? out?.close(); try? toneOut?.close(); try? accelOut?.close() }
+        func makeEngine() -> InferenceEngine {
+            let engine = InferenceEngine(model: model, options: options)
+            if dump {
+                engine.spectra = { tone, accel in
+                    if let tone { tone.withUnsafeBytes { toneOut?.write(Data($0)) } }
+                    if let accel { accel.withUnsafeBytes { accelOut?.write(Data($0)) } }
+                }
+            }
+            return engine
+        }
 
-        var engine = InferenceEngine(model: model)
+        var engine = makeEngine()
         var second = 0
         var unsent: [Belief] = []
         var restarted = false
@@ -262,7 +279,7 @@ enum Replay {
         var target: Target?  // running flat out towards this
 
         func restart() {
-            engine = InferenceEngine(model: model)
+            engine = makeEngine()
             source.rewind()
             (second, stops) = (0, 0)
             unsent.removeAll()
@@ -302,7 +319,9 @@ enum Replay {
                     stops = b.stops
                     if b.second > (stopTimes.last ?? -1) { stopTimes.append(b.second) }
                 }
-                if let out, let fr = engine.lastFrame { out.write(dumpLine(b, fr, engine.lastAccel, engine.lastAccelSpec)) }
+                if let out, let fr = engine.lastFrame {
+                    out.write(dumpLine(b, fr, engine.lastToneSteady, engine.lastAccel, engine.lastAccelSpec, engine.lastSettled))
+                }
             }
             var arrived = false
             switch target {
@@ -337,19 +356,31 @@ enum Replay {
         return meta["sample"] as? Bool == true
     }
 
-    private static func dumpLine(_ b: Belief, _ f: Frame, _ accel: InferenceEngine.Accel?, _ late: (second: Int, spec: [Float])?) -> Data {
+    private static func dumpLine(_ b: Belief, _ f: Frame, _ toneSteady: [Float]?, _ accel: InferenceEngine.Accel?,
+                                 _ late: (second: Int, spec: [Float], steady: [Float])?,
+                                 _ settled: (second: Int, v: Double, moving: Double)?) -> Data {
         var o: [String: Any] = [
             "n": b.second, "v": b.speedMean, "v_sd": b.speedSd, "mode": b.modeP, "phone": b.phoneP,
-            "dist": b.distanceSinceStop, "stops": b.stops, "legs": b.legs,
+            "dist": b.distanceSinceStop, "stops": b.stops, "legs": b.legs, "p_real": b.pReal ?? NSNull(),
             "stations": b.stations.map { ["name": $0.name, "south": $0.southbound, "p": $0.p] as [String: Any] },
-            "stop_log": b.stopLog.map { ["opened": $0.opened, "closed": $0.closed ?? NSNull(), "station": $0.station ?? NSNull()] as [String: Any] },
+            "stop_log": b.stopLog.map {
+                ["at": $0.at, "stood": $0.stood, "opened": $0.opened ?? NSNull(), "closed": $0.closed ?? NSNull(),
+                 "station": $0.station ?? NSNull()] as [String: Any]
+            },
             "open_chime": f.openChime, "close_chime": f.closeChime, "rumble_db": f.rumbleDb,
             "vib_low": f.vibDb[0], "vib_high": f.vibDb[1], "gyro_rms": f.gyroRms,
             "acc_mean": [f.accMean.x, f.accMean.y, f.accMean.z],
             "tone_spec": [150, 300, 475, 700].map { f.toneSpec[$0] },
         ]
         // the accelerometer spectrum is for an earlier second than the rest of the line
-        if let late { o["accel_n"] = late.second; o["accel_spec"] = [100, 250, 500].map { late.spec[$0] } }
+        // the settled belief (all measurements of its second) is for an earlier second too
+        if let settled { o["settled"] = ["n": settled.second, "v": settled.v, "moving": settled.moving] }
+        if let t = toneSteady { o["tone_steady"] = [150, 300, 475, 700].map { t[$0] } }
+        if let late {
+            o["accel_n"] = late.second
+            o["accel_spec"] = [100, 250, 500].map { late.spec[$0] }
+            o["accel_steady"] = [100, 250, 500].map { late.steady[$0] }
+        }
         if let alt = f.baroAlt { o["baro_alt"] = alt }
         if let e = b.toneEvidence { o["tone_ev"] = e }
         if let e = b.wheelEvidence { o["wheel_ev"] = e }

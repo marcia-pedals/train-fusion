@@ -51,10 +51,23 @@ private struct StatusCard: View {
     private var mode: Int { belief.modeP.indices.max(by: { belief.modeP[$0] < belief.modeP[$1] }) ?? -1 }
     private var moving: Bool { belief.stops > 0 && mode == 0 }
 
+    /// What the train is doing with its speed, the most likely of braking, coasting and
+    /// accelerating (at part or full traction alike), as an arrow.
+    private var regime: (name: String, icon: String, color: Color)? {
+        let p = belief.regimeP
+        guard p.count == 4 else { return nil }
+        let options: [(name: String, icon: String, color: Color, p: Double)] = [
+            ("Braking", "arrow.down.right", .red, p[0]),
+            ("Coasting", "arrow.right", .blue, p[1]),
+            ("Accelerating", "arrow.up.right", .green, p[2] + p[3]),
+        ]
+        return options.max { $0.p < $1.p }.map { ($0.name, $0.icon, $0.color) }
+    }
+
     private var look: (text: String, icon: String, color: Color) {
         if let waiting { return (waiting, "ear", .secondary) }
-        // before the first door chime the model can't tell a platform from a train
-        guard belief.stops > 0 else { return ("Waiting for the first stop…", "ear", .secondary) }
+        // before the first door chime (opening or closing) the model can't tell a platform from a train
+        guard belief.stops > 0 else { return ("Listening for door chimes…", "ear", .secondary) }
         switch mode {
         case 0:
             // 90 % of the belief lies within 1.645 sd
@@ -74,9 +87,9 @@ private struct StatusCard: View {
                 Image(systemName: look.icon).font(.title2).foregroundStyle(look.color).frame(width: 30)
                 Text(look.text).font(.title2.weight(.semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
                 Spacer(minLength: 4)
-                if moving, let a = belief.acceleration {
-                    Text(String(format: "%+.1f m/s²", a == 0 ? 0 : a))
-                        .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                if moving, let regime {
+                    Image(systemName: regime.icon).font(.title2.weight(.semibold)).foregroundStyle(regime.color)
+                        .accessibilityLabel(regime.name)
                 }
             }
             .frame(height: 32)  // the same whatever it says, so nothing below jumps
@@ -114,7 +127,7 @@ private struct PlaceCard: View {
                 }
                 .frame(height: 22)
                 if let p {
-                    StationBar(place: p, previous: previous(p), previousLeg: belief.legs.last, phase: phase(p),
+                    StationBar(place: p, previous: previous(p), phase: phase(p),
                                moving: belief.modeP.first.map { $0 > 0.5 } ?? false, units: u)
                 } else {
                     SegmentBar(progress: 0, moving: false, skeleton: true)
@@ -139,31 +152,28 @@ private struct PlaceCard: View {
     }
 }
 
-/// How the position card draws the line: on the way between two stations; pulling in
-/// (still the leg just run, the train at its far end); or standing at a station, shown
-/// between the one before and the one after.
-private enum PlacePhase { case between, arriving, station }
+/// How the position card draws the line: on the way between two stations (which includes
+/// pulling in: the train at the leg's far end until the stop is counted); or standing at
+/// a station, shown between the one before and the one after.
+private enum PlacePhase { case between, station }
 
 extension PlaceCard {
-    /// The station of the stop before the last one, if it can stand on the line next to
-    /// the others.
+    /// The station of the real stop before the last one, if it can stand on the line next
+    /// to the others.
     fileprivate func previous(_ p: Belief.Place) -> String? {
-        guard belief.stopLog.count >= 2, let name = belief.stopLog[belief.stopLog.count - 2].station,
-              name != p.last, name != p.next else { return nil }
-        return name
+        let real = belief.stopLog.compactMap(\.station)
+        guard real.count >= 2, real.last == p.last else { return nil }
+        let name = real[real.count - 2]
+        return name != p.last && name != p.next ? name : nil
     }
 
     fileprivate func phase(_ p: Belief.Place) -> PlacePhase {
         guard previous(p) != nil, !belief.modeP.isEmpty else { return .between }
-        // Only once this stop has been counted, which happens about 3 s into the chime: the
-        // display runs ahead of that, and until then `p` is still the leg being finished, so
-        // the station views would show the wrong three stations.
-        guard !belief.stopPending, belief.distanceSinceStop < 50 else { return .between }
-        let mode = belief.modeP.indices.max { belief.modeP[$0] < belief.modeP[$1] } ?? 0
-        if mode == 2 { return .arriving }  // the door-open chime
-        // doors open, closing or closed again; and after that until the train is clearly moving
-        if mode >= 3 || belief.modeP[0] < 0.8 { return .station }
-        return .between
+        // Only once the latest stop has been counted (the train has stood for 10 s or so)
+        // and taken to be at this station: until then `p` is still the leg being finished.
+        guard belief.stopLog.last?.station == p.last, belief.distanceSinceStop < 50 else { return .between }
+        // standing, and after that until the train is clearly moving
+        return belief.modeP[0] < 0.8 ? .station : .between
     }
 }
 
@@ -173,7 +183,6 @@ extension PlaceCard {
 private struct StationBar: View {
     let place: Belief.Place
     let previous: String?
-    let previousLeg: Double?  // metres
     let phase: PlacePhase
     let moving: Bool
     let units: Units
@@ -193,10 +202,6 @@ private struct StationBar: View {
             if let previous { out.append(Node(id: previous, x: -1)) }
             out.append(Node(id: place.last, x: 0, distance: units.distance(place.metresFromLast)))
             if let next = place.next { out.append(Node(id: next, x: 1, distance: units.distance(place.metresToNext ?? 0))) }
-        case .arriving:
-            if let previous { out.append(Node(id: previous, x: 0, distance: previousLeg.map(units.distance))) }
-            out.append(Node(id: place.last, x: 1, distance: units.distance(0)))
-            if let next = place.next { out.append(Node(id: next, x: 2)) }
         case .station:
             if let previous { out.append(Node(id: previous, x: 0)) }
             out.append(Node(id: place.last, x: 0.5))
@@ -208,7 +213,6 @@ private struct StationBar: View {
     private var trainX: CGFloat {
         switch phase {
         case .between: place.next == nil ? 0 : CGFloat(place.progress)
-        case .arriving: 1
         case .station: 0.5
         }
     }
@@ -301,8 +305,10 @@ func stationShortName(_ name: String) -> String {
     ][name] ?? name
 }
 
-/// The stops so far: when the doors opened and closed at each (the start of each chime).
-/// The latest few, newest first; rows not yet filled are greyed out.
+/// The stops so far: when the doors opened and closed at each (the start of each chime;
+/// a dash where none was heard). The latest few, newest first; rows not yet filled are
+/// greyed out. A stop the model takes to be somewhere other than a station (a hold at a
+/// signal) says so.
 private struct StopsCard: View {
     let belief: Belief
     let start: Date?
@@ -329,7 +335,11 @@ private struct StopsCard: View {
                 ForEach(0..<Self.rows, id: \.self) { k in
                     GridRow {
                         if k < stops.count {
-                            Text(stops[k].station.map(stationShortName) ?? "?").font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                            if let station = stops[k].station {
+                                Text(stationShortName(station)).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                            } else {
+                                Text("Not a station").font(.subheadline).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                            }
                             Text(time(stops[k].opened))
                             Text(time(stops[k].closed))
                         } else {

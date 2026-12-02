@@ -234,7 +234,7 @@ final class SampleRide: ReplaySource {
     }
 
     private static let openPartials = [2203.0, 4398.0, 6602.0]  // Hz, inside the model's bands
-    private static let closePartials = [3516.0, 5281.0, 7039.0]
+    private static let closePartials = [3516.0, 5281.0, 7039.0, 1758.0]  // with its fundamental, which the model wants too
     private static let chimeLength = 2.6  // s
 
     /// When, relative to the second starting at `t0`, a door chime sounding in it started.

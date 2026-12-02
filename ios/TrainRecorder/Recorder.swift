@@ -178,9 +178,9 @@ final class Recorder {
                     baroSamples: motion.baroCount, fusedSamples: motion.fusedCount, ntp: clock?.latestNTP)
     }
 
-    /// What the model believed when the recording was stopped: the stops it heard, when
-    /// the doors opened and closed at each (the start of each chime), and its best guess
-    /// at the stations. Null if it never ran.
+    /// What the model believed when the recording was stopped: the stops it found, when
+    /// the train stood and the doors opened and closed at each (the start of each chime),
+    /// and its best guess at the stations. Null if it never ran.
     private func inferred() -> Any {
         guard let belief = inference.belief else { return NSNull() }
         let best = belief.stations.first
@@ -190,7 +190,8 @@ final class Recorder {
             "stops": belief.stopLog.map { stop in
                 [
                     "station": stop.station ?? NSNull(),
-                    "doors_opened_uptime_s": started.uptime + Double(stop.opened),
+                    "stopped_uptime_s": started.uptime + Double(stop.stood),
+                    "doors_opened_uptime_s": stop.opened.map { started.uptime + Double($0) } ?? NSNull(),
                     "doors_closed_uptime_s": stop.closed.map { started.uptime + Double($0) } ?? NSNull(),
                 ] as [String: Any]
             },
