@@ -3,6 +3,7 @@
 // speed changes over the next second and how likely the regime is to change, against the
 // labelled seconds they were fitted from. #/dynamics?run=<name>; the newest run by default.
 import {useEffect, useMemo, useRef, useState, type ReactNode} from "react";
+import Nav from "../components/Nav";
 import {loadJson, useLoad} from "../lib/data";
 import {readHash, replaceHash} from "../lib/hash";
 import {loadRuns, runBase, runLabel, type RunMeta} from "../lib/runs";
@@ -185,27 +186,6 @@ function BandwidthPlot({d, width, cursor, onCursor}: {d: Dynamics; width: number
   );
 }
 
-const pct = (p: number) => (p >= 0.995 ? `${(100 * p).toFixed(1)}%` : p >= 0.01 ? `${(100 * p).toFixed(1)}%` : p.toExponential(0));
-const sgn = (a: number) => `${a >= 0 ? "+" : "−"}${Math.abs(a).toFixed(2)}`;
-
-/** What every regime's tables say at the cursor's speed, as visible text. */
-function Readout({d, sum, cursor}: {d: Dynamics; sum: ReturnType<typeof summarise>; cursor: number | null}) {
-  if (cursor == null) return <div className="dyn-readout" />;
-  const j = Math.min(d.speeds.length - 1, Math.max(0, Math.round(cursor / d.dv)));
-  return (
-    <div className="dyn-readout">
-      <b>{d.speeds[j].toFixed(2)} m/s</b>
-      {d.regimes.map((name, r) => (
-        <span key={name} className="key">
-          <Swatch s={STYLES[r]} />
-          {name}: {sgn(sum[r][j].mean)} m/s² ({sgn(sum[r][j].lo)} … {sgn(sum[r][j].hi)}), stays {pct(d.p_regime[r][j][r])},
-          {" "}{d.regimes.map((n2, k) => k !== r && `→ ${n2} ${pct(d.p_regime[r][j][k])}`).filter(Boolean).join(", ")}
-        </span>
-      ))}
-    </div>
-  );
-}
-
 function Section({title, children}: {title: string; children: ReactNode}) {
   return <section className="dyn-section"><h2>{title}</h2>{children}</section>;
 }
@@ -223,7 +203,9 @@ export default function DynamicsPage() {
 function Dyn({runs}: {runs: RunMeta[]}) {
   const known = (name: string | null) => (name && runs.some((r) => r.name === name) ? name : null);
   const [run, setRun] = useState(() => known(readHash().params.get("run")) ?? runs[0].name);
-  useEffect(() => replaceHash(["dynamics"], {run}), [run]);
+  // the results pages' baseline: not used here, only kept for going back to them
+  const vs = known(readHash().params.get("vs"));
+  useEffect(() => replaceHash(["dynamics"], {run, ...(vs ? {vs} : {})}), [run, vs]);
   const data = useLoad(() => loadJson<Dynamics>(`${runBase(run)}/dynamics.json`), [run]);
   const [cursor, setCursor] = useState<number | null>(null);
   const [ref, width] = useWidth<HTMLDivElement>();
@@ -232,21 +214,19 @@ function Dyn({runs}: {runs: RunMeta[]}) {
   const w = Math.max(600, width - 40);
 
   return (
-    <div className="dyn-page" ref={ref}>
-      <div className="toolbar">
-        <a className="back" href={`#/results?run=${encodeURIComponent(run)}`}>← Results</a>
-        <label className="field">Run <select value={run} onChange={(e) => setRun(e.target.value)}>
-          {runs.map((r) => <option key={r.name} value={r.name}>{runLabel(r)}</option>)}</select></label>
-        {d && d.regimes.map((name, r) => <span key={name} className="key">
-          <Swatch s={STYLES[r]} />{name}
-          <span className="muted"> · {d.n[r].steps.toLocaleString()} s, {d.n[r].switches} switches out</span></span>)}
-      </div>
+    <div className="dyn-page has-nav" ref={ref}>
+      <Nav current="dynamics" params={{run, ...(vs ? {vs} : {})}}>
+        <select aria-label="Run" value={run} onChange={(e) => setRun(e.target.value)}>
+          {runs.map((r) => <option key={r.name} value={r.name}>{runLabel(r)}</option>)}</select>
+        {runs.length > 1 && <select aria-label="Baseline" value={vs ?? ""} disabled>
+          <option value="">no baseline</option>
+          {runs.map((r) => <option key={r.name} value={r.name}>{runLabel(r)}</option>)}</select>}
+      </Nav>
       {data.status === "loading" && <p className="status">Loading…</p>}
       {(data.status === "error" || (data.status === "ok" && !d)) && <div className="status error">
         <p>This run has no dynamics, or an older form of them: rerun the pipeline.</p>
         {data.status === "error" && <pre>{data.error}</pre>}</div>}
       {d && sum && <>
-        <div className="dyn-sticky"><Readout d={d} sum={sum} cursor={cursor} /></div>
         <Section title="Acceleration against speed">
           <AccelPlot d={d} sum={sum} width={w} cursor={cursor} onCursor={setCursor} />
           <div className="dyn-legend">
