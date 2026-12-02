@@ -1,12 +1,16 @@
 # Viewer
 
-A local web app over what the pipeline writes. Three pages:
+A local web app over what the pipeline writes. Four pages; all but the ride page are linked
+from a panel down the left edge (`src/components/Nav.tsx`), which also holds, above the
+links, the run and baseline pickers, and keeps the run and baseline from page to page (the
+dynamics page has no use for a baseline: it shows the baseline picker greyed out, and keeps it):
 
-- **Results** (`#/results?run=&vs=`): the evaluation's tables (`../model/evaluate.py`,
-  `../model/schemas.py`), one ride or one leg per row, to search and sort; "Columns" picks
+- **Rides** and **Legs** (`#/rides?run=&vs=`, `#/legs?run=&vs=`; the older `#/results` is
+  Rides): the evaluation's two tables (`../model/evaluate.py`, `../model/schemas.py`), one
+  ride or one leg per row, to search and sort; going between the two keeps the settings; "Columns" picks
   which columns show (remembered per table). A row links to the ride page, for the whole
   ride or zoomed to the leg. Every pipeline run is
-  kept (`../pipeline.py`); the page shows the newest unless "Run" picks another. Pick a baseline under "vs" and each
+  kept (`../pipeline.py`); the page shows the newest unless the run picker (top left) picks another. Pick a baseline in the picker under it and each
   metric also shows its value there, green where this run is better, red where worse, grey
   where the change is too small to count (`diff` in `src/results/columns.ts` says how much
   is enough), "=" where it is the same; "Changed only" keeps the rows with a real change,
@@ -40,13 +44,12 @@ A local web app over what the pipeline writes. Three pages:
   section in view: no date or first and last stations, no whole-ride strip, and times
   counted from the view's left edge (so the view reads 0:00–its length). The address still has the recording id. The address keeps the view and cursor.
 
-- **Train dynamics** (`#/dynamics?run=`, not linked from anywhere yet): the dynamics the run
+- **Train dynamics** (`#/dynamics?run=`): the dynamics the run
   learned (`../model/dynamics_view.py`), fitted on every labelled ride. Acceleration against
   speed, with every labelled second as a dot in its regime's colour and each regime's learned
   mean and middle 50% over them; how likely each regime is to switch to each other, per second, on a
   log scale; and how wide a kernel each speed's tables were smoothed with. Pointing at any
-  plot puts a cursor at that speed on all of them and reads every table there in the row
-  above. Runs from before the current dynamics have none to show.
+  plot puts a cursor at that speed on all of them. Runs from before the current dynamics have none to show.
 
 React + TypeScript, built and served by Vite. Local only: what it shows names recordings,
 so it is never built for or deployed anywhere.

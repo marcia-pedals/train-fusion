@@ -1,6 +1,7 @@
-// The evaluation's two tables (model/evaluate.py): one row per test ride, or per leg; of
-// one run (pipeline.py keeps every run), the newest unless the address names one
-// (#/results?run=<name>), and optionally against a baseline run (&vs=<name>).
+// The evaluation's two tables (model/evaluate.py), each its own page: one row per test ride
+// (#/rides), or per leg (#/legs); of one run (pipeline.py keeps every run), the newest unless
+// the address names one (?run=<name>), and optionally against a baseline run (&vs=<name>).
+// Going between the two keeps the search and the other settings.
 import {useEffect, useMemo, useRef, useState} from "react";
 import {TABLES, type Legs, type Rides} from "../generated/tables";
 import {loadParquet, useLoad} from "../lib/data";
@@ -8,6 +9,7 @@ import {readHash, replaceHash} from "../lib/hash";
 import {rideInfo} from "../lib/rides";
 import {loadRuns, runBase, runLabel, type RunMeta} from "../lib/runs";
 import {stationCode} from "../lib/stations";
+import Nav from "../components/Nav";
 import ColumnPicker, {useHiddenColumns} from "./ColumnPicker";
 import {EXTRA_DESCRIPTIONS, LEG_COLUMNS, RIDE_COLUMNS, legRowHref, rideRowHref, type Column, type LegRow, type RideRow} from "./columns";
 import ResultsTable from "./ResultsTable";
@@ -47,7 +49,7 @@ function useToolbarHeight() {
   return ref;
 }
 
-type View = "rides" | "legs";
+export type View = "rides" | "legs";
 type Tables = {rides: RideRow[]; legs: LegRow[]};
 
 /** A run's two tables, each row with how to name its ride and the run's name. */
@@ -65,7 +67,7 @@ async function loadTables(run: string): Promise<Tables> {
 const rideKey = (r: RideRow) => `${r.ride}|${r.variant}`;
 const legKey = (r: LegRow) => `${r.ride}|${r.variant}|${r.leg}`;
 
-export default function ResultsPage() {
+export default function ResultsPage({view}: {view: View}) {
   const runs = useLoad(loadRuns);
   if (runs.status === "loading") return <p className="status">Loading…</p>;
   if (runs.status === "error" || runs.value.length === 0) {
@@ -73,15 +75,14 @@ export default function ResultsPage() {
       {runs.status === "error" && <pre>{runs.error}</pre>}
       <p>Run <code>python -m pipeline</code> in <code>phone-sensor-fusion/</code> first.</p></div>;
   }
-  return <Results runs={runs.value} />;
+  return <Results runs={runs.value} view={view} />;
 }
 
-function Results({runs}: {runs: RunMeta[]}) {
+function Results({runs, view}: {runs: RunMeta[]; view: View}) {
   const toolbar = useToolbarHeight();
   const known = (name: string | null) => (name && runs.some((r) => r.name === name) ? name : null);
   const [run, setRun] = useState(() => known(readHash().params.get("run")) ?? runs[0].name);
   const [vs, setVs] = useState(() => known(readHash().params.get("vs")));
-  const [view, setView] = useState<View>(() => (readHash().params.get("view") === "legs" ? "legs" : "rides"));
   const [variant, setVariant] = useState("all measurements");
   const [query, setQuery] = useState("");
   const [changedOnly, setChangedOnly] = useState(false);
@@ -89,8 +90,7 @@ function Results({runs}: {runs: RunMeta[]}) {
   const [hidden, setHidden] = useHiddenColumns();
   const visible = <R,>(cols: Column<R>[]) => cols.filter((c) => !hidden[view]?.includes(c.key));
   const baseline = vs && vs !== run ? vs : null;
-  useEffect(() => replaceHash(["results"], {run, ...(baseline ? {vs: baseline} : {}), ...(view === "legs" ? {view} : {})}),
-    [run, baseline, view]);
+  useEffect(() => replaceHash([view], {run, ...(baseline ? {vs: baseline} : {})}), [run, baseline, view]);
 
   const data = useLoad(() => Promise.all([loadTables(run), baseline ? loadTables(baseline) : Promise.resolve(null)]),
     [run, baseline]);
@@ -112,19 +112,20 @@ function Results({runs}: {runs: RunMeta[]}) {
   const counts = view === "rides" ? rides : legs;
 
   const baseMeta = baseline ? runs.find((r) => r.name === baseline) : undefined;
-  const pick = (value: string | null, onChange: (v: string) => void, none?: string) => (
-    <select value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
+  const pick = (label: string, value: string | null, onChange: (v: string) => void, none?: string) => (
+    <select aria-label={label} value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
       {none && <option value="">{none}</option>}
       {runs.map((r) => <option key={r.name} value={r.name} disabled={!!none && r.name === run}>{runLabel(r)}</option>)}
     </select>
   );
 
   return (
-    <div className="results-page">
+    <div className="results-page has-nav">
+      <Nav current={view} params={{run, ...(baseline ? {vs: baseline} : {})}}>
+        {pick("Run", run, setRun)}
+        {runs.length > 1 && pick("Baseline", baseline, (v) => setVs(v || null), "no baseline")}
+      </Nav>
       <div className="toolbar" ref={toolbar}>
-        <Segmented options={["rides", "legs"] as const} value={view} onChange={setView} />
-        <label className="field">Run {pick(run, setRun)}</label>
-        {runs.length > 1 && <label className="field">vs {pick(baseline, (v) => setVs(v || null), "no baseline")}</label>}
         {baseline && <>
           <label className="check">
             <input type="checkbox" checked={changedOnly} onChange={(e) => setChangedOnly(e.target.checked)} /> Changed only</label>

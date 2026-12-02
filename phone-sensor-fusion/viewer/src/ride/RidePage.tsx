@@ -49,7 +49,7 @@ export default function RidePage({id}: {id: string}) {
   if (ride.status === "loading") return <p className="status">Loading the ride…</p>;
   if (ride.status === "error") {
     return <div className="status error"><p>Couldn't load this ride.</p><pre>{ride.error}</pre>
-      <p>Run <code>python -m pipeline</code> in <code>phone-sensor-fusion/</code> first. <a href="#/results">Back to the results</a></p></div>;
+      <p>Run <code>python -m pipeline</code> in <code>phone-sensor-fusion/</code> first. <a href="#/rides">Back to the results</a></p></div>;
   }
   return <RideView key={ride.value.meta.id} ride={ride.value} />;  // a fresh view (and audio element) per ride
 }
@@ -299,7 +299,7 @@ function RideView({ride}: {ride: Ride}) {
       {/* three columns: the controls, the ride (centred), the privacy toggle */}
       <div className="toolbar ride-bar">
         <div className="side">
-          <a className="back" href={`#/results?run=${encodeURIComponent(ride.run)}`}>← Results</a>
+          <a className="back" href={`#/rides?run=${encodeURIComponent(ride.run)}`}>← Results</a>
           <div className="transport" role="group">
             <button onClick={toggle} aria-label={playing ? "Pause" : "Play"}>
               {playing
