@@ -24,9 +24,13 @@ Only in recordings that have the sensor (absent otherwise, and everything downst
   att_q [T, 4]                 iOS's fused attitude as a quaternion (x, y, z, w) turning phone
                                axes into world axes: x magnetic north, y west, z up
 
-    python -m features.frames    # every recording's, and the viewer's audio spectrogram (spectrogram.py)
+    python -m features.frames [recording-id ...]   # (re)build: these, or every recording;
+                                                   # with the viewer's audio spectrogram (spectrogram.py)
+
+`load` builds what is missing the first time a recording is asked for (`build`).
 """
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -184,14 +188,16 @@ def build(rid: str, recompute: bool = False) -> None:
 
 
 def load(rid: str) -> dict:
+    """A recording's frames, built first if they (or its spectrogram) aren't there yet."""
+    build(rid)
     return dict(np.load(path(rid)))
 
 
-def main():
-    for rid in paths.recording_ids():
+def main(only=()):
+    for rid in only or paths.recording_ids():
         build(rid, recompute=True)
         print(rid, {k: v.shape for k, v in load(rid).items()})
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

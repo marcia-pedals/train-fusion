@@ -117,7 +117,7 @@ python -m exploration.transcribe               # announcements -> journey.toml
 python -m labels.propose <id>                  # chime times -> stops.csv, after checking each with exploration.zoom
 python -m labels.stop_times_accel <id> <t0> <t1> "<opens>" "<closes>"   # resting stretches only: t_arrive, t_depart
 python -m labels.stop_sheets <id> "<opens>" "<closes>"                  # ... to check them
-python -m labels.presence_sheets               # first / last 150 s -> presence.csv
+python -m labels.presence_sheets <id>          # first / last 150 s -> presence.csv
 #   write phone.csv from the overview
 python -m labels.check_phone <id>              # resting / held that the sensors disagree with
 python -m labels.trace_tone <id>               # tone_trace.csv; check data/phone-sensor-fusion/labels/*.trace_*.png
