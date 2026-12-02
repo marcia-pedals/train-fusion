@@ -1,14 +1,23 @@
 """Check the app's Swift port against this pipeline, from a replay dump.
 
-In the simulator (see ios/README or docs/recorder.md): launch the app with
-    -autoreplay <id> -replayspeed max -dump
-and it writes Documents/replay_dump/<id>.jsonl. Then:
+In the simulator (bin/ios-sim-replay, docs/recorder.md) the app replays a recording with
+    -autoreplay <id> -replayspeed max -dump [-exact]
+and writes Documents/replay_dump/<id>.jsonl. Then:
 
-    python -m app.compare <path to the .jsonl> [...]
+    python -m app.compare [--exact] <path to the .jsonl> [...]
 
-Prints, per recording: how closely each per-second feature matches (features/frames.py),
-and how the app's online beliefs do against the labels and the map: speed error, and the
-distance of every leg between door openings against the map distance.
+Prints, per recording:
+  - how closely each per-second feature matches (features/frames.py, and the line spectra
+    with their steady lines out, features/comb.py);
+  - how closely the app's beliefs match this pipeline's online model (app/export.py): the
+    filtered speed and P(moving) each second, the stops, and at each stop where the station
+    layer puts the last real stop and how likely this one was real; at the end, the most
+    likely explanation of all the stops. With --exact (the app run with -exact), against
+    the pipeline without the along-track acceleration and yaw: these should agree but for
+    the features' rounding. Without, against the full pipeline, whose acceleration (and
+    with it the heading) and yaw the app estimates its own way online: close, not equal;
+  - the app's speed against the labels, and the station it names at each stop against the
+    labelled one, and its leg distances against the map.
 """
 
 import json
@@ -17,13 +26,95 @@ from pathlib import Path
 
 import numpy as np
 
+from app import export
 from common import paths
+from features import frames
 from labels import load
 from labels.frames import frame_labels
+from maps import track as trackmod
 
 
-def main(files):
-    for path in files:
+def show(name, d, tol, extra=""):
+    d = np.abs(np.asarray(d, float))
+    d = d[np.isfinite(d)]
+    if not len(d):
+        print(f"   {name:22s} nothing to compare")
+        return
+    print(f"   {name:22s} median |diff| {np.median(d):8.4f}   95 % {np.percentile(d, 95):8.4f}   max {d.max():8.3f}   "
+          f"{'ok' if np.percentile(d, 95) <= tol else 'DIFFERENT'}{extra}")
+
+
+def compare_beliefs(rows, settled, counted, mine, scale):
+    """The app's filter (settled), stops and station layer against the pipeline's
+    (app/export.py, beliefs). `scale`: how much difference to allow (1: what the features'
+    rounding causes; 0.1 for identical features, where only the model's rounding in
+    model.json and the app's float32 history are left)."""
+    names = trackmod.load().stations
+    ks = np.array(sorted(settled))
+    show("filtered speed (m/s)", [settled[k]["v"] - mine["v"][k] for k in ks], 0.1 * scale)
+    show("filtered P(moving)", [settled[k]["moving"] - mine["mode"][k][0] for k in ks], 0.01 * scale)
+    log = rows[-1]["stop_log"]
+    at = [s["at"] for s in log]
+    theirs = [t for t in mine["stops"] if t <= ks.max()]  # (the app never settles its last 3 s)
+    same = len(at) == len(theirs) and all(abs(a - b) <= (1 if scale <= 1 else 5) for a, b in zip(at, theirs))
+    print(f"   stops: app {len(at)}, pipeline {len(theirs)}: {'the same' if same else 'DIFFERENT'}{'' if scale <= 1 else ' (within 5 s)'}"
+          + ("" if same else f"\n     app      {at}\n     pipeline {theirs}"))
+    if not same:
+        return
+    # the station layer as each stop was counted: where the last real stop was, and was this one real
+    line, dp, dreal = [], [], []
+    for k in range(len(theirs)):
+        if k not in counted:
+            break
+        app_top = counted[k]["stations"][0] if counted[k]["stations"] else None
+        their = mine["now"][k][0]
+        agree = app_top is not None and app_top["name"] == names[their[0]] and app_top["south"] == (their[1] == 0)
+        if app_top is not None:
+            dp.append(next((s["p"] for s in counted[k]["stations"] if s["name"] == names[their[0]] and s["south"] == (their[1] == 0)), 0.0)
+                      - their[2])
+        if counted[k]["p_real"] is not None:
+            dreal.append(counted[k]["p_real"] - mine["p_real"][k])
+        line.append(f"{k + 1}:{'=' if agree else 'x'}")
+    if line:
+        print("   station layer at each stop (= same top station and direction):", " ".join(line))
+        show("P(that station)", dp, 0.02 * scale)
+        show("P(stop at a station)", dreal, 0.02 * scale)
+    if mine["path"]:
+        app_path = [s["station"] for s in log]
+        their_path = [names[i] if i >= 0 else None for i in mine["path"]][:len(app_path)]
+        print(f"   most likely explanation at the end: {'the same' if app_path == their_path else 'DIFFERENT'}"
+              + ("" if app_path == their_path else f" ({sum(a != b for a, b in zip(app_path, their_path))} of {len(at)} stops differ)"))
+    legs = rows[-1]["legs"]
+    if legs:
+        show("leg distance (m)", np.array(legs) - mine["legs"][:len(legs)], 5 * scale)
+
+
+def app_features(rid, rows, tone_path):
+    """The recording's frames (features/frames.py) with the app's measurements in their
+    place, cut to the seconds the app made: what the pipeline is run on to check the
+    model's port apart from the features'."""
+    f = frames.load(rid)
+    T_py = len(f["rumble_db"])
+    tone = np.fromfile(tone_path, np.float32).reshape(-1, f["tone_spec"].shape[1])
+    acc = np.fromfile(tone_path.with_name(tone_path.name.replace(".tone.", ".accel.")), np.float32).reshape(-1, f["accel_spec"].shape[1])
+    T = min(len(rows), len(tone), T_py)
+    g = {k: (v[:T] if v.ndim and len(v) == T_py and k not in ("tone_f", "accel_f") else v) for k, v in f.items()}
+    g["tone_spec"] = tone[:T]
+    g["accel_spec"] = g["accel_spec"].astype(np.float32)  # (the cache keeps spectra as float16; the app's are float32)
+    g["accel_spec"][:min(len(acc), T)] = acc[:T]  # (the app's last 3 s never get theirs: the pipeline's stand in)
+    for key in ("open_chime", "close_chime", "rumble_db", "gyro_rms"):
+        g[key] = np.array([r[key] for r in rows[:T]], np.float32)
+    g["vib_db"] = np.array([[r["vib_low"], r["vib_high"]] for r in rows[:T]], np.float32)
+    if "baro_alt" in g:
+        app = np.array([r.get("baro_alt", np.nan) for r in rows[:T]])
+        g["baro_alt"] = np.where(np.isfinite(app), app, g["baro_alt"]).astype(g["baro_alt"].dtype)
+    return g
+
+
+def main(args):
+    exact = "--exact" in args
+    params = json.loads((paths.PARAMS / "all.json").read_text())
+    for path in [a for a in args if a != "--exact"]:
         rid = Path(path).stem
         rows = [json.loads(l) for l in Path(path).read_text().splitlines() if l.strip()]
         ref = json.loads(paths.derived("app", f"{rid}.ref.json").read_text())
@@ -35,59 +126,76 @@ def main(files):
         def col(key, sub=None):
             return np.array([(r[key] if sub is None else r[key][sub]) for r in rows[:T]], float)
 
-        def show(name, a, b, tol):
-            d = a - np.asarray(b, float)[:T]
-            print(f"   {name:22s} median |diff| {np.median(np.abs(d)):8.4f}   95 % {np.percentile(np.abs(d), 95):8.4f}   "
-                  f"max {np.abs(d).max():8.3f}   {'ok' if np.percentile(np.abs(d), 95) <= tol else 'DIFFERENT'}")
-
+        print(" features")
         for key, tol in (("open_chime", 0.05), ("close_chime", 0.05), ("rumble_db", 0.3), ("vib_low", 0.3), ("vib_high", 0.3),
                          ("gyro_rms", 0.01)):
-            show(key, col(key), ref[key], tol)
-        show("acc_mean (x)", col("acc_mean", 0), np.array(ref["acc_mean"])[:, 0], 0.002)
+            show(key, col(key) - np.asarray(ref[key], float)[:T], tol)
+        show("acc_mean (x)", col("acc_mean", 0) - np.array(ref["acc_mean"])[:T, 0], 0.002)
         for i, b in enumerate(("150", "300", "475", "700")):
-            show(f"tone_spec[{b}]", col("tone_spec", i), ref["tone_spec"][b], 1.5)
+            show(f"tone_spec[{b}]", col("tone_spec", i) - np.asarray(ref["tone_spec"][b])[:T], 1.5)
+        for i, b in enumerate(("150", "300", "475", "700")):
+            show(f"tone_steady[{b}]", col("tone_steady", i) - np.asarray(ref["tone_steady"][b])[:T], 1.5)
         # the accelerometer spectrum arrives ~3 s late: each line carries it for second accel_n
-        late = {r["accel_n"]: r["accel_spec"] for r in rows if "accel_n" in r}
-        ks = np.array(sorted(k for k in late if k < T))
+        spec = {r["accel_n"]: r["accel_spec"] for r in rows if "accel_n" in r and r["accel_n"] < T}
+        steady = {r["accel_n"]: r["accel_steady"] for r in rows if "accel_n" in r and r["accel_n"] < T}
+        ks = np.array(sorted(spec))
         for i, b in enumerate(("100", "250", "500")):
-            d = np.array([late[k][i] for k in ks]) - np.asarray(ref["accel_spec"][b])[ks]
-            print(f"   accel_spec[{b}]        median |diff| {np.median(np.abs(d)):8.4f}   95 % {np.percentile(np.abs(d), 95):8.4f}   "
-                  f"max {np.abs(d).max():8.3f}   {'ok' if np.percentile(np.abs(d), 95) <= 1.5 else 'DIFFERENT'}"
-                  f"   (arrives {np.median([r['n'] - r['accel_n'] for r in rows if 'accel_n' in r]):.0f} s late)")
+            show(f"accel_spec[{b}]", [spec[k][i] - ref["accel_spec"][b][k] for k in ks], 1.5)
+        for i, b in enumerate(("100", "250", "500")):
+            show(f"accel_steady[{b}]", [steady[k][i] - ref["accel_steady"][b][k] for k in ks], 1.5)
         if "baro_alt" in ref and "baro_alt" in rows[-1]:
             # the app can't wait for the barometer's next sample (~1.3 s apart), so it holds the last one
-            show("baro_alt", np.array([r.get("baro_alt", np.nan) for r in rows[:T]]), ref["baro_alt"], 0.5)
+            show("baro_alt", np.array([r.get("baro_alt", np.nan) for r in rows[:T]]) - np.asarray(ref["baro_alt"])[:T], 0.5)
 
-        # beliefs against labels and the map
+        settled = {r["settled"]["n"]: r["settled"] for r in rows if "settled" in r and r["settled"]["n"] < T}
+        counted = {}  # the line on which each stop was first counted
+        for r in rows:
+            if r["stops"] > len(counted):
+                counted[r["stops"] - 1] = r
+        print(f" beliefs, against the pipeline {'without acceleration and yaw' if exact else 'as it is'}")
+        compare_beliefs(rows, settled, counted, ref["exact" if exact else "full"], 1 if exact else 10)
+        tone_path = Path(path).with_suffix(".tone.f32")
+        if exact and tone_path.exists():
+            print(" beliefs, against the pipeline without acceleration and yaw, run on the app's own features")
+            compare_beliefs(rows, settled, counted, export.beliefs(params, app_features(rid, rows, tone_path), True), 0.1)
+        legs, at = rows[-1]["legs"], [s["at"] for s in rows[-1]["stop_log"]]
+
+        # against the labels and the map
+        print(" against the labels")
         lab = frame_labels(rid)
         v = col("v")
         m = lab.confident[:T] & np.isfinite(lab.v[:T])
-        print(f"   online speed against labels: RMSE {np.sqrt(np.mean((v[m] - lab.v[:T][m]) ** 2)):.2f} m/s over {m.sum()} s; "
+        print(f"   online speed: RMSE {np.sqrt(np.mean((v[m] - lab.v[:T][m]) ** 2)):.2f} m/s over {m.sum()} s; "
               f"accelerometer in use {np.mean(['a_long' in r for r in rows]):.0%} of the time")
         stops, s_of = load.stops(rid), load.station_s()
-        stop_n = [rows[i]["n"] for i in range(1, len(rows)) if rows[i]["stops"] > rows[i - 1]["stops"]]
-        legs = rows[-1]["legs"]
-        truth_t = np.array([st.t_open if st.doors else np.inf for st in stops])  # the app hears openings only
-        matched = [int(np.argmin(np.abs(truth_t - t))) if np.abs(truth_t - t).min() <= 6 else None for t in stop_n]
-        print(f"   stops: app heard {len(stop_n)} at {stop_n}; labelled {len(stops)}; false {sum(x is None for x in matched)}")
+
+        def labelled(t):
+            """The labelled stop whose labelled times, give or take 5 s, take in second t."""
+            for i, st in enumerate(stops):
+                times = [x for x in (st.t_arrive, st.t_open, st.t_open_end, st.t_close, st.t_close_end, st.t_depart) if np.isfinite(x)]
+                if times and min(times) - 5 <= t <= max(times) + 5:
+                    return i
+            return None
+
+        matched = [labelled(t) for t in at]
+        out = []
+        for k, i in enumerate(matched):
+            st = counted.get(k, {}).get("stations") or []
+            truth = stops[i].station if i is not None else None
+            word = "-" if not st else ("OK" if st[0]["name"] == truth else "no")
+            out.append(f"{k + 1}:{word}{f'({st[0][chr(112)]:.2f})' if st else ''}{'' if truth else '[not at a labelled stop]'}")
+        print(f"   stops: {len(at)} found, {sum(i is not None for i in matched)} at a labelled stop, of {len(stops)} labelled")
+        print("   station named as each stop was counted (OK = right, with its probability):", " ".join(out))
         errs = []
-        for k in range(len(legs)):
-            a, b = matched[k], matched[k + 1]
-            if a is None or b is None or b != a + 1:
+        for k in range(1, len(at)):
+            a, b = matched[k - 1], matched[k]
+            if a is None or b is None or b != a + 1 or k - 1 >= len(legs):
                 continue
             true = abs(s_of[stops[a].station] - s_of[stops[b].station])
-            errs.append(legs[k] / true - 1)
-            print(f"     {stops[a].station:18s} > {stops[b].station:18s} map {true:5.0f} m  app {legs[k]:5.0f} m ({errs[-1]:+6.1%})")
+            errs.append(legs[k - 1] / true - 1)
         if errs:
-            print(f"   leg distance error: mean |{np.mean(np.abs(errs)):.1%}|  max |{np.max(np.abs(errs)):.1%}|  bias {np.mean(errs):+.1%}  ({len(errs)} legs)")
-        # the station layer at each stop
-        line = []
-        for k, t in enumerate(stop_n):
-            i = int(np.flatnonzero(n == t)[0])
-            st = rows[i]["stations"]
-            truth = stops[matched[k]].station if matched[k] is not None else "?"
-            line.append(f"{k + 1}:{'-' if not st else ('OK' if st[0]['name'] == truth else 'no')}{'' if not st else f'({st[0][chr(112)]:.2f})'}")
-        print("   station named at each stop (OK = right, with its probability):", " ".join(line))
+            print(f"   leg distance against the map: mean |{np.mean(np.abs(errs)):.1%}|  max |{np.max(np.abs(errs)):.1%}|  "
+                  f"bias {np.mean(errs):+.1%}  ({len(errs)} legs)")
 
 
 if __name__ == "__main__":

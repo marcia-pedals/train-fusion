@@ -6,6 +6,9 @@
 #
 #   bin/ios-sim-replay                      # every labelled recording
 #   bin/ios-sim-replay <recording id> ...   # some
+#   bin/ios-sim-replay --exact [...]        # the app without what it estimates its own way
+#                                           # (acceleration, yaw), against the pipeline the same:
+#                                           # should agree throughout (app/compare.py)
 #
 # Needs Xcode and, once, `just ios` (generates the Xcode project) and
 # `cd phone-sensor-fusion && python -m app.export` (model.json and the reference features).
@@ -15,6 +18,8 @@ set -e
 cd "$(dirname "$0")/.."
 BID=io.github.marcia-pedals.TrainFusion
 DEV=${IOS_SIM_DEVICE:-"iPhone 17"}
+EXACT=
+if [ "$1" = "--exact" ]; then EXACT=1; shift; fi
 
 xcodebuild -project ios/TrainRecorder.xcodeproj -scheme TrainRecorder -configuration Release \
   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build \
@@ -29,7 +34,7 @@ mkdir -p "$C/Documents/recordings"
 rm -rf "$C/Documents/replay_dump"
 for r in "$@"; do
   [ -d "$C/Documents/recordings/$r" ] || cp -R "data/recordings/raw/$r" "$C/Documents/recordings/"
-  xcrun simctl launch "$DEV" $BID -autoreplay "$r" -replayspeed max -dump >/dev/null
+  xcrun simctl launch "$DEV" $BID -autoreplay "$r" -replayspeed max -dump ${EXACT:+-exact} >/dev/null
   f="$C/Documents/replay_dump/$r.jsonl"; prev=-1
   while :; do  # done when the dump stops growing
     sleep 3; n=$(wc -l < "$f" 2>/dev/null || echo 0)
@@ -37,4 +42,4 @@ for r in "$@"; do
   done
   xcrun simctl terminate "$DEV" $BID
 done
-bin/psf-dev python -m app.compare "$C"/Documents/replay_dump/*.jsonl 2>&1 | grep -v "^warning"
+bin/psf-dev python -m app.compare ${EXACT:+--exact} "$C"/Documents/replay_dump/*.jsonl 2>&1 | grep -v "^warning"

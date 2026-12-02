@@ -70,10 +70,9 @@ The pipeline is five folders, each with its own README, used in this order:
 | [`features/`](features/README.md) | measurements per second, from deterministic signal processing to small learned classifiers | cached in `data/phone-sensor-fusion/features/` |
 | [`model/`](model/README.md) | the HMM over (mode, speed), the station layer on top, fitting, evaluation | `params/all.json` (fitted on every ride) checked in; the cross-validation fits go to `data/` |
 
-`app/` exports the fitted model for the phone app's online inference (not yet ported to the
-regime dynamics: the app still expects the 157-state model; nor to the steady lines taken out of
-the line spectra before the tables see them, nor to the door-open chime's veto on 1100 + 3300 Hz, `features/README.md`; nor to the re-anchor only where a chime is heard, `model/emissions.py`) and checks the app's
-port against this pipeline ([docs/recorder.md](../docs/recorder.md)). [`viewer/`](viewer/README.md) is a web app with the evaluation's per-ride and per-leg
+`app/` exports the fitted model for the phone app's online inference, with what this
+pipeline's online model believes about each recording, and checks the app's port against it
+([docs/recorder.md](../docs/recorder.md)). [`viewer/`](viewer/README.md) is a web app with the evaluation's per-ride and per-leg
 tables, and each ride in detail: spectrograms, the model's beliefs and the audio on one time axis. `common/` has the recording loader (the only code that reads the raw files) and paths;
 `pipeline.py` runs features → fit → infer → evaluate; `tests/` checks the inference code
 against brute force.

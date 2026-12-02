@@ -308,7 +308,7 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE) -> Lo
     phone could show live at each stop (see above). `p_false`: prior that a stop the
     first layer found was not at a station (0: trust them all).
 
-    Causal: `smooth` and `p_real` are from the last stop's run (given everything up to it)."""
+    Causal: `smooth`, `p_real` and `path` are from the last stop's run (given everything up to it)."""
     tr = trackmod.load()
     meas = {"yaw": motion.extract(f, res.phone[:, phone_state.RESTING])["yaw_rate"] if "yaw" in use else None,
             "heading": res.travel_heading if res.travel_heading is not None and np.isfinite(res.travel_heading).any() else None,
@@ -336,7 +336,7 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE) -> Lo
     return Localisation(t_stop=t_stop, leg_m=np.array([r.leg_m[-1] for r in runs[1:]]),
                         filt=np.array([r.filt[-1] for r in runs]), smooth=last.smooth,
                         p_real_filt=np.array([r.p_real_filt[-1] for r in runs]), p_real=last.p_real,
-                        now_filt=np.array([r.now_filt[-1] for r in runs]))
+                        now_filt=np.array([r.now_filt[-1] for r in runs]), path=last.path, path_dir=last.path_dir)
 
 
 def _localise(tr, meas, use, t_stop, dist, v, p_false) -> Localisation:

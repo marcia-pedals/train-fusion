@@ -273,7 +273,12 @@ final class FeatureExtractor {
                 for (which, partials) in [c.open, c.close].enumerated() {
                     var present = 0
                     for p in partials where prominence(p) > c.db { present += 1 }
-                    if present >= c.min_partials { on[which] += 1 }
+                    guard present >= c.min_partials else { continue }
+                    // not the door-open chime: a tone an octave below, whose even harmonics land on its partials
+                    if which == 0, !c.open_veto.isEmpty, c.open_veto.allSatisfy({ prominence($0) > c.db }) { continue }
+                    // not the door-close chime: a horn, which has its partials but not its fundamental
+                    if which == 1, prominence(c.close_fundamental) <= c.fundamental_db { continue }
+                    on[which] += 1
                 }
             }
         }
