@@ -61,9 +61,8 @@ def save_json(path, obj):
 def load_features(ids, recompute=False):
     out = {}
     for rid in ids:
-        path = paths.derived("features", f"{rid}.frames.npz")
-        if recompute or not path.exists():
-            np.savez_compressed(path, **frames.extract(Recording(rid)))
+        if recompute:
+            frames.save(Recording(rid))
         out[rid] = frames.load(rid)
     return out
 
