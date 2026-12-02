@@ -60,11 +60,10 @@ def check(rid: str) -> list[str]:
 
 def main():
     ids = sys.argv[1:] or paths.labelled_ids()
-    names = load.ride_names()
     bad = 0
     for rid in ids:
         flags = check(rid)
-        print(f"{names.get(rid, rid)}: {'ok' if not flags else f'{len(flags)} interval(s) to look at again'}")
+        print(f"{rid} ({load.describe(rid)}): {'ok' if not flags else f'{len(flags)} interval(s) to look at again'}")
         for line in flags:
             print("   ", line)
         bad += bool(flags)

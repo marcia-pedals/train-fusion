@@ -10,7 +10,7 @@ type exactly "delete". Then, for each request:
 
 - its Train Measurements (Firestore `measurements/`), skipping any shared again since;
 - each Full Recording: `raw/<upload id>/` and `labels/<upload id>/` in the bucket, its
-  lines in the bucket's `labels/RIDES.md` and `labels/HIDDEN`, and its upload record
+  line in the bucket's `labels/HIDDEN`, and its upload record
   (Firestore `uploads/`);
 - then the request is marked done.
 
@@ -40,8 +40,7 @@ PROJECT = os.environ.get("GCP_PROJECT", "train-fusion")
 BUCKET = os.environ.get("RECORDINGS_BUCKET", "train-fusion-recordings")
 DUE_WITHIN = timedelta(days=30)  # what the app promises
 RAW = "raw/"  # raw/<upload id>/: a recording as the phone uploaded it
-LABELS = "labels/"  # labels/<upload id>/, and labels/RIDES.md (phone-sensor-fusion/common/sync.py)
-RIDES = LABELS + "RIDES.md"
+LABELS = "labels/"  # labels/<upload id>/ (phone-sensor-fusion/common/sync.py)
 HIDDEN = LABELS + "HIDDEN"  # recordings laptops don't download (phone-sensor-fusion/common/sync.py)
 CONFIRM = "delete"
 
@@ -94,7 +93,6 @@ class Group:
 class Plan:
     groups: list[Group]
     waiting: list[tuple[str, datetime]]  # (request id, usable until): not yet
-    rides_md: str  # the bucket's labels/RIDES.md, "" if none
 
     @property
     def requests(self) -> list[tuple[str, dict]]:
@@ -143,8 +141,7 @@ def plan(d, bucket: Bucket, now: datetime) -> Plan:
                 g.measurements[m] = doc
         for u in r.get("upload_ids", []):
             g.uploads[u] = d.get(f"uploads/{u}") or {}
-    got = bucket.read(RIDES)
-    return Plan(list(groups.values()), waiting, got[0].decode() if got else "")
+    return Plan(list(groups.values()), waiting)
 
 
 # ------------------------------------------------------------------ the listing
@@ -167,7 +164,7 @@ def plural(n: int, one: str, many: str | None = None) -> str:
     return f"{n} {one if n == 1 else (many or one + 's')}"
 
 
-def recording_line(upload_id: str, bucket: Bucket, rides_md: str) -> str:
+def recording_line(upload_id: str, bucket: Bucket) -> str:
     raw = bucket.sizes(f"{RAW}{upload_id}/")
     parts = []
     if raw:
@@ -179,8 +176,6 @@ def recording_line(upload_id: str, bucket: Bucket, rides_md: str) -> str:
     labels = bucket.sizes(f"{LABELS}{upload_id}/")
     if labels:
         parts.append(f"labels ({plural(len(labels), 'file')})")
-    if upload_id in rides_md:
-        parts.append("in RIDES.md")
     return f"    {upload_id}  " + "; ".join(parts)
 
 
@@ -205,7 +200,7 @@ def show(p: Plan, bucket: Bucket, now: datetime, out: Callable[[str], None]) -> 
         if g.uploads:
             out(f"  Full Recordings: {len(g.uploads)}")
             for u in sorted(g.uploads):
-                out(recording_line(u, bucket, p.rides_md))
+                out(recording_line(u, bucket))
         out("")
     if p.waiting:
         out(waiting_line(p))
@@ -220,8 +215,8 @@ def delete_measurement(d, measurement_id: str) -> None:
 
 
 def strip_lines(bucket: Bucket, name: str, upload_id: str) -> None:
-    """Drop the upload's lines from a list in the bucket, RIDES.md or HIDDEN (laptops get it
-    at their next sync)."""
+    """Drop the upload's lines from a list in the bucket, such as HIDDEN (laptops get it at
+    their next sync)."""
     got = bucket.read(name)
     if got is None:
         return
@@ -236,8 +231,7 @@ def delete_upload(d, bucket: Bucket, upload_id: str) -> None:
     for prefix in (RAW, LABELS):
         for name in bucket.sizes(f"{prefix}{upload_id}/"):
             bucket.delete(name)
-    for name in (RIDES, HIDDEN):
-        strip_lines(bucket, name, upload_id)
+    strip_lines(bucket, HIDDEN, upload_id)
     d.delete(f"uploads/{upload_id}")  # last: until it's gone, the app still shows it as asked to delete
 
 

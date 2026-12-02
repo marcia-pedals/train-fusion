@@ -71,7 +71,7 @@ MIN_YAW_SPEED = 5.0  # m/s; below this v x curvature is too small to matter
 # heading (recordings with iOS's attitude, phone resting): on two rides it was within 20
 # degrees of the track always, but off by a steady 13 degrees for one whole stretch. A
 # steady offset is poison for telling one place from another by its track direction (with
-# sd 12 it made ride C worse), so the sd is set wide: heading then decides
+# sd 12 it made one ride worse), so the sd is set wide: heading then decides
 # north- or southbound and barely votes on position.
 HEADING_SD = 30.0  # degrees
 HEADING_OUTLIER = 0.02

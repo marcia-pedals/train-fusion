@@ -24,7 +24,6 @@ PHONE = ["resting", "held", "handled"]
 
 _RIDE_KEY = [
     col("ride", "str", "recording id of the ride left out (the test ride)"),
-    col("ride_name", "str", "the ride's letter in the docs (labels/RIDES.md); empty if not in it yet"),
     col("variant", "str", "which measurements the first layer used: \"all measurements\", or an ablation (pipeline.py --ablate)"),
 ]
 

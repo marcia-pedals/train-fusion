@@ -52,8 +52,6 @@ def setup():
     bucket.put(f"raw/{UPLOAD}/meta.json", json.dumps({"started_unix_s": 0, "ended_unix_s": 1800}).encode())
     bucket.put(f"raw/{UPLOAD}/audio_000.m4a", b"x" * 2_000_000)
     bucket.put(f"labels/{UPLOAD}/stops.csv", b"a")
-    rides = f"# rides\nA {UPLOAD}\nB other\n".encode()
-    bucket.put("labels/RIDES.md", rides)
     bucket.put("labels/HIDDEN", f"other-hidden\n{UPLOAD}  # junk\n".encode())
     return d, bucket
 
@@ -75,7 +73,7 @@ def test_lists_grouped_and_deletes_nothing_without_confirmation():
     assert "researchers" not in text
     assert "20300101T080000Z  41 min, 3 stops" in text
     assert "1 shared again since: kept" in text
-    assert f"{UPLOAD}  30 min, 2 MB; labels (1 file); in RIDES.md" in text
+    assert f"{UPLOAD}  30 min, 2 MB; labels (1 file)" in text
     assert "Not yet: 1 request whose upload URLs work until 2030-01-10 23:00 UTC" in text
 
 
@@ -87,7 +85,6 @@ def test_delete_does_everything():
     assert d.get("measurements/m2") is not None  # shared again: kept
     assert not [n for n in bucket.objects if UPLOAD in n]
     assert d.get(f"uploads/{UPLOAD}") is None
-    assert bucket.objects["labels/RIDES.md"][0] == b"# rides\nB other\n"
     assert bucket.objects["labels/HIDDEN"][0] == b"other-hidden\n"
     assert d.get("deletion_requests/r1")["done_at"] == NOW
     assert d.get("deletion_requests/r2")["done_at"] is None  # waits for its upload URLs to expire

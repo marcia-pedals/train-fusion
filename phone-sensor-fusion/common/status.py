@@ -1,13 +1,12 @@
 """What recordings are synced locally: the unlabelled ones, then the labelled ones, newest
-first, with id, start time (Pacific), size on disk, duration and phone. Labelled rides get
-their letter and a short description from labels/RIDES.md (gitignored).
+first, with id, start time (Pacific), size on disk, duration and phone. Labelled rides also
+get their first and last labelled stations.
 `just sync-recordings` prints the same for what it just downloaded.
 
     python -m common.status
 """
 
 import json
-import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -25,18 +24,6 @@ DEVICES = {
     "iPhone17,4": "iPhone 16 Plus",
     "iPhone17,5": "iPhone 16e",
 }
-
-
-def rides() -> dict[str, tuple[str, str]]:
-    """recording id -> (ride letter, notes) from the tables in RIDES.md."""
-    f = paths.LABELS / "RIDES.md"
-    out = {}
-    if f.exists():
-        for line in f.read_text().splitlines():
-            m = re.match(r"\|\s*([A-Z]+)\s*\|\s*(\S+)\s*\|\s*(.*?)\s*\|\s*$", line)
-            if m:
-                out[m[2]] = (m[1], m[3])
-    return out
 
 
 def size(path) -> int:
@@ -61,6 +48,13 @@ def fmt_start(unix_s: float) -> str:
     return f"{t:%b} {t.day}{year}, {t:%H:%M}"
 
 
+def ends(rid: str) -> str:
+    """First and last labelled stations of a labelled ride."""
+    from labels import load  # noqa: PLC0415 (labels imports common)
+    s = load.stops(rid) if (paths.LABELS / rid / "stops.csv").exists() else []
+    return f"{s[0].station} -> {s[-1].station}" if s else "no stops labelled"
+
+
 def row(rid: str, hidden: set[str] = frozenset()) -> str:
     d = paths.RECORDINGS / rid
     m = json.loads((d / "meta.json").read_text())
@@ -80,7 +74,6 @@ def show(only=None) -> None:
     if only is not None:
         ids = [r for r in ids if r in only]
     labelled = set(paths.labelled_ids())
-    notes = rides()
     hidden = sync.hidden()
     todo = [r for r in ids if r not in labelled]
     done = [r for r in ids if r in labelled]
@@ -92,9 +85,7 @@ def show(only=None) -> None:
     if done or only is None:
         print(f"\nlabelled ({len(done)})" if todo or only is None else f"labelled ({len(done)})")
         for rid in done:
-            name, note = notes.get(rid, ("?", "not in RIDES.md"))
-            short = note.split(";")[0]
-            print(f"{row(rid, hidden)}  {name}: {short}")
+            print(f"{row(rid, hidden)}  {ends(rid)}")
 
 
 if __name__ == "__main__":
