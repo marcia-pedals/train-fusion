@@ -98,6 +98,7 @@ computes goes to the worktree's own `../data/phone-sensor-fusion/`.
 ```sh
 python -m pipeline              # features if missing, then leave-one-recording-out: fit, infer, evaluate; kept as a run (--name)
 python -m pipeline --ablate     # ... also with each measurement removed / alone
+python -m pipeline --jobs 4     # ... 4 folds at a time (default: one per core; each worker holds every ride's features)
 python -m pipeline --final      # fit on every labelled recording -> params/all.json
 python -m model.plot            # result plots -> data/phone-sensor-fusion/model/<id>.cv.png
 python -m model.schemas && (cd viewer && npm install && npm run dev)   # the results viewer, http://127.0.0.1:3040
