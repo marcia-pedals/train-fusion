@@ -5,8 +5,8 @@ One rule that's easy to break without noticing:
 
 ## Only the source stages read the raw archive
 
-The raw archive (`data/gtfs`: static GTFS zips; `data/rt`: GTFS-RT snapshots and fetch logs)
-is read by exactly two stages:
+The raw archive (`gtfs/`: static GTFS zips; `rt/`: GTFS-RT snapshots and fetch logs, both in
+the shared data directory, `paths.SHARED`) is read by exactly two stages:
 
 - `static` reads static GTFS zips;
 - `decode` reads GTFS-RT snapshots and the fetcher's logs.
@@ -55,13 +55,20 @@ between which stations is private, and so is anything said near the phone. None 
 into a file git sees: not code, not docs, not comments, not file names, not figures, not
 commit messages.
 
-Everything of that kind lives under the gitignored `data/`:
+Everything of that kind lives outside git, in one of two data directories:
 
-- recordings (`data/recordings/raw`) and whisper transcripts;
-- labels (`data/recordings/labels`): made by hand, not rebuildable. Backed up both ways
-  with the bucket's `labels/` by `just sync-recordings`: sync after labelling;
-- anything named after a recording or drawn from one: the leave-one-out parameters
-  (`data/phone-sensor-fusion/params`), plots, viewer exports, replay dumps.
+- the shared one, `~/data/train-fusion` (`paths.SHARED`), one for every checkout and
+  worktree:
+  - recordings (`recordings/raw`) and whisper transcripts (`whisper/`);
+  - labels (`recordings/labels`): made by hand, not rebuildable. Backed up both ways
+    with the bucket's `labels/` by `just sync-recordings`: sync after labelling;
+- the checkout's gitignored `data/`: anything named after a recording or drawn from one
+  that this checkout's code computed: the leave-one-out parameters
+  (`data/phone-sensor-fusion/params`), evaluation runs, plots, viewer exports, replay dumps.
+
+What doesn't depend on the code (copies of a bucket, the transcripts) goes in the shared
+directory, so that a new worktree doesn't sync or recompute it; anything the code computes
+goes in the checkout's `data/`, so that worktrees on different code don't mix their outputs.
 
 In files git sees:
 

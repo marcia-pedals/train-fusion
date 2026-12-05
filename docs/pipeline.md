@@ -9,8 +9,8 @@ the `schemas.py` of the stage that writes it.
 - **Only `static` and `decode` read the raw archive.** Everything else reads tables that
   earlier stages wrote; see [AGENTS.md](../AGENTS.md).
 - **Derived data is disposable.** Everything under `data/derived/` is rebuilt from the raw
-  archive (`data/rt`, `data/gtfs`: a local copy of the GCS bucket, updated only when you run
-  `just sync`, see [deploy.md](deploy.md)) and the hand-maintained inputs in the repo.
+  archive (`rt/`, `gtfs/` in `~/data/train-fusion`: a local copy of the GCS bucket, shared by
+  every worktree and updated only when you run `just sync`, see [deploy.md](deploy.md)) and the hand-maintained inputs in the repo.
   Builds never sync, so you iterate on a fixed snapshot until you choose to update it.
 - **Schemas live with their stage.** Each stage is a directory
   `train_fusion/stages/<stage>/` with its code (`stage.py`) and the tables it writes

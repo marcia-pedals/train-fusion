@@ -3,7 +3,8 @@
 default:
     @just --list
 
-# download what's new in the GCS archive into data/rt and data/gtfs
+# download what's new in the GCS archive into rt/ and gtfs/ of ~/data/train-fusion (shared by
+# every worktree; $TRAIN_FUSION_SHARED to move it)
 sync:
     python -m train_fusion.sync
 
@@ -20,9 +21,10 @@ types:
 explore: types
     cd web/explorer && rm -rf src/.observablehq/cache && npm install --no-audit --no-fund && npm run dev
 
-# run the archiver locally, into data/ (the deployed one runs on a VM: docs/deploy.md)
+# run the archiver locally, into ~/data/train-fusion, beside what `just sync` downloads (the
+# deployed one runs on a VM: docs/deploy.md)
 fetch:
-    python -m fetchers.gtfs.fetch
+    python -m fetchers.gtfs.fetch --data-dir "${TRAIN_FUSION_SHARED:-$HOME/data/train-fusion}"
 
 # terraform in infra/, e.g. `just tf plan`, `just tf apply` (deploys the fetcher)
 tf *args:
@@ -99,8 +101,9 @@ deletions:
 block-account uid:
     python backend/admin.py block {{uid}}
 
-# phone recordings: download new ones from the bucket's raw/, sync labels/ both ways
-# (phone-sensor-fusion/common/sync.py); e.g. `just sync-recordings --dry-run`
+# phone recordings: download new ones from the bucket's raw/, sync labels/ both ways, in
+# ~/data/train-fusion/recordings, shared by every worktree (phone-sensor-fusion/common/sync.py);
+# e.g. `just sync-recordings --dry-run`
 sync-recordings *args:
     cd phone-sensor-fusion && python -m common.sync {{args}}
 

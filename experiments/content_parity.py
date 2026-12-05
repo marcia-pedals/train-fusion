@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fetchers.archive import read_log  # noqa: E402
+from train_fusion.common.paths import RT  # noqa: E402
 from google.transit import gtfs_realtime_pb2 as g
 
 def info(path):
@@ -30,8 +31,8 @@ def info(path):
     return ets, hashlib.sha256(m.SerializeToString(deterministic=True)).hexdigest()
 
 
-day = sys.argv[1] if len(sys.argv) > 1 else sorted(glob.glob("data/rt/*"))[-1].split("/")[-1]
-L = read_log(Path(f"data/rt/{day}"))
+day = sys.argv[1] if len(sys.argv) > 1 else sorted(p.name for p in RT.iterdir())[-1]
+L = read_log(RT / day)
 hm = lambda s: dt.datetime.fromtimestamp(s).strftime('%H:%M')
 for feed in ('vehiclepositions', 'tripupdates'):
     anchors = {}

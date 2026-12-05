@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Summarize archived GTFS-RT snapshots: freshness, update cadence, content changes.
 
-usage: python -m fetchers.gtfs.inspect_rt data/rt/<service_date> [--verbose]
+usage: python -m fetchers.gtfs.inspect_rt ~/data/train-fusion/rt/<service_date> [--verbose]
 """
 
 import sys

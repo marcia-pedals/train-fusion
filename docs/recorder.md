@@ -13,7 +13,8 @@ Recording carries on with the app in the background and the phone locked.
 
 The recordings are used by [phone-sensor-fusion/](../phone-sensor-fusion/README.md), which infers the
 train's stops, speed and position from them. `just sync-recordings` downloads them to
-`data/recordings/raw/<bucket dir>/` (and syncs their labels, `data/recordings/labels/`, both ways).
+`~/data/train-fusion/recordings/raw/<bucket dir>/`, shared by every worktree (and syncs their
+labels, `recordings/labels/` there, both ways).
 The bucket dir is the recording id plus the backend's suffix, `<id>-<8 hex>`, for uploads
 made since uploads went through the backend; plain `<id>` for older ones.
 
@@ -172,7 +173,7 @@ Each launch rewrites its meta.json (keeping its date), so its stops follow the g
 ```sh
 just ios-model            # in the nix shell: model.json + reference features
 just ios                  # generate the Xcode project
-bin/ios-sim-replay        # outside the nix shell: build, load data/recordings/raw, replay, compare
+bin/ios-sim-replay        # outside the nix shell: build, load the recordings, replay, compare
 ```
 
 `bin/ios-sim-replay` copies the recordings into the simulator's copy of the app, replays
