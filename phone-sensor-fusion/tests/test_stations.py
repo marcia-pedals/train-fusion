@@ -56,7 +56,8 @@ def test_a_false_stop_is_found_and_does_not_lose_the_way():
 def test_trusting_every_stop_is_the_old_layer():
     tr, res, f = _ride([3, 4, 5, 6], {})
     loc = stations.localise(res, f, use=(), p_false=0.0)
-    assert np.all(loc.p_real == 1.0)
+    # (to rounding: the distance's outlier tails leave every station pair a little weight)
+    assert np.allclose(loc.p_real, 1.0, rtol=0, atol=1e-12)
     assert [np.argmax(loc.smooth[j].sum(1)) for j in range(4)] == [3, 4, 5, 6]
 
 

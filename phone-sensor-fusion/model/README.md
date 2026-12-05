@@ -88,7 +88,7 @@ What a transition a → b is weighed by:
 
 | measurement | compared with | needs |
 |---|---|---|
-| the leg's distance from layer 1 | map distance a..b (sd 4 % ⊕ 60 m) | nothing: always used |
+| the leg's distance from layer 1 | map distance a..b: the relative error a Gaussian core plus Laplace outliers, both centred on 0 (below) | nothing: always used |
 | yaw rate through the leg | speed × map curvature along a..b | phone resting |
 | compass heading of travel | the track's heading along a..b, for that direction (sd 30°: it settles north- or southbound and barely votes on position); each leg's heading may be off altogether (20 %) | iOS's attitude in the recording, phone resting |
 | pressure altitude through the leg | the track's elevation along a..b, up to a free offset per leg (sd 3.5 m) | a barometer in the recording |
@@ -125,6 +125,16 @@ everywhere was best explained by calling most of its stops false.) The belief at
 is given that it was at a station; `p_real_filt` and `p_real` say how likely that was, from the
 stops so far and from all of them. With this prior and the compass one above both at 0,
 this is the layer as it was before.
+
+A leg's relative distance error d / map − 1 is π N(0, σ²) + (1 − π) Laplace(0, b) with
+π = 0.9, σ = 1 % and b = 15 % (`LEG_CORE`, `LEG_SD`, `LEG_OUTLIER_B`): a core of legs
+measured well and a few far off. A Gaussian alone is far too narrow in the tails. The
+shape is the one the viewer's leg errors page fits; the values are set by hand. Yaw, heading
+and the barometer only share out the core's weight: they compare the track with positions
+from the odometry stretched onto the leg, which a leg measured badly puts in the wrong
+places, so each pair's outlier weight is what the distance alone gives it. The heavy tails
+give every station pair some weight; yaw, heading and the barometer are only worked out for
+the pairs within `LEG_PRUNE` (20 nats) of the best by distance.
 
 A leg that fits no pair of stations for another reason (a wrong distance) doesn't wipe the
 belief out either: with probability 10⁻⁶ a leg is "unexplained" and may be any hop ahead.
@@ -165,7 +175,7 @@ checked in. The leave-one-out fits are named after recordings, so they go to
 `data/phone-sensor-fusion/params/without-<id>.json` instead.
 
 Set by hand rather than learned (each is a named constant with its reason next to it): the
-escape probabilities, the mean length of a wait at a stop, the outlier shares and floors, the station layer's distance, yaw,
+escape probabilities, the mean length of a wait at a stop, the outlier shares and floors, the station layer's distance error, yaw,
 heading and barometer sds and weights, the chime pseudo-count.
 
 Two things in the fitting are less clean than they look:

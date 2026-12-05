@@ -149,7 +149,7 @@ def main():
             "declination": trackmod.DECLINATION_DEG,
         },
         "stations": {k: float(getattr(stations, k)) for k in (
-            "P_SKIP", "DIST_REL", "DIST_ABS", "P_UNEXPLAINED", "YAW_SD", "YAW_OUTLIER", "YAW_WEIGHT", "MIN_YAW_SPEED",
+            "P_SKIP", "LEG_CORE", "LEG_SD", "LEG_OUTLIER_B", "LEG_PRUNE", "P_UNEXPLAINED", "YAW_SD", "YAW_OUTLIER", "YAW_WEIGHT", "MIN_YAW_SPEED",
             "HEADING_SD", "HEADING_OUTLIER", "HEADING_WEIGHT", "HEADING_P_OFF", "BARO_SD", "BARO_OUTLIER", "BARO_WEIGHT",
             "MIN_BARO_SPEED", "P_FALSE", "HEADING_VS_ANY", "START_CHIME_S", "START_CHIME_MIN", "STAND_AFTER_MOVING_S",
             "STAND_MIN_S")},
