@@ -51,6 +51,7 @@ const abs = (k: string) => (r: any) => (r[k] == null ? null : Math.abs(r[k]));
 const errDiff: Diff = {badness: Math.abs, eps: 0.005};  // half a percentage point of |error|
 const secDiff: Diff = {eps: 5};
 const countDiff: Diff = {eps: 0.5};
+const pDiff: Diff = {badness: (x) => -x, eps: 0.01};  // a probability: higher is better
 
 const RIDE = "Ride";
 const LEG = "Leg";
@@ -104,6 +105,7 @@ export const RIDE_COLUMNS: Column<RideRow>[] = [
     format: f.count},
   {key: "loc_hindsight_stops_spurious", header: "Spurious", group: "Localiser, hindsight", tone: above(0, 0), diff: countDiff, summary: "value",
     format: f.count},
+  {key: "loc_hindsight_path_p", header: "P(path)", group: "Localiser, hindsight", format: f.pct, diff: pDiff, summary: "value"},
   {key: "filt_dist_err_mean_abs", header: "Mean |dist err|", group: "Legs, filtered", format: f.pct, tone: errTone, diff: errDiff, summary: "value"},
   {key: "smooth_dist_err_mean_abs", header: "Mean |dist err|", group: "Legs, smoothed", format: f.pct, tone: errTone, diff: errDiff, summary: "value"},
 ];

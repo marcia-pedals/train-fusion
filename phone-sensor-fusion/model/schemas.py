@@ -68,10 +68,15 @@ rides = Table("rides", "One row per test ride.", _RIDE_KEY + [
     # one explanation of every stop it is given at once
     col("loc_hindsight_stops_missing", "i64",
         "labelled stops where the hindsight localiser's most likely path has no stop within the stop's window (the first's "
-        "from the start of the recording, the last's to its end)"),
+        "from the start of the recording, the last's to its end) at the stop's station, in the ride's direction"),
     col("loc_hindsight_stops_spurious", "i64",
-        "stops in the hindsight localiser's most likely path where there was no labelled stop: outside every labelled stop's "
-        "window, or a second stop within a labelled stop's window"),
+        "stops in the hindsight localiser's most likely path that don't match a labelled stop: outside every labelled "
+        "stop's window, a second stop within one, or at the wrong station or in the wrong direction (a stop at the right "
+        "time but the wrong station is also missing)"),
+    col("loc_hindsight_path_p", "f64?",
+        "how likely the model finds its own most likely path, given the whole ride: the probability that every one of "
+        "its calls (which stops were real, their stations, the direction) is right. Needs no labels; on labelled rides, "
+        "compare it with whether the path was right (no stops missing or spurious)"),
     col("loc_hindsight_stops", "i64", "stops the hindsight localiser was given (the first door chime, then stands in the smoothed modes, stations.stops)"),
     # summaries of the ride's legs
     col("filt_dist_err_mean_abs", "f64?",

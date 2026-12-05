@@ -219,9 +219,14 @@ Per ride:
   was creeping in. Its **most likely path** (`Localisation.path`) is its
   Viterbi decode, which says which of its stops were real, and where, all at once (thresholding
   `p_real` stop by stop need not give one consistent story). Labelled stops with no
-  stop in the path within 5 s of their labelled times (**missing**; the first stop's
-  window reaches back to the start of the recording and the last's on to its end), and
-  stops in the path beyond one per labelled stop (**spurious**).
+  stop in the path within 5 s of their labelled times at their station, in the ride's
+  direction (**missing**; the first stop's window reaches back to the start of the
+  recording and the last's on to its end), and stops in the path that find no labelled
+  stop that way (**spurious**): a stop at the right time but the wrong station is both.
+  **P(path)** (`Localisation.path_p`) is how likely the model finds the whole path,
+  every call in it right at once: its Viterbi score over the forward pass's total. It
+  needs no labels, so it says how sure the localiser is on any ride; on labelled ones,
+  it should match how often paths are right.
 
 `pipeline.py` writes them to `data/phone-sensor-fusion/eval/` as `legs.parquet` and
 `rides.parquet` (columns in `schemas.py`, declared with the repo's schema language) and the
