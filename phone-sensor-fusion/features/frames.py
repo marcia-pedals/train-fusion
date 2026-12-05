@@ -24,19 +24,22 @@ Only in recordings that have the sensor (absent otherwise, and everything downst
   att_q [T, 4]                 iOS's fused attitude as a quaternion (x, y, z, w) turning phone
                                axes into world axes: x magnetic north, y west, z up
 
-    python -m features.frames [recording-id ...]   # (re)build the cache: these, or every recording
+    python -m features.frames [recording-id ...]   # (re)build: these, or every recording;
+                                                   # with the viewer's audio spectrogram (spectrogram.py)
 
-`load` builds a recording's cache the first time it is asked for.
+`load` builds what is missing the first time a recording is asked for (`build`).
 """
 
 import sys
+from pathlib import Path
 
 import numpy as np
 from scipy import ndimage, signal
 
 from common import paths
 from common.dsp import band_prominence, line_prominence, quat_rotate, spectrogram_db
-from common.recording import Recording, load_all
+from common.recording import Recording
+from features import spectrogram
 
 DT = 1.0
 FS = 16000  # audio sample rate used throughout
@@ -101,10 +104,11 @@ def band_db(x, fs, band, T):
     return 10 * np.log10(per_second(y, fs, T) + 1e-16)
 
 
-def extract(rec: Recording) -> dict:
+def extract(rec: Recording, x: np.ndarray | None = None) -> dict:
+    """x: the recording's aligned_audio(), if already decoded."""
     T = int(rec.duration // DT)
     out = {}
-    x = aligned_audio(rec)
+    x = aligned_audio(rec) if x is None else x
 
     f, db = spectrogram_db(x, FS, CHIME_NWIN, CHIME_HOP)
     per_s = FS // CHIME_HOP  # 62.5 -> use exact frame times instead
@@ -163,27 +167,36 @@ def extract(rec: Recording) -> dict:
     return out
 
 
-def save(rec: Recording) -> dict:
-    """Extract a recording's frames and write them to the cache."""
-    out = extract(rec)
-    np.savez_compressed(paths.derived("features", f"{rec.id}.frames.npz"), **out)
-    return out
+def path(rid: str) -> Path:
+    return paths.derived("features", f"{rid}.frames.npz")
+
+
+def build(rid: str, recompute: bool = False) -> None:
+    """Write what is drawn from the recording itself, where it isn't there yet: its frames
+    (when missing, or `recompute`) and the viewer's audio spectrogram (spectrogram.py; also
+    when drawn with other settings). The audio is decoded once for both."""
+    need_frames = recompute or not path(rid).exists()
+    need_spec = recompute or not spectrogram.current(rid)
+    if not (need_frames or need_spec):
+        return
+    rec = Recording(rid)
+    x = aligned_audio(rec)
+    if need_frames:
+        np.savez_compressed(path(rid), **extract(rec, x))
+    if need_spec:
+        spectrogram.write(rid, x, FS)
 
 
 def load(rid: str) -> dict:
-    """A recording's frames from the cache, built first if they aren't there yet."""
-    path = paths.derived("features", f"{rid}.frames.npz")
-    if not path.exists():
-        save(Recording(rid))
-    return dict(np.load(path))
+    """A recording's frames, built first if they (or its spectrogram) aren't there yet."""
+    build(rid)
+    return dict(np.load(path(rid)))
 
 
 def main(only=()):
-    for rec in load_all():
-        if only and rec.id not in only:
-            continue
-        out = save(rec)
-        print(rec.id, {k: v.shape for k, v in out.items()})
+    for rid in only or paths.recording_ids():
+        build(rid, recompute=True)
+        print(rid, {k: v.shape for k, v in load(rid).items()})
 
 
 if __name__ == "__main__":

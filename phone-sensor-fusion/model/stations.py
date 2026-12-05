@@ -115,35 +115,37 @@ class Localisation:
 
 
 def _robust(r, outlier, weight):
-    """Summed log-likelihood of standardised residuals r: Gaussian with a flat floor."""
-    return float(weight * np.sum(np.log((1 - outlier) * np.exp(-0.5 * r * r) + outlier * 0.05)))
+    """Summed log-likelihood of standardised residuals r: Gaussian with a flat floor. Over
+    the last axis: one per row of a 2-D r."""
+    return weight * np.sum(np.log((1 - outlier) * np.exp(-0.5 * r * r) + outlier * 0.05), axis=-1)
 
 
 def _leg_loglik(tr, dist, v, meas, use, t0, t1, s_a, s_b, d_meas):
-    """log p(what was measured along the leg | it ran from s_a to s_b), beyond its length.
-    dist, v: the first layer's odometry and speed."""
-    tt = np.arange(t0, t1)
+    """[P] log p(what was measured along the leg | it ran from s_a[i] to s_b[i]), beyond its
+    length, for P hypotheses at once (s_a, s_b: [P]). dist, v: the first layer's odometry
+    and speed."""
+    s_a, s_b = np.asarray(s_a, float)[:, None], np.asarray(s_b, float)[:, None]
     direction = np.sign(s_b - s_a)
     # stretch the first layer's odometry so the leg ends exactly at b
-    pos = s_a + direction * (dist[tt] - dist[t0]) * abs(s_b - s_a) / d_meas
-    v = v[tt]
-    ll = 0.0
+    pos = s_a + direction * (dist[t0:t1] - dist[t0]) * abs(s_b - s_a) / d_meas  # [P, t1 - t0]
+    v = v[t0:t1]
+    ll = np.zeros(len(s_a))
     if "yaw" in use:
-        ok = np.isfinite(meas["yaw"][tt]) & (v > MIN_YAW_SPEED)
+        ok = np.isfinite(meas["yaw"][t0:t1]) & (v > MIN_YAW_SPEED)
         if ok.sum() >= 5:
-            pred = direction * v[ok] * tr.curvature_at(pos[ok])
-            ll += _robust((meas["yaw"][tt][ok] - pred) / YAW_SD, YAW_OUTLIER, YAW_WEIGHT)
+            pred = direction * v[ok] * tr.curvature_at(pos[:, ok])
+            ll += _robust((meas["yaw"][t0:t1][ok] - pred) / YAW_SD, YAW_OUTLIER, YAW_WEIGHT)
     if "heading" in use and meas["heading"] is not None:
-        ok = np.isfinite(meas["heading"][tt])
+        ok = np.isfinite(meas["heading"][t0:t1])
         if ok.sum() >= 5:
-            diff = (meas["heading"][tt][ok] - tr.heading_at(pos[ok], direction) + 180) % 360 - 180
+            diff = (meas["heading"][t0:t1][ok] - tr.heading_at(pos[:, ok], direction) + 180) % 360 - 180
             ll += _heading_off(_robust(diff / HEADING_SD, HEADING_OUTLIER, HEADING_WEIGHT)
                                + HEADING_WEIGHT * ok.sum() * HEADING_VS_ANY)
     if "baro" in use and meas["baro"] is not None:
         ok = v > MIN_BARO_SPEED
         if ok.sum() >= 20:
-            r = meas["baro"][tt][ok] - tr.elevation_at(pos[ok])
-            ll += _robust((r - np.median(r)) / BARO_SD, BARO_OUTLIER, BARO_WEIGHT)
+            r = meas["baro"][t0:t1][ok] - tr.elevation_at(pos[:, ok])
+            ll += _robust((r - np.median(r, axis=1, keepdims=True)) / BARO_SD, BARO_OUTLIER, BARO_WEIGHT)
     return ll
 
 
@@ -179,6 +181,7 @@ def _span_logw(tr, dist, v, meas, use, t0, t1, d, n_false, p_false):
     sd = np.hypot(DIST_REL * d, DIST_ABS)
     ld = np.full((n, n), -np.inf)  # distance and priors
     ls = np.zeros((n, n))  # the other measurements
+    pairs = []
     for a in range(n):
         for b in range(n):
             if a == b:
@@ -187,8 +190,10 @@ def _span_logw(tr, dist, v, meas, use, t0, t1, d, n_false, p_false):
             if abs(true_d - d) > 6 * sd:
                 continue
             ld[a, b] = -0.5 * ((d - true_d) / sd) ** 2 - np.log(sd) + (abs(b - a) - 1) * np.log(P_SKIP)
-            if use:
-                ls[a, b] = _leg_loglik(tr, dist, v, meas, use, t0, t1, tr.station_s[a], tr.station_s[b], d)
+            pairs.append((a, b))
+    if use and pairs:
+        a, b = np.array(pairs).T
+        ls[a, b] = _leg_loglik(tr, dist, v, meas, use, t0, t1, tr.station_s[a], tr.station_s[b], d)
     if n_false:
         # where the false stops fell: anywhere along the leg (ordered uniforms)
         D = np.abs(tr.station_s[None, :] - tr.station_s[:, None])

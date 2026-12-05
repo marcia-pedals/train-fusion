@@ -11,7 +11,10 @@ what the previous ones produced:
 | – | `comb.py` | yes: which lines are ∝ speed, and likelihood-ratio tables | log-likelihood of each candidate speed, from a line spectrum with its steady lines taken out |
 
 Stage 1 is cached in `data/phone-sensor-fusion/features/<id>.frames.npz`; the rest is cheap
-and computed when needed. Each module's docstring has the details; the essentials:
+and computed when needed. `frames.build()` writes it, and with it the viewer's audio spectrogram
+(`spectrogram.py`, the only other thing drawn from the audio), which it also redraws when
+the spectrogram's settings change; `python -m features.frames` or `python -m pipeline
+--features` rebuilds both. Each module's docstring has the details; the essentials:
 
 **Door chimes** (`frames.py`). A partial is present if its band is ≥ 12 dB above the
 spectrum 100–400 Hz to either side; a chime is present if two of its three partials are.
