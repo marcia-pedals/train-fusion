@@ -37,6 +37,12 @@ variable "recordings_readers" {
   default     = []
 }
 
+variable "devbox_service_account" {
+  description = "The devbox VM's service account, given access to the recordings and archive buckets (devbox.tf). Empty: no access."
+  type        = string
+  default     = "devbox@marcia-devbox.iam.gserviceaccount.com"
+}
+
 variable "contact_email" {
   description = "The contact address on the API's privacy policy (/privacy). Set in terraform.tfvars (gitignored)."
   type        = string
