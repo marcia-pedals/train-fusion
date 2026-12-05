@@ -4,7 +4,7 @@
 # (never replacing one), and the API's service account can do no more here than that and
 # list names and sizes. (Older builds upload with the `recorder` service account's key,
 # below.) The rest of the bucket (labels/) is written from a laptop, with your own
-# credentials (`just sync-recordings`).
+# credentials (`just sync-recordings`), or from the devbox (devbox.tf).
 resource "google_storage_bucket" "recordings" {
   name                        = var.recordings_bucket
   location                    = upper(var.region)
