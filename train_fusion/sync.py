@@ -1,18 +1,24 @@
-"""`just sync`: download what's new in the GCS archive into data/rt and data/gtfs.
+"""`just sync`: download what's new in the GCS archive into rt/ and gtfs/ of the shared data
+directory (paths.SHARED, ~/data/train-fusion), which every checkout and worktree reads.
 
 Archive objects are never changed once written (see fetchers/archive.py), so syncing is just
 downloading the names we don't have yet. A service date that ended long enough ago that
 nothing more can arrive for it (FINAL_AFTER_DAYS) gets a `.final` marker once complete
 and is never listed again, so a sync only lists the last couple of days plus gtfs/.
 
+Two syncs into one directory (from two worktrees, say) take turns: the second waits for the
+first (.sync.lock).
+
 Auth: `gcloud auth application-default login` once.
 """
 from __future__ import annotations
 
 import argparse
+import fcntl
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -65,13 +71,31 @@ def download(client_factory, bucket_name: str, names: list[str], dest: Path, wor
             pass
 
 
+@contextmanager
+def locked(dest: Path):
+    """Hold dest/.sync.lock, waiting for another sync into dest to finish first."""
+    dest.mkdir(parents=True, exist_ok=True)
+    with (dest / ".sync.lock").open("w") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"another sync into {dest} is running; waiting for it")
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
 def is_final(day: str, today: str) -> bool:
     return date.fromisoformat(day) <= date.fromisoformat(today) - timedelta(days=FINAL_AFTER_DAYS)
 
 
-def sync(bucket_name: str = paths.ARCHIVE_BUCKET, data: Path = paths.DATA, client=None) -> dict:
+def sync(bucket_name: str = paths.ARCHIVE_BUCKET, data: Path = paths.SHARED, client=None) -> dict:
     """List what's new (every unfinished date, plus gtfs/), download it all, then mark the
     dates that can't get new objects anymore as final. Returns {date or "gtfs": count}."""
+    with locked(data):
+        return _sync(bucket_name, data, client)
+
+
+def _sync(bucket_name: str, data: Path, client) -> dict:
     if client is None:
         from google.cloud import storage
         client_factory = storage.Client

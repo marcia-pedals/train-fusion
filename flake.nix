@@ -14,18 +14,15 @@
           inherit system;
           config.allowUnfreePredicate = p: (nixpkgs.lib.getName p) == "terraform";
         };
-        # shapely and pyproj aren't in the binary cache for this nixpkgs revision on macOS;
-        # building them is quick, but their test suites pull in ~80 more packages, so skip tests.
-        noCheck = p: p.overridePythonAttrs (_: { doCheck = false; });
-        python = pkgs.python312.withPackages (ps: with ps; [
+        python = pkgs.python3.withPackages (ps: with ps; [
           gtfs-realtime-bindings
           protobuf
           numpy
           scipy
           polars
           pyarrow
-          (noCheck shapely)
-          (noCheck pyproj)
+          shapely
+          pyproj
           pytest
           google-cloud-storage
           tqdm
@@ -43,8 +40,10 @@
       {
         devShells.default = pkgs.mkShell {
           packages = [ python pkgs.curl pkgs.jq pkgs.just pkgs.nodejs_22
-                       pkgs.google-cloud-sdk pkgs.terraform pkgs.gh pkgs.xcodegen
-                       pkgs.ffmpeg pkgs.whisper-cpp ];  # phone-sensor-fusion/: audio decoding, transcripts
+                       pkgs.google-cloud-sdk pkgs.terraform pkgs.gh
+                       pkgs.ffmpeg pkgs.whisper-cpp ]  # phone-sensor-fusion/: audio decoding, transcripts
+            # the phone app's Xcode project (just ios): macOS only
+            ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isDarwin pkgs.xcodegen;
         };
       });
 }

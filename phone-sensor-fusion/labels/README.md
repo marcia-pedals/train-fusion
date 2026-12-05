@@ -1,8 +1,9 @@
 # Labels
 
 Ground truth for the four recordings: for fitting the features and the model, and for
-scoring them. The labels themselves are **not checked in**: they live in the repo's gitignored data
-directory, `data/recordings/labels/<recording>/` (`common/paths.py`: `LABELS`),
+scoring them. The labels themselves are **not checked in**: they live in the shared data directory
+outside the repo, `~/data/train-fusion/recordings/labels/<recording>/` (`common/paths.py`:
+`LABELS`), one copy for every worktree,
 because which train someone took when is private. They are made by hand and can't be
 rebuilt, so `just sync-recordings` after labelling: it backs them up to the recordings bucket
 (`labels/`), and brings them back on another checkout. Times are seconds since the start
@@ -125,7 +126,7 @@ python -m labels.build_speed <id>              # speed.csv; prints tone-vs-accel
 ```
 
 **Stations (`journey.toml`)**: the announcements are the evidence to use first. Grep the
-transcript (`data/phone-sensor-fusion/whisper/<id>.csv`; times in ms) for "next stop",
+transcript (`~/data/train-fusion/whisper/<id>.csv`; times in ms) for "next stop",
 "approaching" and "making all stops" (train number and direction); whisper misspells some
 names, but their order settles them. **Every station announced as the next stop is a stop
 unless the train is heard or seen running through it**: list each in `stations` and give

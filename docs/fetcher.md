@@ -10,19 +10,20 @@ archive into the local `data/`.
 ```sh
 just fetch                 # = python -m fetchers.gtfs.fetch; runs forever; -v prints scheduler state
                            # (--bucket B --metrics: the deployed mode, see deploy.md)
-pbcat data/rt/<day>/vehiclepositions/<stamp>.pb      # read a snapshot (--json for jq)
-python -m fetchers.gtfs.inspect_rt data/rt/<day>     # freshness/cadence summary
+pbcat ~/data/train-fusion/rt/<day>/vehiclepositions/<stamp>.pb      # read a snapshot (--json for jq)
+python -m fetchers.gtfs.inspect_rt ~/data/train-fusion/rt/<day>     # freshness/cadence summary
 ```
 
-Everything lands under `data/` (gitignored):
+Everything lands under the data directory (`--data-dir`, or `$DATA_DIR`, default `./data`;
+`just fetch` passes the shared one, `~/data/train-fusion`, where `just sync` downloads to):
 
 ```
-data/rt/<service_date>/<feed>/<utc_stamp>.pb    raw response body, unmodified
-data/rt/<service_date>/fetch_log/<utc_minute>_<instance>.jsonl
-                                                per request: timing, status, sha256,
-                                                entity_ts, age_at_request_s, rate-limit headers
-data/gtfs/<local_date>/GTFSTransitData_CT_<utc_stamp>.zip   static GTFS, daily
-data/gtfs/fetch_log/<utc_minute>_<instance>.jsonl
+rt/<service_date>/<feed>/<utc_stamp>.pb    raw response body, unmodified
+rt/<service_date>/fetch_log/<utc_minute>_<instance>.jsonl
+                                           per request: timing, status, sha256,
+                                           entity_ts, age_at_request_s, rate-limit headers
+gtfs/<local_date>/GTFSTransitData_CT_<utc_stamp>.zip   static GTFS, daily
+gtfs/fetch_log/<utc_minute>_<instance>.jsonl
 ```
 
 Files are never changed once finished: the log starts a new file every minute, named by

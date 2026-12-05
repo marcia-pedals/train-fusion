@@ -3,13 +3,15 @@
 //
 //   /data/<path>         data/phone-sensor-fusion/<path>: what the pipeline wrote
 //   /runs.json           the finished evaluation runs (eval/runs/<run>/meta.json), newest first
-//   /audio/<id>/<file>   a recording's own audio (data/recordings/raw/<id>/<file>, .m4a only),
+//   /audio/<id>/<file>   a recording's own audio (recordings/raw/<id>/<file> in the shared data
+//                        directory, ~/data/train-fusion: common/paths.py; .m4a only),
 //                        which model/ride_view.py names; nothing else of the raw recording
 //
 // Both with HTTP range requests, which seeking in audio needs. Open pages reload when a
 // run finishes.
 import {createReadStream, readdirSync, readFileSync, statSync} from "node:fs";
 import type {IncomingMessage, ServerResponse} from "node:http";
+import os from "node:os";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import react from "@vitejs/plugin-react";
@@ -17,7 +19,8 @@ import {defineConfig, type Plugin} from "vite";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.resolve(HERE, "../../data/phone-sensor-fusion");
-const RAW = path.resolve(HERE, "../../data/recordings/raw");
+const SHARED = process.env.TRAIN_FUSION_SHARED || path.join(os.homedir(), "data", "train-fusion");
+const RAW = path.join(SHARED, "recordings", "raw");
 const TYPES: Record<string, string> = {
   ".parquet": "application/vnd.apache.parquet", ".json": "application/json", ".bin": "application/octet-stream",
   ".m4a": "audio/mp4", ".png": "image/png",

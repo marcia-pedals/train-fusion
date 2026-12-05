@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Archive raw Caltrain GTFS-RT feeds (and daily static GTFS) from 511.org.
 
-Layout (all under DATA_DIR, default ./data, which is gitignored):
+Layout (all under --data-dir or DATA_DIR, default ./data, which is gitignored; `just fetch`
+passes the shared ~/data/train-fusion that `just sync` downloads to):
 
     data/rt/<service_date>/<feed>/<utc_stamp>.pb   raw response body, byte-for-byte
     data/rt/<service_date>/fetch_log/<utc_minute>_<instance>.jsonl

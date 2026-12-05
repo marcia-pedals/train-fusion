@@ -1,7 +1,8 @@
 # Deployment (GCP)
 
 The archiver runs on a small VM and archives into a GCS bucket; `just sync` keeps a local
-copy of the bucket in `data/rt` and `data/gtfs`, which the pipeline reads. All
+copy of the bucket in `rt/` and `gtfs/` of `~/data/train-fusion` (shared by every worktree),
+which the pipeline reads. All
 of it is terraform in `infra/` (GCP project `train-fusion`).
 
 ```
@@ -75,7 +76,7 @@ just sync                             # fills this checkout's data/ from the buc
 | `just pull-secrets` | write all secrets into `.env.local` for local runs |
 
 `just sync` downloads only names it doesn't have. Service dates 2+ days old get a
-`data/rt/<date>/.final` marker once downloaded and are never listed again, so it stays
+`rt/<date>/.final` marker once downloaded and are never listed again, so it stays
 fast as the archive grows. It warns if nothing new reached the bucket in 15 min.
 
 ## Secrets

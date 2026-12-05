@@ -1,6 +1,8 @@
-"""`just sync-recordings`: bring data/recordings/ and gs://train-fusion-recordings in step.
+"""`just sync-recordings`: bring recordings/ in the shared data directory (paths.SHARED,
+~/data/train-fusion, which every checkout and worktree reads) and gs://train-fusion-recordings
+in step.
 
-The bucket and data/recordings/ have the same layout:
+The bucket and recordings/ have the same layout:
 
     raw/<id>/...       a recording, as the phone uploaded it
     labels/<id>/...    its labels (labels/README.md), made by hand on a laptop
@@ -15,7 +17,7 @@ them, create-only, through URLs the API signs) and are never made or changed on 
 A recording is downloaded once its meta.json is in the bucket (the app uploads it last),
 and files already here are skipped.
 
-labels/ flows both ways, file by file. data/recordings/.labels-sync.json remembers each
+labels/ flows both ways, file by file. recordings/.labels-sync.json remembers each
 file's md5 as of the last sync, so a file that differs on the two sides can be told apart:
 
 - changed here only (the bucket still has what we last synced) -> upload;
@@ -24,7 +26,7 @@ file's md5 as of the last sync, so a file that differs on the two sides can be t
   --conflicts local|remote.
 
 Deletions are never propagated, in either direction: a file missing on one side is copied
-from the other. So clearing data/ (or a fresh checkout) gets everything back. To really
+from the other. So clearing recordings/ (or a new laptop) gets everything back. To really
 delete a label file, delete it here and `gcloud storage rm` it from the bucket.
 
 Hidden recordings: labels/HIDDEN lists upload ids, one per line (`# ...` is a comment), of
@@ -38,15 +40,20 @@ line from HIDDEN.
 With read-only access to the bucket (`recordings_readers` in infra/recordings.tf), the sync
 downloads as usual; label files changed here are reported as not uploaded and kept as they are.
 
+Two syncs of one directory (from two worktrees, say) take turns: the second waits for the
+first (recordings/.sync.lock).
+
 Auth: `gcloud auth application-default login` once.
 """
 from __future__ import annotations
 
 import argparse
 import base64
+import fcntl
 import hashlib
 import json
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from common import paths
@@ -226,7 +233,25 @@ def main() -> None:
     run(open_bucket(a.bucket), conflicts=a.conflicts, dry_run=a.dry_run)
 
 
+@contextmanager
+def locked(dest: Path = paths.RECORDINGS_DATA):
+    """Hold dest/.sync.lock, waiting for another sync of dest to finish first."""
+    dest.mkdir(parents=True, exist_ok=True)
+    with (dest / ".sync.lock").open("w") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"another sync of {dest} is running; waiting for it")
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
 def run(bucket, conflicts: str | None = None, dry_run: bool = False) -> None:
+    with locked():
+        _run(bucket, conflicts, dry_run)
+
+
+def _run(bucket, conflicts: str | None, dry_run: bool) -> None:
     t0 = time.time()
     would = "would be " if dry_run else ""
 
