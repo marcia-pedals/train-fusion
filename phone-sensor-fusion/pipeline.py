@@ -6,6 +6,13 @@
     python -m pipeline --name NAME     # ... naming the run (default: when it started)
     python -m pipeline --ablate        # ... and with single measurements removed / alone
     python -m pipeline --final         # fit on everything, write params/all.json
+    python -m pipeline --jobs N        # N recordings / folds at once (default: one per core; 1: no workers)
+
+Missing features are built N recordings at a time, then the folds run N at a time, in worker
+processes (common/parallel.py). Each fold's worker loads every labelled recording's features
+and labels once, so memory grows with --jobs. Each worker's numpy is held to one thread so the
+workers don't fight over the cores. The output (printed lines, tables, files) is the same as
+a serial run's, in the same order.
 
 Uses the recordings that have labels (labels/README.md) and leaves the rest out; assumes
 the track model is built (maps/). Features, and the viewer's audio spectrogram, are
@@ -37,7 +44,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from common import paths
+from common import parallel, paths
 from features import frames
 from labels import load as label_load
 from labels.frames import frame_labels
@@ -58,9 +65,8 @@ def save_json(path, obj):
     path.write_text(json.dumps(obj, cls=_Enc, indent=1))
 
 
-def load_features(ids, recompute=False):
-    for rid in ids:
-        frames.build(rid, recompute)
+def load_features(ids, recompute=False, jobs=1):
+    frames.build_all(ids, recompute, jobs)
     return {rid: frames.load(rid) for rid in ids}
 
 
@@ -95,17 +101,72 @@ def variants(ablate: bool) -> dict[str, tuple]:
     return out
 
 
+# Every labelled recording's features and labels, in the process running the folds: set by
+# main() for a serial run, by _init_worker() in each worker.
+_F: dict = {}
+_L: dict = {}
+
+
+def _init_worker(ids):
+    global _F, _L
+    _F = {rid: frames.load(rid) for rid in ids}
+    _L = {rid: frame_labels(rid) for rid in ids}
+
+
+def run_fold(test: str, ids: list[str], run: Path, ablate: bool) -> tuple[list, list, list[str]]:
+    """Leave `test` out: fit on the others, infer and evaluate on it, write its files.
+    Returns its leg rows, ride rows and the lines to print (printed by the caller, so that
+    folds run at once don't interleave)."""
+    F, L = _F, _L
+    out = []
+    leg_rows, ride_rows = [], []
+    train = [i for i in ids if i != test]
+    p = fit.fit([F[i] for i in train], [L[i] for i in train])
+    save_json(paths.CV_PARAMS / f"without-{test}.json", p)
+    stops = label_load.stops(test)
+    out.append(f"\n## test {test} ({label_load.describe(test)})   (trained on {len(train)} others)")
+    for name, use in variants(ablate).items():
+        res = infer.infer(p, F[test], use)
+        if name == "all measurements":
+            save_result(test, "cv", res)
+        key = {"ride": test, "variant": name}
+        legs = evaluate.legs(res, L[test], stops, key)
+        trace = {}
+        r = evaluate.ride(res, F[test], L[test], stops, legs, key, trace)
+        if name == "all measurements":
+            ride_view.export(test, p, res, F[test], L[test], stops, trace, run)
+        leg_rows += legs
+        ride_rows.append(r)
+        out.append(evaluate.summary_line(r))
+    return leg_rows, ride_rows, out
+
+
+def run_folds(ids: list[str], run: Path, ablate: bool, jobs: int):
+    """Every fold's (leg rows, ride rows, lines), in the order of `ids`, as each is ready."""
+    if jobs == 1:
+        for test in ids:
+            yield run_fold(test, ids, run, ablate)
+        return
+    with parallel.pool(jobs, initializer=_init_worker, initargs=(ids,)) as ex:
+        yield from ex.map(run_fold, ids, [ids] * len(ids), [run] * len(ids), [ablate] * len(ids))
+
+
 def main():
+    global _F, _L
     ap = argparse.ArgumentParser()
     ap.add_argument("--features", action="store_true", help="recompute the features (and the audio spectrogram)")
     ap.add_argument("--ablate", action="store_true")
     ap.add_argument("--final", action="store_true")
     ap.add_argument("--name", help="name the run (default: when it started)")
+    ap.add_argument("--jobs", type=int, default=parallel.default_jobs(),
+                    help="recordings / folds at once (default: one per core); 1 runs them here, without workers")
     args = ap.parse_args()
+    if args.jobs < 1:
+        raise SystemExit("--jobs: at least 1")
     ids = paths.labelled_ids()
     if waiting := sorted(set(paths.recording_ids()) - set(ids)):
         print(f"leaving out {len(waiting)} recording(s) not labelled yet: {', '.join(waiting)}")
-    F = load_features(ids, args.features)
+    F = load_features(ids, args.features, args.jobs)
     L = {rid: frame_labels(rid) for rid in ids}
 
     if args.final:
@@ -117,26 +178,17 @@ def main():
     run_name, run = start_run(args.name, args.ablate)
     print(f"run {run_name}: {run}")
     dynamics_view.export([L[i] for i in ids], run)
+    jobs = min(args.jobs, len(ids))
+    if jobs == 1:
+        _F, _L = F, L
+    else:
+        print(f"{len(ids)} folds, {jobs} at a time")
+    del F, L  # the workers load their own: don't hold a copy here while they run
     leg_rows, ride_rows = [], []
-    for test in ids:
-        train = [i for i in ids if i != test]
-        p = fit.fit([F[i] for i in train], [L[i] for i in train])
-        save_json(paths.CV_PARAMS / f"without-{test}.json", p)
-        stops = label_load.stops(test)
-        print(f"\n## test {test} ({label_load.describe(test)})   (trained on {len(train)} others)")
-        for name, use in variants(args.ablate).items():
-            res = infer.infer(p, F[test], use)
-            if name == "all measurements":
-                save_result(test, "cv", res)
-            key = {"ride": test, "variant": name}
-            legs = evaluate.legs(res, L[test], stops, key)
-            trace = {}
-            r = evaluate.ride(res, F[test], L[test], stops, legs, key, trace)
-            if name == "all measurements":
-                ride_view.export(test, p, res, F[test], L[test], stops, trace, run)
-            leg_rows += legs
-            ride_rows.append(r)
-            print(evaluate.summary_line(r))
+    for legs, rides, lines in run_folds(ids, run, args.ablate, jobs):
+        leg_rows += legs
+        ride_rows += rides
+        print("\n".join(lines), flush=True)
     for table, rows in ((schemas.legs, leg_rows), (schemas.rides, ride_rows)):
         df = pl.DataFrame(rows, schema=table.polars_schema(), strict=False)
         table.write(df, schemas.path(table, run))

@@ -26,17 +26,18 @@ Only in recordings that have the sensor (absent otherwise, and everything downst
 
     python -m features.frames [recording-id ...]   # (re)build: these, or every recording;
                                                    # with the viewer's audio spectrogram (spectrogram.py)
+    python -m features.frames --jobs N [...]       # ... N recordings at a time (default: one per core)
 
 `load` builds what is missing the first time a recording is asked for (`build`).
 """
 
-import sys
+import argparse
 from pathlib import Path
 
 import numpy as np
 from scipy import ndimage, signal
 
-from common import paths
+from common import parallel, paths
 from common.dsp import band_prominence, line_prominence, quat_rotate, spectrogram_db
 from common.recording import Recording
 from features import spectrogram
@@ -175,8 +176,7 @@ def build(rid: str, recompute: bool = False) -> None:
     """Write what is drawn from the recording itself, where it isn't there yet: its frames
     (when missing, or `recompute`) and the viewer's audio spectrogram (spectrogram.py; also
     when drawn with other settings). The audio is decoded once for both."""
-    need_frames = recompute or not path(rid).exists()
-    need_spec = recompute or not spectrogram.current(rid)
+    need_frames, need_spec = _needs(rid, recompute)
     if not (need_frames or need_spec):
         return
     rec = Recording(rid)
@@ -187,17 +187,49 @@ def build(rid: str, recompute: bool = False) -> None:
         spectrogram.write(rid, x, FS)
 
 
+def _needs(rid: str, recompute: bool) -> tuple[bool, bool]:
+    """Whether `build` has to write the frames, and the spectrogram."""
+    return recompute or not path(rid).exists(), recompute or not spectrogram.current(rid)
+
+
+def build_all(ids, recompute: bool = False, jobs: int = 1) -> None:
+    """`build` each recording that needs it, `jobs` at a time in worker processes (1: here,
+    one after the other). Each worker holds one recording's decoded audio at a time."""
+    todo = [rid for rid in ids if any(_needs(rid, recompute))]
+    if not todo:
+        return
+    jobs = min(jobs, len(todo))
+    print(f"building features of {len(todo)} recording(s)" + (f", {jobs} at a time" if jobs > 1 else ""),
+          flush=True)
+    if jobs == 1:
+        for rid in todo:
+            build(rid, recompute)
+            print(f"  {rid}", flush=True)
+        return
+    with parallel.pool(jobs) as ex:
+        for rid, _ in zip(todo, ex.map(build, todo, [recompute] * len(todo))):
+            print(f"  {rid}", flush=True)
+
+
 def load(rid: str) -> dict:
     """A recording's frames, built first if they (or its spectrogram) aren't there yet."""
     build(rid)
     return dict(np.load(path(rid)))
 
 
-def main(only=()):
-    for rid in only or paths.recording_ids():
-        build(rid, recompute=True)
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("ids", nargs="*", help="recordings to rebuild (default: every recording)")
+    ap.add_argument("--jobs", type=int, default=parallel.default_jobs(),
+                    help="recordings built at once (default: one per core); 1 builds them here, without workers")
+    args = ap.parse_args()
+    if args.jobs < 1:
+        raise SystemExit("--jobs: at least 1")
+    ids = args.ids or paths.recording_ids()
+    build_all(ids, recompute=True, jobs=args.jobs)
+    for rid in ids:
         print(rid, {k: v.shape for k, v in load(rid).items()})
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    main()

@@ -128,10 +128,20 @@ recordings:
 psf *args:
     cd phone-sensor-fusion && python -m pipeline {{args}}
 
-# phone-sensor-fusion results viewer at http://127.0.0.1:3040: per-ride and per-leg metrics of each `just psf` run, and diffs between runs
-psf-view:
+# phone-sensor-fusion results viewer on port 3040: per-ride and per-leg metrics of each `just psf` run, and diffs between runs.
+# Served on this machine's tailnet address (only your own devices reach it), else on 127.0.0.1;
+# `just psf-view 127.0.0.1` (or any address) to choose
+psf-view host="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    host="{{host}}"
+    if [ -z "$host" ]; then
+        ts=$(command -v tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)
+        host=$("$ts" ip -4 2>/dev/null | head -n1 || true)
+        [ -n "$host" ] || { host=127.0.0.1; echo "no tailnet address (is Tailscale up?): serving on $host"; }
+    fi
     cd phone-sensor-fusion && python -m model.schemas
-    cd phone-sensor-fusion/viewer && npm install --no-audit --no-fund && npm run dev
+    cd viewer && npm install --no-audit --no-fund && npm run dev -- --host "$host"
 
 test:
     python -m pytest -q tests
