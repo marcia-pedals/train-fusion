@@ -14,7 +14,7 @@ Stage 1 is cached in `data/phone-sensor-fusion/features/<id>.frames.npz`; the re
 and computed when needed. `frames.build()` writes it, and with it the viewer's audio spectrogram
 (`spectrogram.py`, the only other thing drawn from the audio), which it also redraws when
 the spectrogram's settings change; `python -m features.frames` or `python -m pipeline
---features` rebuilds both. Each module's docstring has the details; the essentials:
+--features` rebuilds both, several recordings at a time (`--jobs`, default one per core). Each module's docstring has the details; the essentials:
 
 **Door chimes** (`frames.py`). A partial is present if its band is ≥ 12 dB above the
 spectrum 100–400 Hz to either side; a chime is present if two of its three partials are.

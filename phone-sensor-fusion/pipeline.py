@@ -6,12 +6,13 @@
     python -m pipeline --name NAME     # ... naming the run (default: when it started)
     python -m pipeline --ablate        # ... and with single measurements removed / alone
     python -m pipeline --final         # fit on everything, write params/all.json
-    python -m pipeline --jobs N        # run N folds at once (default: one per core; 1: no workers)
+    python -m pipeline --jobs N        # N recordings / folds at once (default: one per core; 1: no workers)
 
-The folds run in worker processes, each of which loads every labelled recording's features
-and labels once (from the features cache, built beforehand), so memory grows with --jobs.
-Each worker's numpy is held to one thread so the folds don't fight over the cores. The
-output (printed lines, tables, files) is the same as a serial run's, in the same order.
+Missing features are built N recordings at a time, then the folds run N at a time, in worker
+processes (common/parallel.py). Each fold's worker loads every labelled recording's features
+and labels once, so memory grows with --jobs. Each worker's numpy is held to one thread so the
+workers don't fight over the cores. The output (printed lines, tables, files) is the same as
+a serial run's, in the same order.
 
 Uses the recordings that have labels (labels/README.md) and leaves the rest out; assumes
 the track model is built (maps/). Features, and the viewer's audio spectrogram, are
@@ -35,18 +36,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import multiprocessing
-import os
 import re
 import shutil
-from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 
-from common import paths
+from common import parallel, paths
 from features import frames
 from labels import load as label_load
 from labels.frames import frame_labels
@@ -67,9 +65,8 @@ def save_json(path, obj):
     path.write_text(json.dumps(obj, cls=_Enc, indent=1))
 
 
-def load_features(ids, recompute=False):
-    for rid in ids:
-        frames.build(rid, recompute)
+def load_features(ids, recompute=False, jobs=1):
+    frames.build_all(ids, recompute, jobs)
     return {rid: frames.load(rid) for rid in ids}
 
 
@@ -108,11 +105,6 @@ def variants(ablate: bool) -> dict[str, tuple]:
 # main() for a serial run, by _init_worker() in each worker.
 _F: dict = {}
 _L: dict = {}
-
-# Environment variables that cap the threads of numpy's BLAS (and OpenMP code), set for the
-# workers before they import numpy.
-_ONE_THREAD = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
-               "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS")
 
 
 def _init_worker(ids):
@@ -155,20 +147,8 @@ def run_folds(ids: list[str], run: Path, ablate: bool, jobs: int):
         for test in ids:
             yield run_fold(test, ids, run, ablate)
         return
-    # spawn, not fork, on every platform: fork isn't safe on macOS once numpy has loaded, and
-    # spawned workers see the thread caps below because they import numpy afresh.
-    saved = {k: os.environ.get(k) for k in _ONE_THREAD}
-    os.environ.update({k: "1" for k in _ONE_THREAD})
-    try:
-        with ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("spawn"),
-                                 initializer=_init_worker, initargs=(ids,)) as ex:
-            yield from ex.map(run_fold, ids, [ids] * len(ids), [run] * len(ids), [ablate] * len(ids))
-    finally:
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+    with parallel.pool(jobs, initializer=_init_worker, initargs=(ids,)) as ex:
+        yield from ex.map(run_fold, ids, [ids] * len(ids), [run] * len(ids), [ablate] * len(ids))
 
 
 def main():
@@ -178,15 +158,15 @@ def main():
     ap.add_argument("--ablate", action="store_true")
     ap.add_argument("--final", action="store_true")
     ap.add_argument("--name", help="name the run (default: when it started)")
-    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
-                    help="folds run at once (default: one per core); 1 runs them here, without workers")
+    ap.add_argument("--jobs", type=int, default=parallel.default_jobs(),
+                    help="recordings / folds at once (default: one per core); 1 runs them here, without workers")
     args = ap.parse_args()
     if args.jobs < 1:
         raise SystemExit("--jobs: at least 1")
     ids = paths.labelled_ids()
     if waiting := sorted(set(paths.recording_ids()) - set(ids)):
         print(f"leaving out {len(waiting)} recording(s) not labelled yet: {', '.join(waiting)}")
-    F = load_features(ids, args.features)
+    F = load_features(ids, args.features, args.jobs)
     L = {rid: frame_labels(rid) for rid in ids}
 
     if args.final:
