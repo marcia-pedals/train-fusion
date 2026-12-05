@@ -6,13 +6,13 @@
 // Zoom: pinch, or ⌘/ctrl + scroll, or + and −. Pan: drag, or scroll sideways. Space plays
 // and pauses; ← → move the cursor 10 s (shift: 1 s); 0 shows the whole ride.
 import {useCallback, useEffect, useMemo, useRef, useState, type ReactNode} from "react";
-import {loadJson, useLoad} from "../lib/data";
+import {loadBytes, loadJson, useLoad} from "../lib/data";
 import {readHash, replaceHash} from "../lib/hash";
 import {loadRuns, runBase} from "../lib/runs";
 import {rideStart, TIME_ZONE} from "../lib/rides";
 import {stationCode} from "../lib/stations";
 import Canvas, {type Draw} from "./Canvas";
-import {DOOR_CLOSE, DOOR_OPEN, MODE_SHORT, drawBand, drawCrosses, drawEvents, drawGrid, drawLine, drawStack, drawStrip, drawTiles, makeTiles, type Tiles} from "./draw";
+import {DOOR_CLOSE, DOOR_OPEN, MODE_SHORT, drawBand, drawCrosses, drawEvents, drawGrid, drawLine, drawLoading, drawStack, drawStrip, drawTiles, makeTiles, type Tiles} from "./draw";
 import {
   BLUES, BLUES_DARK, DIVERGING, DIVERGING_DARK, MAGMA, MODE_COLORS, clampView, clock, cssVar, tOf, ticks, xOf, zoomView,
 } from "./timeline";
@@ -22,8 +22,9 @@ const GUTTER = 168;  // px: the track names and their values at the cursor
 const RATES = [1, 2, 4, 8];
 const HIDE_KEY = "psf-ride-hide-identifying";
 
-/** A ride as one run's inference saw it (by default the newest run's): what the model says
- * is in the run's folder, the spectrograms in a folder shared by every run (model/ride_view.py). */
+/** A ride as one run's inference saw it (by default the newest run's): what the model says,
+ * from the run's folder (model/ride_view.py). Not the spectrograms, which take longest: the
+ * page loads those once it is up (useSpectra). */
 async function loadRide(id: string, run: string | null): Promise<Ride> {
   if (!run) {
     const runs = await loadRuns();
@@ -31,17 +32,24 @@ async function loadRide(id: string, run: string | null): Promise<Ride> {
     run = runs[0].name;
   }
   const base = `${runBase(run)}/rides/${encodeURIComponent(id)}`;
-  const shared = `/data/rides/${encodeURIComponent(id)}`;
   const meta = await loadJson<RideMeta>(`${base}/meta.json`);
-  const bin = async (url: string) => {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`${url}: ${res.status}`);
-    return new Uint8Array(await res.arrayBuffer());
-  };
-  const [spec, accel, speedFilt, speedSmooth, combTone, combWheel] = await Promise.all(
-    [`${shared}/${meta.spec.file}`, `${shared}/${meta.accel.file}`, `${base}/${meta.speed_post.filt}`, `${base}/${meta.speed_post.smooth}`,
-      `${base}/${meta.comb.tone}`, `${base}/${meta.comb.wheel}`].map(bin));
-  return {meta, spec, accel, speedFilt, speedSmooth, combTone, combWheel, run};
+  const [speedFilt, speedSmooth, combTone, combWheel] = await Promise.all(
+    [meta.speed_post.filt, meta.speed_post.smooth, meta.comb.tone, meta.comb.wheel].map((f) => loadBytes(`${base}/${f}`)));
+  return {meta, speedFilt, speedSmooth, combTone, combWheel, run};
+}
+
+/** The two spectrograms (from the ride's folder shared by every run), each once it has loaded. */
+function useSpectra(meta: RideMeta): {spec?: Uint8Array; accel?: Uint8Array} {
+  const [got, setGot] = useState<{spec?: Uint8Array; accel?: Uint8Array}>({});
+  useEffect(() => {
+    let live = true;
+    for (const k of ["spec", "accel"] as const) {
+      loadBytes(`/data/rides/${encodeURIComponent(meta.id)}/${meta[k].file}`)
+        .then((data) => live && setGot((g) => ({...g, [k]: data})), (e) => console.warn(`the ${k} spectrogram: ${e}`));
+    }
+    return () => { live = false; };
+  }, [meta]);
+  return got;
 }
 
 export default function RidePage({id}: {id: string}) {
@@ -146,14 +154,18 @@ function RideView({ride}: {ride: Ride}) {
 
   // the spectrograms and beliefs over speed as coloured tiles, once
   const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const tiles = useMemo(() => ({
-    spec: makeTiles(ride.spec, meta.spec.frames, meta.spec.bins, meta.spec.fps, MAGMA),
-    accel: makeTiles(ride.accel, meta.accel.frames, meta.accel.bins, meta.accel.fps, MAGMA),
+  const spectra = useSpectra(meta);
+  const specTiles = useMemo(() => spectra.spec && makeTiles(spectra.spec, meta.spec.frames, meta.spec.bins, meta.spec.fps, MAGMA),
+    [spectra.spec, meta]);
+  const accelTiles = useMemo(() => spectra.accel && makeTiles(spectra.accel, meta.accel.frames, meta.accel.bins, meta.accel.fps, MAGMA),
+    [spectra.accel, meta]);
+  const beliefTiles = useMemo(() => ({
     speedFilt: makeTiles(ride.speedFilt, T, meta.speed_post.bins, 1, dark ? BLUES_DARK : BLUES),
     speedSmooth: makeTiles(ride.speedSmooth, T, meta.speed_post.bins, 1, dark ? BLUES_DARK : BLUES),
     combTone: makeTiles(ride.combTone, T, meta.speed_post.bins, 1, dark ? DIVERGING_DARK : DIVERGING),
     combWheel: makeTiles(ride.combWheel, T, meta.speed_post.bins, 1, dark ? DIVERGING_DARK : DIVERGING),
   }), [ride, meta, T, dark]);
+  const tiles = useMemo((): RideTiles => ({spec: specTiles, accel: accelTiles, ...beliefTiles}), [specTiles, accelTiles, beliefTiles]);
 
   const allTracks = useTracks(ride, tiles, view, combLabel, setCombLabel);
   const tracks = allTracks.filter((t) => !off.has(t.key));
@@ -373,7 +385,10 @@ function RideView({ride}: {ride: Ride}) {
 }
 
 /** The tracks, top to bottom, drawn for the current view. */
-function useTracks(ride: Ride, tiles: Record<string, Tiles>, view: View,
+/** The rasters as tiles; the spectrograms' only once they have loaded. */
+interface RideTiles { spec?: Tiles; accel?: Tiles; speedFilt: Tiles; speedSmooth: Tiles; combTone: Tiles; combWheel: Tiles }
+
+function useTracks(ride: Ride, tiles: RideTiles, view: View,
                    combLabel: boolean, setCombLabel: (on: boolean) => void): Track[] {
   const {meta} = ride;
   const s = meta.series;
@@ -545,13 +560,13 @@ function useTracks(ride: Ride, tiles: Record<string, Tiles>, view: View,
     const tracksOut: Track[] = [
       {key: "audio", name: "Audio", short: "Audio", group: "spectra", height: 150, legend: doorLegend, sharedLegend: true,
         draw: (ctx, w, h) => {
-          drawTiles(ctx, w, h, view, tiles.spec);
+          if (tiles.spec) drawTiles(ctx, w, h, view, tiles.spec); else drawLoading(ctx, w, h, MAGMA);
           freqAxis(ctx, w, h, meta.spec.fmax, [0, 1000, 2000, 3000, 4000], unitOnTop([0, 1000, 2000, 3000, 4000], "kHz", 1000));
           drawEvents(ctx, w, h, view, meta.events);
         }},
       {key: "accel", name: "Accelerometer", short: "Accel", group: "spectra", height: 110, legend: doorLegend, sharedLegend: true,
         draw: (ctx, w, h) => {
-          drawTiles(ctx, w, h, view, tiles.accel);
+          if (tiles.accel) drawTiles(ctx, w, h, view, tiles.accel); else drawLoading(ctx, w, h, MAGMA);
           freqAxis(ctx, w, h, meta.accel.fmax, [0, 10, 20, 30, 40], unitOnTop([0, 10, 20, 30, 40], "Hz"));
           drawEvents(ctx, w, h, view, meta.events);
         }},

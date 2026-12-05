@@ -18,6 +18,12 @@ export async function loadJson<T>(url: string): Promise<T> {
   return res.json();
 }
 
+export async function loadBytes(url: string): Promise<Uint8Array> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url}: ${res.status}`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
 export type Loaded<T> = {status: "loading"} | {status: "error"; error: string} | {status: "ok"; value: T};
 
 export function useLoad<T>(load: () => Promise<T>, deps: unknown[] = []): Loaded<T> {
