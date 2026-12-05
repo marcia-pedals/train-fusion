@@ -65,11 +65,9 @@ export interface RideMeta {
   loc_guesses?: {t0: number; t1: number; station: string; dir: "south" | "north"; status: "right" | "wrong" | "confident"}[];
 }
 
-/** The ride with its binary files loaded. */
+/** The ride with its binary files loaded, but for the spectrograms (RideView loads those after). */
 export interface Ride {
   meta: RideMeta;
-  spec: Uint8Array;
-  accel: Uint8Array;
   speedFilt: Uint8Array;
   speedSmooth: Uint8Array;
   combTone: Uint8Array;

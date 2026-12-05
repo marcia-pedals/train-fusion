@@ -34,6 +34,21 @@ export function makeTiles(data: Uint8Array, frames: number, bins: number, fps: n
   return {fps, bins, tiles};
 }
 
+/** A raster's track while it loads: filled with the colour `lut` gives a typical value (the
+ *  spectrograms' median is about 30), so that drawing it isn't a flash from light to dark,
+ *  and "Loading…" in the middle. */
+export function drawLoading(ctx: Ctx, w: number, h: number, lut: Uint8ClampedArray, typical = 30) {
+  ctx.save();
+  ctx.fillStyle = `rgb(${lut[typical * 4]}, ${lut[typical * 4 + 1]}, ${lut[typical * 4 + 2]})`;
+  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
+  ctx.font = "11px " + cssVar("--sans");
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("Loading…", w / 2, h / 2);
+  ctx.restore();
+}
+
 /** The part of a raster in view. `binsShown`: draw only the lowest this many bins. */
 export function drawTiles(ctx: Ctx, w: number, h: number, v: View, r: Tiles, binsShown = r.bins) {
   const f0 = Math.floor(v.t0 * r.fps), f1 = Math.ceil(v.t1 * r.fps);

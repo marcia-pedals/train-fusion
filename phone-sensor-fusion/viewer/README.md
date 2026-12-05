@@ -78,7 +78,9 @@ address, so your other devices can reach it, or on 127.0.0.1 without Tailscale;
 
 - `vite.config.ts`: the dev server, which also serves `data/phone-sensor-fusion/` under
   `/data/`, the list of finished runs as `/runs.json`, and a recording's audio file under `/audio/` (nothing else of the raw
-  recording), both with HTTP range requests, which seeking needs.
+  recording), both with HTTP range requests, which seeking needs, and ETags (a page opened
+  again gets 304s), and the JSON and binary files gzipped. The ride page opens without
+  the two spectrograms, which over the tailnet take seconds, and draws each when it arrives.
 - `src/App.tsx`: the pages, chosen by the address (`src/lib/hash.ts`).
 - `src/ride/`: the ride page: `RidePage.tsx` (state, interaction, the list of tracks),
   `draw.ts` (canvas drawing: spectrogram tiles, lines, bands, stacked probabilities),
