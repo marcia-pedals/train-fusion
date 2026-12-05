@@ -8,8 +8,9 @@ This layer explains those with the map:
   transition j -> j+1:                    to any station further along in that direction
                                           (a skipped station costs P_SKIP)
   measurements of a transition a -> b:
-    distance   the first layer's distance for the leg ~ N(map distance a..b, sd), with
-               sd = DIST_REL x distance (+) DIST_ABS: the odometry's cross-validated error
+    distance   the first layer's distance d for the leg, as its relative error against the
+               map distance m between a and b, e = d / m - 1: a Gaussian core and Laplace
+               outliers, both centred on 0 (leg_loglik_parts; LEG_CORE, LEG_SD, LEG_OUTLIER_B)
     yaw        (phone resting only) the rotation rate about the vertical during the leg
                ~ N(direction x speed x track curvature at the position the leg hypothesis
                puts us, YAW_SD), a robust version, discounted for correlation
@@ -61,7 +62,14 @@ from model.states import DT
 
 ALL = ("yaw", "heading", "baro")  # the optional measurements; distance is always used
 P_SKIP = 0.3  # each station passed without stopping
-DIST_REL, DIST_ABS = 0.04, 60.0  # sd of a leg's distance: 4 % and 60 m (where trains stop along a platform)
+# a leg's relative distance error d / map - 1: LEG_CORE of legs measured well, N(0, LEG_SD),
+# the rest far off, Laplace(0, LEG_OUTLIER_B). Set by hand after the leg errors the first
+# layer makes (the viewer's leg errors page fits this shape): a Gaussian alone is far too
+# narrow in the tails.
+LEG_CORE = 0.9
+LEG_SD = 0.01
+LEG_OUTLIER_B = 0.15
+LEG_PRUNE = 20.0  # nats: station pairs this much less likely by distance than the best skip the other measurements
 P_UNEXPLAINED = 1e-6  # a leg that fits nothing (a bad distance): any hop ahead is then equally likely
 P_FALSE = 0.05  # a stop the first layer found that wasn't at a station
 YAW_SD = 0.004  # rad/s: gyro noise and the bias left after removing the stretch median
@@ -167,6 +175,18 @@ def _stop_loglik(tr, meas, use, t):
     return out
 
 
+def leg_loglik_parts(d, m):
+    """log p(a leg measured as d metres, and measured well | its map distance is m), and
+    the same for measured badly: its relative error e = d / m - 1 is from the core,
+    LEG_CORE N(0, LEG_SD^2), or the outliers, (1 - LEG_CORE) Laplace(0, LEG_OUTLIER_B); per
+    metre of d (hence / m). Broadcasts over m."""
+    pi, sigma, b = LEG_CORE, LEG_SD, LEG_OUTLIER_B
+    e = d / m - 1
+    core = np.log(pi) - 0.5 * (e / sigma) ** 2 - np.log(sigma * np.sqrt(2 * np.pi)) - np.log(m)
+    out = (np.log1p(-pi) - np.abs(e) / b - np.log(2 * b) - np.log(m)) if pi < 1 else np.full_like(e, -np.inf)
+    return core, out
+
+
 def _span_logw(tr, dist, v, meas, use, t0, t1, d, n_false, p_false):
     """[n, n] log p(a span of the first layer's output | it ran from station a to station b),
     including that n_false stops inside it were false and the one at its end real.
@@ -175,36 +195,41 @@ def _span_logw(tr, dist, v, meas, use, t0, t1, d, n_false, p_false):
     the distance (and the skip and false priors) give it, and the other measurements only
     move weight between the station pairs within it, like the heading at a stop. (Let them
     vote on it too and a ride whose yaw or heading fits the track badly everywhere is
-    explained best by calling most of its stops false.)"""
+    explained best by calling most of its stops false.)
+
+    And only the weight of the leg measured well (the distance's core): they compare the
+    track with positions from the odometry stretched onto the leg, which a leg measured badly
+    (an outlier) puts in the wrong places. Each pair's outlier weight is what the distance
+    gives it, whatever they say. (Shared out over all of it, they took the weight from the
+    true pair of a leg measured far short and gave it to pairs whose curves happened to fit.)"""
     n = len(tr.stations)
     d = max(d, 1.0)
-    sd = np.hypot(DIST_REL * d, DIST_ABS)
-    ld = np.full((n, n), -np.inf)  # distance and priors
-    ls = np.zeros((n, n))  # the other measurements
-    pairs = []
-    for a in range(n):
-        for b in range(n):
-            if a == b:
-                continue
-            true_d = abs(tr.station_s[b] - tr.station_s[a])
-            if abs(true_d - d) > 6 * sd:
-                continue
-            ld[a, b] = -0.5 * ((d - true_d) / sd) ** 2 - np.log(sd) + (abs(b - a) - 1) * np.log(P_SKIP)
-            pairs.append((a, b))
-    if use and pairs:
-        a, b = np.array(pairs).T
-        ls[a, b] = _leg_loglik(tr, dist, v, meas, use, t0, t1, tr.station_s[a], tr.station_s[b], d)
+    idx = np.arange(n)
+    true_d = np.abs(tr.station_s[None, :] - tr.station_s[:, None])
+    np.fill_diagonal(true_d, 1.0)
+    # distance (measured well, or badly) and priors
+    prior = (np.abs(idx[None, :] - idx[:, None]) - 1) * np.log(P_SKIP)
     if n_false:
         # where the false stops fell: anywhere along the leg (ordered uniforms)
-        D = np.abs(tr.station_s[None, :] - tr.station_s[:, None])
-        np.fill_diagonal(D, 1.0)
-        ld += math.lgamma(n_false + 1) - n_false * np.log(D)
-    total = _lse(ld, axis=None)
-    if np.isfinite(total):
-        lw = ld + ls
-        lw += total - _lse(lw, axis=None)
-    else:  # nothing explains it: its distance anywhere on the line
-        lw, total = ld, -np.log(tr.station_s.max() - tr.station_s.min())
+        prior = prior + math.lgamma(n_false + 1) - n_false * np.log(true_d)
+    lcore, lout = (x + prior for x in leg_loglik_parts(d, true_d))
+    np.fill_diagonal(lcore, -np.inf)
+    np.fill_diagonal(lout, -np.inf)
+    total = _lse(np.logaddexp(lcore, lout), axis=None)
+    if not np.isfinite(total):  # nothing explains it: its distance anywhere on the line
+        lw, total = np.logaddexp(lcore, lout), -np.log(tr.station_s.max() - tr.station_s.min())
+    else:
+        # the other measurements share out the core's weight: only among the pairs it leaves
+        # in the running (the rest would share out a weight too small to matter)
+        ls = np.zeros((n, n))
+        if use:
+            a, b = np.nonzero(lcore >= lcore.max() - LEG_PRUNE)
+            ls[a, b] = _leg_loglik(tr, dist, v, meas, use, t0, t1, tr.station_s[a], tr.station_s[b], d)
+        core_total = _lse(lcore, axis=None)
+        lw_core = lcore + ls
+        if np.isfinite(core_total):
+            lw_core += core_total - _lse(lw_core, axis=None)
+        lw = np.logaddexp(lw_core, lout)
     # an unexplained span: any hop ahead, P_UNEXPLAINED as likely as all the explanations
     lw = np.logaddexp(lw, total + np.log(P_UNEXPLAINED / (n * (n - 1))))
     np.fill_diagonal(lw, -np.inf)
