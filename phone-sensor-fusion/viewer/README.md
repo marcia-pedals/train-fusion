@@ -70,8 +70,9 @@ cd viewer && npm install && npm run dev     # http://127.0.0.1:3040
 npm run check                       # type-check
 ```
 
-(`just psf-view` from the repo root does the last two.) Open pages reload when a run
-finishes.
+(`just psf-view` from the repo root does the last two, serving on the machine's tailnet
+address, so your other devices can reach it, or on 127.0.0.1 without Tailscale;
+`just psf-view 127.0.0.1` keeps it local.) Open pages reload when a run finishes.
 
 ## How it is put together
 

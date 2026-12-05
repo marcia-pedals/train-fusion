@@ -1,5 +1,6 @@
-// The viewer's dev server. Local only: what it shows names recordings, which are private
-// (AGENTS.md), so it is never built for or deployed anywhere.
+// The viewer's dev server. What it shows names recordings, which are private (AGENTS.md), so
+// it is never built for or deployed anywhere, and served only on 127.0.0.1 or, by
+// `just psf-view`, on the machine's tailnet address (the owner's own devices).
 //
 //   /data/<path>         data/phone-sensor-fusion/<path>: what the pipeline wrote
 //   /runs.json           the finished evaluation runs (eval/runs/<run>/meta.json), newest first
@@ -112,5 +113,7 @@ function data(): Plugin {
 
 export default defineConfig({
   plugins: [react(), data()],
-  server: {host: "127.0.0.1", port: 3040, strictPort: true},
+  // allowedHosts: the tailnet's MagicDNS names (<machine>.<tailnet>.ts.net), which Vite
+  // otherwise turns away; names on the tailnet are Tailscale's to give out.
+  server: {host: "127.0.0.1", port: 3040, strictPort: true, allowedHosts: [".ts.net"]},
 });
