@@ -26,7 +26,10 @@ Per ride:
   as "confident"). The belief only changes at its stops for now.
   the localiser in hindsight, given the whole ride (stations.localise(): stops and legs from
   the smoothed belief), and its most likely path (Localisation.path): which of its stops it
-  takes for real ones, all at once, against the labelled stops.
+  takes for real ones, and at which stations, all at once, against the labelled stops: a
+  labelled stop is found if the path has a real stop in its window at its station, in the
+  ride's direction; every other real stop in the path is spurious. And how likely the
+  model itself finds its path (Localisation.path_p), which needs no labels.
 """
 
 from __future__ import annotations
@@ -99,6 +102,13 @@ def _left(stops: list[load.Stop], i: int, lab: FrameLabels, T: int) -> float:
     return float(_times(stops[i + 1]).min()) if i + 1 < len(stops) else float(T)
 
 
+def _truth(tr, stops: list[load.Stop]) -> tuple[list[int], int]:
+    """The labelled stops' station indices (maps/track.py), and the ride's direction (0:
+    station index increasing, south; 1: north)."""
+    s_of = load.station_s()
+    return [tr.stations.index(st.station) for st in stops], 0 if s_of[stops[-1].station] > s_of[stops[0].station] else 1
+
+
 def _p_true(loc: stations.Localisation, stops: list[load.Stop], lab: FrameLabels, T: int, wrong: np.ndarray | None = None,
             best: np.ndarray | None = None, best_place: np.ndarray | None = None,
             best_wrong: np.ndarray | None = None, top_wrong: np.ndarray | None = None) -> np.ndarray:
@@ -112,14 +122,12 @@ def _p_true(loc: stations.Localisation, stops: list[load.Stop], lab: FrameLabels
     given, gets the probability of the most probable (station, direction) that is not the
     truth."""
     tr = trackmod.load()
-    s_of = load.station_s()
-    d_true = 0 if s_of[stops[-1].station] > s_of[stops[0].station] else 1  # 0: station index increasing
+    idx, d_true = _truth(tr, stops)
     # each stop's span: from its first labelled time until the train is known to have left;
     # the first stop's reaches back to the start of the recording (before boarding, the
     # phone is at that station), as the last one's reaches on to its end (_left)
     span = np.array([(_times(st).min(), _left(stops, i, lab, T)) for i, st in enumerate(stops)])
     span[0, 0] = 0.0
-    idx = [tr.stations.index(st.station) for st in stops]
     t = np.arange(T) + 0.5
     k = np.searchsorted(span[:, 0], t, side="right") - 1  # last labelled stop at t (-1: none yet)
     j = np.searchsorted(loc.t_stop, np.arange(T), side="right") - 1  # last stop given by frame t
@@ -193,7 +201,9 @@ def ride(res: Result, f: dict, lab: FrameLabels, stops: list[load.Stop], leg_row
     loc = stations.localise(res, f)
     if trace is not None:
         trace.update(stops_hindsight=loc.t_stop, stops_hindsight_m=loc.leg_m)
-    row.update(_stop_scores(loc.t_stop[loc.path >= 0], stops, T))
+    real = loc.path >= 0
+    row.update(_stop_scores(loc.t_stop[real], loc.path[real], loc.path_dir, stops, T))
+    row["loc_hindsight_path_p"] = loc.path_p
     row["loc_hindsight_stops"] = len(loc.t_stop)
 
     for name in ("filt", "smooth"):
@@ -202,21 +212,24 @@ def ride(res: Result, f: dict, lab: FrameLabels, stops: list[load.Stop], leg_row
     return row
 
 
-def _stop_scores(t_real: np.ndarray, stops: list[load.Stop], T: int) -> dict:
-    """The localiser's real stops (frames of the stops its most likely path takes for real)
-    against the labelled ones, each in its window (_window), except that the first stop's
-    reaches back to the start of the recording and the last's on to its end: before
-    boarding and after getting off, the phone is at those stations. Every labelled stop
-    counts, whether or not the measurements could show it."""
+def _stop_scores(t_real: np.ndarray, station: np.ndarray, direction: int, stops: list[load.Stop], T: int) -> dict:
+    """The localiser's real stops (frames and stations of the stops its most likely path
+    takes for real, the direction it has them in) against the labelled ones. A labelled
+    stop is found if one of them is in its window (_window; the first stop's reaches back
+    to the start of the recording and the last's on to its end: before boarding and after
+    getting off, the phone is at those stations), at its station, in the ride's direction;
+    every real stop that isn't the one that finds a labelled stop is spurious. So a stop at
+    the right time but the wrong station is both. Every labelled stop counts, whether or not
+    the measurements could show it."""
     t = t_real + 0.5
     windows = [_window(st) for st in stops]
     windows[0] = (0, windows[0][1])
     windows[-1] = (windows[-1][0], T)
-    inside = [(t >= w0) & (t < w1) for w0, w1 in windows]
-    in_any = np.any(inside, axis=0) if len(t) else np.zeros(0, bool)
-    between = (t >= windows[0][0]) & (t < windows[-1][1])
-    return {"loc_hindsight_stops_missing": int(sum(not w.any() for w in inside)),
-            "loc_hindsight_stops_spurious": int(sum(max(int(w.sum()) - 1, 0) for w in inside) + np.sum(between & ~in_any))}
+    idx, d_true = _truth(trackmod.load(), stops)
+    finder = [np.flatnonzero((t >= w0) & (t < w1) & (station == a))[:1] if direction == d_true else []
+              for (w0, w1), a in zip(windows, idx)]  # the real stop (one at most) that finds each labelled stop
+    return {"loc_hindsight_stops_missing": sum(len(x) == 0 for x in finder),
+            "loc_hindsight_stops_spurious": len(t) - len({int(i) for x in finder for i in x})}
 
 
 def _nan_to_none(row: dict) -> dict:
@@ -228,4 +241,5 @@ def summary_line(r: dict) -> str:
     lost = "" if r["loc_filt_lost_s"] is None else f", lost {r['loc_filt_lost_s']:3.0f} s"
     return (f"{r['variant']:28s} leg distance |err| filt {r['filt_dist_err_mean_abs']:6.1%} smooth {r['smooth_dist_err_mean_abs']:6.1%}"
             f"  localiser: fix after {fix}{lost};"
-            f" hindsight: stops missing {r['loc_hindsight_stops_missing']}/{r['stops']}, spurious {r['loc_hindsight_stops_spurious']}")
+            f" hindsight: stops missing {r['loc_hindsight_stops_missing']}/{r['stops']}, spurious {r['loc_hindsight_stops_spurious']},"
+            f" P(path) {r['loc_hindsight_path_p']:.3f}")

@@ -67,3 +67,22 @@ def test_most_likely_path_calls_the_false_stop_false():
     loc = stations.localise(res, f, use=())
     assert list(loc.path) == stops[:3] + [-1] + stops[3:]
     assert loc.path_dir == 0
+
+
+def test_path_p_of_a_single_stop_is_its_most_likely_station():
+    # every stop taken for real, one stop, nothing measured: the path is one station and
+    # direction, so its probability is the smoothed belief's largest, 1 / (2 x stations)
+    tr = trackmod.load()
+    meas = {"yaw": None, "heading": None, "baro": None}
+    loc = stations._localise(tr, meas, (), np.array([5]), np.zeros(21), np.zeros(20), p_false=0.0)
+    assert np.isclose(loc.path_p, loc.smooth[0].max())
+    assert np.isclose(loc.path_p, 1 / (2 * len(tr.stations)))
+
+
+def test_path_p_is_no_more_than_any_one_of_its_calls():
+    stops = [3, 4, 5, 6, 7, 8]
+    tr, res, f = _ride(stops, {2: 0.4})
+    loc = stations.localise(res, f, use=())
+    calls = [loc.p_real[j] * loc.smooth[j, a, loc.path_dir] if a >= 0 else 1 - loc.p_real[j]
+             for j, a in enumerate(loc.path)]
+    assert 0 < loc.path_p <= min(calls) + 1e-9

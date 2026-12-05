@@ -120,6 +120,9 @@ class Localisation:
     # each stop it calls real, -1 for those it calls false; and the direction travelled
     path: np.ndarray = None  # [J] int
     path_dir: int = -1  # 0 south, 1 north, -1 none
+    # P(path | all the stops): how likely it is that this whole explanation, every stop's
+    # real or false and every station and the direction, is the right one
+    path_p: float = float("nan")
 
 
 def _robust(r, outlier, weight):
@@ -338,7 +341,7 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE) -> Lo
     phone could show live at each stop (see above). `p_false`: prior that a stop the
     first layer found was not at a station (0: trust them all).
 
-    Causal: `smooth`, `p_real` and `path` are from the last stop's run (given everything up to it)."""
+    Causal: `smooth`, `p_real`, `path` and `path_p` are from the last stop's run (given everything up to it)."""
     tr = trackmod.load()
     meas = {"yaw": motion.extract(f, res.phone[:, phone_state.RESTING])["yaw_rate"] if "yaw" in use else None,
             "heading": res.travel_heading if res.travel_heading is not None and np.isfinite(res.travel_heading).any() else None,
@@ -366,7 +369,8 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE) -> Lo
     return Localisation(t_stop=t_stop, leg_m=np.array([r.leg_m[-1] for r in runs[1:]]),
                         filt=np.array([r.filt[-1] for r in runs]), smooth=last.smooth,
                         p_real_filt=np.array([r.p_real_filt[-1] for r in runs]), p_real=last.p_real,
-                        now_filt=np.array([r.now_filt[-1] for r in runs]), path=last.path, path_dir=last.path_dir)
+                        now_filt=np.array([r.now_filt[-1] for r in runs]), path=last.path, path_dir=last.path_dir,
+                        path_p=last.path_p)
 
 
 def _localise(tr, meas, use, t_stop, dist, v, p_false) -> Localisation:
@@ -377,7 +381,7 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false) -> Localisation:
     if J == 0:
         z = np.zeros((0, n, 2))
         return Localisation(t_stop=t_stop, leg_m=leg_m, filt=z, smooth=z, p_real_filt=np.zeros(0), p_real=np.zeros(0),
-                            now_filt=z, path=np.zeros(0, int))
+                            now_filt=z, path=np.zeros(0, int), path_p=1.0)
     # spans between two real stops k < j, with the j - k - 1 stops between them false
     # (any number of them: each costs a factor p_false; none at all when that is 0)
     spans = [(k, j) for j in range(J) for k in range(j) if p_false > 0 or k == j - 1]
@@ -428,18 +432,22 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false) -> Localisation:
 
     filt = np.array([norm(la[j]) for j in range(J)]).reshape(J, n, 2)
     smooth = np.array([norm(post[j]) for j in range(J)]).reshape(J, n, 2)
-    path, path_dir = _viterbi(J, n, logw, loge, l_open, l_real)
+    path, path_dir, l_path = _viterbi(J, n, logw, loge, l_open, l_real)
+    # the path's joint probability with the stops, over that of every explanation (lz, and
+    # the one where none of the stops is real, which the path may also be)
+    path_p = float(np.exp(l_path - np.logaddexp(lz, l_open(J))))
     return Localisation(t_stop=t_stop, leg_m=leg_m, filt=filt, smooth=smooth,
                         p_real_filt=p_real_filt, p_real=np.minimum(p_real, 1.0), now_filt=now_filt,
-                        path=path, path_dir=path_dir)
+                        path=path, path_dir=path_dir, path_p=min(path_p, 1.0))
 
 
 def _viterbi(J, n, logw, loge, l_open, l_real):
     """The forward pass of _localise with max for sum, and back again: ([J] station of each
-    stop in the most likely explanation or -1 where it calls it false, its direction)."""
+    stop in the most likely explanation or -1 where it calls it false, its direction, and
+    the log of its joint probability with the stops)."""
     path = np.full(J, -1)
     if J == 0:
-        return path, -1
+        return path, -1, 0.0
     allowed = (np.triu(np.ones((n, n), bool), 1),)
     allowed += (allowed[0].T,)
     m = np.zeros((J, n, 2))
@@ -462,12 +470,13 @@ def _viterbi(J, n, logw, loge, l_open, l_real):
     ends = np.array([np.max(m[j]) + l_open(J - 1 - j) for j in range(J)])
     j = int(np.argmax(ends))
     if not ends[j] > l_open(J):
-        return path, -1
+        return path, -1, float(l_open(J))
+    l_path = float(ends[j])
     b, d = (int(x) for x in np.unravel_index(np.argmax(m[j]), m[j].shape))
     while j >= 0:
         path[j] = b
         j, b = (int(x) for x in back[j, b, d])
-    return path, d
+    return path, d, l_path
 
 
 def describe(loc: Localisation, truth: list[str] | None = None) -> list[str]:
