@@ -66,9 +66,9 @@ P_SKIP = 0.3  # each station passed without stopping
 # the rest far off, Laplace(0, LEG_OUTLIER_B). Set by hand after the leg errors the first
 # layer makes (the viewer's leg errors page fits this shape): a Gaussian alone is far too
 # narrow in the tails.
-LEG_CORE = 0.9
-LEG_SD = 0.01
-LEG_OUTLIER_B = 0.15
+LEG_CORE = 0.7
+LEG_SD = 0.003
+LEG_OUTLIER_B = 0.04
 LEG_PRUNE = 20.0  # nats: station pairs this much less likely by distance than the best skip the other measurements
 P_UNEXPLAINED = 1e-6  # a leg that fits nothing (a bad distance): any hop ahead is then equally likely
 P_FALSE = 0.05  # a stop the first layer found that wasn't at a station
