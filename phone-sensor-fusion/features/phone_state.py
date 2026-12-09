@@ -45,12 +45,17 @@ def apply(p: dict, f: dict) -> np.ndarray:
     """[T, 3] P(state | gyro so far)."""
     x = f["gyro_rms"]
     ll = np.stack([-0.5 * ((x - p[s]["mean"]) / p[s]["sd"]) ** 2 - np.log(p[s]["sd"]) for s in STATES], axis=1)
+    e = np.exp(ll - ll.max(axis=1, keepdims=True))
     q = p["switch_per_s"]
-    A = np.full((3, 3), q / 2) + np.eye(3) * (1 - 1.5 * q)
-    alpha = np.full(3, 1 / 3)
-    out = np.zeros((len(x), 3))
+    stay, sw = 1.0 - q, 0.5 * q
+    e0, e1, e2 = e[:, 0].tolist(), e[:, 1].tolist(), e[:, 2].tolist()
+    a0 = a1 = a2 = 1.0 / 3.0
+    out = np.empty((len(x), 3))
     for t in range(len(x)):
-        alpha = (alpha @ A) * np.exp(ll[t] - ll[t].max())
-        alpha /= alpha.sum()
-        out[t] = alpha
+        b0 = (a0 * stay + (a1 + a2) * sw) * e0[t]
+        b1 = (a1 * stay + (a0 + a2) * sw) * e1[t]
+        b2 = (a2 * stay + (a0 + a1) * sw) * e2[t]
+        s = 1.0 / (b0 + b1 + b2)
+        a0, a1, a2 = b0 * s, b1 * s, b2 * s
+        out[t, 0], out[t, 1], out[t, 2] = a0, a1, a2
     return out

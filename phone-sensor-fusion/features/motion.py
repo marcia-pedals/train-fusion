@@ -88,6 +88,19 @@ def stretches(p_rest: np.ndarray) -> list[tuple[int, int]]:
     return [(a, b) for a, b in out if b - a >= MIN_STRETCH_S]
 
 
+def yaw_rate(f: dict, p_rest: np.ndarray) -> np.ndarray:
+    """[T] rotation rate about the vertical per resting stretch (rad/s, positive = left turn);
+    nan outside resting stretches."""
+    yaw = np.full(len(p_rest), np.nan)
+    for a, b in stretches(p_rest):
+        acc, gyr = f["acc_mean"][a:b].astype(float), f["gyro_mean"][a:b].astype(float)
+        g = acc.mean(axis=0)
+        up = -g / np.linalg.norm(g)  # iOS reports -1 g on the axis pointing up
+        y = gyr @ up
+        yaw[a:b] = y - np.median(y)
+    return yaw
+
+
 def extract(f: dict, p_rest: np.ndarray) -> dict:
     T = len(p_rest)
     a_long = np.full(T, np.nan)

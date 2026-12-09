@@ -57,6 +57,8 @@ COMB_LL_MAX = 5.0  # comb log-likelihoods, nats: -this..this mapped to 1..255
 def _r(x, nd=3):
     """Array -> JSON list, nan -> null."""
     x = np.asarray(x, dtype=float)
+    if np.isfinite(x).all():
+        return np.round(x, nd).tolist()
     if x.ndim > 1:
         return [_r(row, nd) for row in x]
     return [None if not np.isfinite(v) else round(float(v), nd) for v in x]
@@ -184,12 +186,14 @@ def export(rid: str, p: dict, res: Result, f: dict, lab: FrameLabels, stops: lis
     T = len(res.v)
 
     acc = np.round(255 * np.clip(f["accel_spec"].astype(float) / ACC_DB_MAX, 0, 1)).astype(np.uint8)
-    acc.tofile(shared / "accel.bin")
+    acc_path = shared / "accel.bin"
+    if not acc_path.exists() or acc_path.stat().st_size != acc.size:
+        acc.tofile(acc_path)
     _peak_scaled(states.speed_probs(res.alpha)).tofile(out / "speed_filt.bin")
     _peak_scaled(states.speed_probs(res.gamma)).tofile(out / "speed_smooth.bin")
     phone_now = res.phone.argmax(axis=1)
-    _comb_u8(emissions.tone_ll(p, f)).tofile(out / "comb_tone.bin")
-    _comb_u8(emissions.wheel_ll(p, f, phone_now)).tofile(out / "comb_wheel.bin")
+    _comb_u8(res.tone_ll if res.tone_ll is not None else emissions.tone_ll(p, f)).tofile(out / "comb_tone.bin")
+    _comb_u8(res.wheel_ll if res.wheel_ll is not None else emissions.wheel_ll(p, f, phone_now)).tofile(out / "comb_wheel.bin")
 
     v_filt_sd = np.sqrt(np.maximum(res.alpha @ states.V**2 - res.v_filt**2, 0))
     filt_lo, filt_hi = _interval(res.alpha)

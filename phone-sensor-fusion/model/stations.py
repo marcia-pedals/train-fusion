@@ -56,8 +56,8 @@ import numpy as np
 from features import motion, phone_state
 from labels.frames import MOVING
 from maps import track as trackmod
+from model import hmm, states
 from model.infer import Result
-from model import states
 from model.states import DT
 
 ALL = ("yaw", "heading", "baro")  # the optional measurements; distance is always used
@@ -189,7 +189,7 @@ def leg_loglik_parts(d, m):
     return core, out
 
 
-def _span_logw(tr, dist, v, meas, use, t0, t1, d, n_false, p_false):
+def _span_logw(tr, dist, v, meas, use, t0, t1, d, n_false, p_false, pre=None):
     """[n, n] log p(a span of the first layer's output | it ran from station a to station b),
     including that n_false stops inside it were false and the one at its end real.
 
@@ -206,14 +206,19 @@ def _span_logw(tr, dist, v, meas, use, t0, t1, d, n_false, p_false):
     true pair of a leg measured far short and gave it to pairs whose curves happened to fit.)"""
     n = len(tr.stations)
     d = max(d, 1.0)
-    idx = np.arange(n)
-    true_d = tr.leg_m(idx[:, None], idx[None, :]).astype(float)
-    np.fill_diagonal(true_d, 1.0)
+    if pre is None:
+        idx = np.arange(n)
+        true_d = tr.leg_m(idx[:, None], idx[None, :]).astype(float)
+        np.fill_diagonal(true_d, 1.0)
+        log_true_d = np.log(true_d)
+        skip_prior = (np.abs(idx[None, :] - idx[:, None]) - 1) * np.log(P_SKIP)
+    else:
+        true_d, log_true_d, skip_prior = pre
     # distance (measured well, or badly) and priors
-    prior = (np.abs(idx[None, :] - idx[:, None]) - 1) * np.log(P_SKIP)
+    prior = skip_prior
     if n_false:
         # where the false stops fell: anywhere along the leg (ordered uniforms)
-        prior = prior + math.lgamma(n_false + 1) - n_false * np.log(true_d)
+        prior = prior + math.lgamma(n_false + 1) - n_false * log_true_d
     lcore, lout = (x + prior for x in leg_loglik_parts(d, true_d))
     np.fill_diagonal(lcore, -np.inf)
     np.fill_diagonal(lout, -np.inf)
@@ -253,16 +258,18 @@ def _lse(x, axis):
     return out.reshape(()) if axis is None else np.squeeze(out, axis=axis)
 
 
-def _forward(la, lw):
+def _forward(la, lw, south=None):
     """la [n, 2] log belief at the earlier stop, lw [n, n] span -> [n, 2] at the later one.
     Direction 0 = south (station index increases), 1 = north."""
-    south = np.triu(np.ones(lw.shape, bool), 1)
+    if south is None:
+        south = np.triu(np.ones(lw.shape, bool), 1)
     return np.stack([_lse(la[:, 0, None] + np.where(south, lw, -np.inf), axis=0),
                      _lse(la[:, 1, None] + np.where(south.T, lw, -np.inf), axis=0)], axis=1)
 
 
-def _backward(lb, lw):
-    south = np.triu(np.ones(lw.shape, bool), 1)
+def _backward(lb, lw, south=None):
+    if south is None:
+        south = np.triu(np.ones(lw.shape, bool), 1)
     return np.stack([_lse(np.where(south, lw, -np.inf) + lb[None, :, 0], axis=1),
                      _lse(np.where(south.T, lw, -np.inf) + lb[None, :, 1], axis=1)], axis=1)
 
@@ -347,7 +354,7 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE) -> Lo
     # acceleration implies (model/along.py, Curves), which needs no resting phone
     yaw = yaw_sd = None
     if "yaw" in use:
-        yaw = motion.extract(f, res.phone[:, phone_state.RESTING])["yaw_rate"]
+        yaw = motion.yaw_rate(f, res.phone[:, phone_state.RESTING])
         yaw_sd = np.full(len(yaw), YAW_SD)
         cross = res.yaw_cross_filt if causal else res.yaw_cross
         if cross is not None:
@@ -365,14 +372,22 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE) -> Lo
     odometry = lambda v, stand: np.r_[0, np.cumsum(np.where(stand, 0.0, v) * DT)]
     if not causal:
         return _localise(tr, meas, use, t_stop, odometry(res.v, standing(res, False)), res.v, p_false)
-    moving = states.MODE == MOVING
     runs = []
+    prev_g = prev_b = None
+    v = res.v_filt.copy()
+    stand = np.zeros(len(v), bool)
+    span_cache: dict = {}
+    loge_cache: list = []
+    last_idx = len(t_stop) - 1
     for j, tj in enumerate(t_stop):
-        g = res.gamma_upto(int(tj))  # (frames after tj aren't looked at)
-        v, stand = res.v_filt.copy(), np.zeros(len(res.v_filt), bool)
-        v[:tj + 1] = g @ states.V
-        stand[:tj + 1] = g[:, moving].sum(axis=1) < 0.5
-        runs.append(_localise(tr, meas, use, t_stop[:j + 1], odometry(v, stand), v, p_false))
+        tj = int(tj)
+        g, b_msg, t_conv = hmm.smooth_upto_cached(res.msgs, res.log_b, res.trans, tj, prev_g, prev_b)
+        prev_g, prev_b = g, b_msg
+        s0 = t_conv + 1
+        v[s0:tj + 1] = g[s0:] @ states.V
+        stand[s0:tj + 1] = g[s0:, states.N_STOPPED:].sum(axis=1) < 0.5
+        runs.append(_localise(tr, meas, use, t_stop[:j + 1], odometry(v, stand), v, p_false,
+                              full=(j == last_idx), span_cache=span_cache, loge_cache=loge_cache, valid_upto=t_conv))
     if not runs:
         return _localise(tr, meas, use, t_stop, odometry(res.v_filt, standing(res, True)), res.v_filt, p_false)
     last = runs[-1]
@@ -383,7 +398,8 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE) -> Lo
                         path_p=last.path_p)
 
 
-def _localise(tr, meas, use, t_stop, dist, v, p_false) -> Localisation:
+def _localise(tr, meas, use, t_stop, dist, v, p_false, full: bool = True,
+              span_cache: dict | None = None, loge_cache: list | None = None, valid_upto: int = -1) -> Localisation:
     """The layer over the stops t_stop, given the first layer's odometry and speed."""
     n = len(tr.stations)
     leg_m = np.diff(dist[t_stop])
@@ -392,16 +408,34 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false) -> Localisation:
         z = np.zeros((0, n, 2))
         return Localisation(t_stop=t_stop, leg_m=leg_m, filt=z, smooth=z, p_real_filt=np.zeros(0), p_real=np.zeros(0),
                             now_filt=z, path=np.zeros(0, int), path_p=1.0)
+    idx = np.arange(n)
+    true_d = tr.leg_m(idx[:, None], idx[None, :]).astype(float)
+    np.fill_diagonal(true_d, 1.0)
+    pre = (true_d, np.log(true_d), (np.abs(idx[None, :] - idx[:, None]) - 1) * np.log(P_SKIP))
+    south = np.triu(np.ones((n, n), bool), 1)
     # spans between two real stops k < j, with the j - k - 1 stops between them false
     # (any number of them: each costs a factor p_false; none at all when that is 0)
     spans = [(k, j) for j in range(J) for k in range(j) if p_false > 0 or k == j - 1]
-    logw = {(k, j): _span_logw(tr, dist, v, meas, use, t_stop[k], t_stop[j], dist[t_stop[j]] - dist[t_stop[k]], j - k - 1, p_false)
-            for k, j in spans}
+    logw = {}
+    for k, j in spans:
+        if span_cache is not None and (k, j) in span_cache and t_stop[j] <= valid_upto:
+            logw[k, j] = span_cache[k, j]
+        else:
+            w = _span_logw(tr, dist, v, meas, use, t_stop[k], t_stop[j], dist[t_stop[j]] - dist[t_stop[k]], j - k - 1, p_false, pre=pre)
+            logw[k, j] = w
+            if span_cache is not None:
+                span_cache[k, j] = w
     # heading at the stop says which station, not whether it was one: mean 1 over the states
     loge = []
     for j in range(J):
-        e = _stop_loglik(tr, meas, use, int(t_stop[j]))
-        loge.append(e - _lse(e, axis=None) + np.log(e.size))
+        if loge_cache is not None and j < len(loge_cache):
+            loge.append(loge_cache[j])
+        else:
+            e = _stop_loglik(tr, meas, use, int(t_stop[j]))
+            le = e - _lse(e, axis=None) + np.log(e.size)
+            loge.append(le)
+            if loge_cache is not None:
+                loge_cache.append(le)
     line_m = tr.length_m
     # a false stop with no real stop after it (before the first, after the last):
     # anywhere on an average leg; times how many
@@ -411,15 +445,30 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false) -> Localisation:
     la = np.zeros((J, n, 2))
     for j in range(J):
         terms = [np.full((n, 2), l_open(j) + l_real - np.log(2 * n))]  # the first real stop
-        terms += [_forward(la[k], logw[k, j]) for k in range(j) if (k, j) in logw]
+        terms += [_forward(la[k], logw[k, j], south) for k in range(j) if (k, j) in logw]
         la[j] = _lse(np.stack(terms), axis=0) + loge[j]
+    lreal = np.array([_lse(la[j], axis=None) for j in range(J)])
+
+    def norm(x):
+        x = np.exp(x - _lse(x, axis=None))
+        return x / x.sum()
+
+    if not full:
+        j = J - 1
+        lfalse = _lse(np.r_[l_open(j + 1), lreal[:j] + l_open(j - np.arange(j))], axis=0)
+        pr_last = 1 / (1 + np.exp(lfalse - lreal[j])) if np.isfinite(lreal[j]) else 0.0
+        terms = np.stack([la[k] + l_open(j - k) for k in range(j + 1)])
+        lall = np.logaddexp(_lse(terms, axis=None), l_open(j + 1))
+        now_last = np.exp(_lse(terms, axis=0) - lall)
+        return Localisation(t_stop=t_stop, leg_m=leg_m, filt=norm(la[j])[None], smooth=None,
+                            p_real_filt=np.array([pr_last]), p_real=None, now_filt=now_last[None])
+
     # backward: lb[k] = log p(stops after k | k real, state at k)
     lb = np.zeros((J, n, 2))
     for k in range(J - 1, -1, -1):
         terms = [np.full((n, 2), l_open(J - 1 - k))]  # the last real stop
-        terms += [_backward(loge[j] + lb[j], logw[k, j]) for j in range(k + 1, J) if (k, j) in logw]
+        terms += [_backward(loge[j] + lb[j], logw[k, j], south) for j in range(k + 1, J) if (k, j) in logw]
         lb[k] = _lse(np.stack(terms), axis=0)
-    lreal = np.array([_lse(la[j], axis=None) for j in range(J)])
     lz = _lse(lreal + l_open(J - 1 - np.arange(J)), axis=0)
     # p(j real | stops up to j): against "j false", every real stop before it (or none)
     p_real_filt = np.ones(J)
@@ -435,11 +484,6 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false) -> Localisation:
         now_filt[j] = np.exp(_lse(terms, axis=0) - lall)
     post = la + lb
     p_real = np.array([np.exp(_lse(post[j], axis=None) - lz) for j in range(J)])
-
-    def norm(x):
-        x = np.exp(x - _lse(x, axis=None))
-        return x / x.sum()
-
     filt = np.array([norm(la[j]) for j in range(J)]).reshape(J, n, 2)
     smooth = np.array([norm(post[j]) for j in range(J)]).reshape(J, n, 2)
     path, path_dir, l_path = _viterbi(J, n, logw, loge, l_open, l_real)

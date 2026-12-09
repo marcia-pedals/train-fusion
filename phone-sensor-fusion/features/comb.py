@@ -20,10 +20,13 @@ log p(spectrum | no lines at all), which is exactly the term an HMM needs; stand
 gets 0.
 """
 
+import json
 import weakref
 
 import numpy as np
 from scipy import ndimage, signal
+
+from common import parallel, paths
 
 Z_EDGES = np.arange(0.0, 24.1, 2.0)  # dB bins of line prominence (plus one below, one above)
 V_EDGES = np.array([5.0, 10.0, 15.0, 20.0, 25.0, 30.0])  # m/s bands (plus below / above)
@@ -49,7 +52,25 @@ def _sample(spec, f, freq):
 
 def ratio_spectrum(spec, f, v, ratios):
     """Mean line prominence at f = ratio * v over the frames given."""
-    return np.array([np.nanmean(_sample(spec, f, r * v)) for r in ratios])
+    spec = np.ascontiguousarray(spec)
+    flat = spec.ravel()
+    n, F = spec.shape
+    row_off = np.arange(n, dtype=np.intp) * F
+    v_df = v / (f[1] - f[0])
+    has_nan = bool(np.isnan(spec).any())
+    out = np.empty(len(ratios), dtype=float)
+    chunk = 32
+    for i in range(0, len(ratios), chunk):
+        r = ratios[i:i + chunk]
+        idx = np.rint(r[:, None] * v_df[None, :]).astype(np.intp)
+        ok = (idx >= 1) & (idx < F)
+        vals = flat[row_off[None, :] + np.where(ok, idx, 0)]
+        if has_nan:
+            ok &= np.isfinite(vals)
+        cnt = ok.sum(axis=1)
+        tot = np.where(ok, vals, 0.0).sum(axis=1, dtype=np.float64)
+        out[i:i + chunk] = np.where(cnt > 0, tot / np.maximum(cnt, 1), np.nan)
+    return out
 
 
 def _centroid(ratios, rs, i, rel_width=0.025):
@@ -77,7 +98,9 @@ def _isotonic(y, w):
 
 def fit(specs, f, vs, masks, ratio_range, ratio_step) -> dict | None:
     """specs: [T, F] per recording; vs: labelled speed; masks: frames to learn from."""
-    spec = np.concatenate([s[m] for s, m in zip(specs, masks)]).astype(np.float32)
+    spec = np.concatenate([s[m] for s, m in zip(specs, masks)])
+    if spec.dtype != np.float32:
+        spec = spec.astype(np.float32)
     v = np.concatenate([x[m] for x, m in zip(vs, masks)])
     keep = v >= MIN_V
     spec, v = spec[keep], v[keep]
@@ -93,15 +116,14 @@ def fit(specs, f, vs, masks, ratio_range, ratio_step) -> dict | None:
     nz, nv = len(Z_EDGES) + 1, len(V_EDGES) + 1
     tables = []
     for r in chosen:
-        on = np.zeros((nv, nz))
-        off = np.zeros((nv, nz))
         z = _sample(spec, f, r * v)
         ok = np.isfinite(z)
-        np.add.at(on, (vb[ok], np.digitize(z[ok], Z_EDGES)), 1)
+        on = np.bincount(vb[ok] * nz + np.digitize(z[ok], Z_EDGES), minlength=nv * nz).reshape(nv, nz).astype(float)
+        off = np.zeros((nv, nz))
         for d in DETUNE:
             z = _sample(spec, f, r * v * d)
             ok = np.isfinite(z)
-            np.add.at(off, (vb[ok], np.digitize(z[ok], Z_EDGES)), 1)
+            off += np.bincount(vb[ok] * nz + np.digitize(z[ok], Z_EDGES), minlength=nv * nz).reshape(nv, nz)
         p_on = (on + SMOOTH) / (on + SMOOTH).sum(axis=1, keepdims=True)
         p_off = (off + SMOOTH) / (off + SMOOTH).sum(axis=1, keepdims=True)
         # more prominence can't be less evidence: per speed band, the non-decreasing
@@ -165,7 +187,8 @@ def subtract_background(spec: np.ndarray, window: int, gap: int, stat: str) -> n
     floor minus its mean (`stat` "mean") or a percentile ("p80") over the `window` frames
     ending `gap` frames before (fewer at the start), clipped at 0, back to dB. Causal."""
     e = np.maximum(10 ** (np.asarray(spec, dtype=np.float32) / 10) - 1, 0)
-    hi = np.maximum(np.arange(len(e)) - gap + 1, 0)  # the background of frame t is frames [hi - window, hi)
+    T = len(e)
+    hi = np.maximum(np.arange(T) - gap + 1, 0)  # the background of frame t is frames [hi - window, hi)
     lo = np.maximum(hi - window, 0)
     if stat == "mean":
         c = np.r_[np.zeros((1, e.shape[1]), np.float64), np.cumsum(e, axis=0, dtype=np.float64)]
@@ -173,24 +196,84 @@ def subtract_background(spec: np.ndarray, window: int, gap: int, stat: str) -> n
     else:
         q = float(stat.removeprefix("p"))
         bg = np.zeros_like(e)
-        for t in np.flatnonzero(hi > 0):
+        full_start = window + gap - 1
+        for t in range(gap, min(full_start, T)):
             bg[t] = np.percentile(e[lo[t]:hi[t]], q, axis=0)
+        if T > full_start:
+            win = np.lib.stride_tricks.sliding_window_view(e, window, axis=0)[:T - full_start]
+            pos = (q / 100.0) * (window - 1)
+            k0, k1 = int(np.floor(pos)), int(np.ceil(pos))
+            if k0 == k1:
+                bg[full_start:] = np.partition(win, k0, axis=-1)[..., k0]
+            else:
+                frac = np.float32(pos - k0)
+                part = np.partition(win, (k0, k1), axis=-1)
+                bg[full_start:] = (np.float32(1.0) - frac) * part[..., k0] + frac * part[..., k1]
     return (10 * np.log10(1 + np.maximum(e - bg, 0))).astype(spec.dtype)
 
 
-_steady = {}  # id(spec) -> (weakref to spec, steady_removed of it); an entry goes with its spec
+_steady = {}  # id(spec) -> (weakref to spec, steady_removed of it as float32); an entry goes with its spec
+_BG_JSON = json.dumps({k: list(v) for k, v in BACKGROUND.items()}, sort_keys=True)
+
+
+def steady_path(rid: str):
+    return paths.derived("features", f"{rid}.steady.npz")
+
+
+def _steady_current(rid: str) -> bool:
+    from features import frames
+    sp, fp = steady_path(rid), frames.path(rid)
+    if not sp.exists() or not fp.exists() or sp.stat().st_mtime < fp.stat().st_mtime:
+        return False
+    with np.load(sp) as z:
+        return "settings" in z.files and str(z["settings"]) == _BG_JSON
+
+
+def build_steady(rid: str, recompute: bool = False) -> None:
+    """Cache steady-removed tone_spec and accel_spec for `rid` (uncompressed, keyed by
+    BACKGROUND and newer than frames.npz) so CV workers don't recompute them per process."""
+    if not recompute and _steady_current(rid):
+        return
+    from features import frames
+    f = frames.load(rid, check=False)
+    out = {k: subtract_background(f[k], *params) for k, params in BACKGROUND.items()}
+    np.savez(steady_path(rid), settings=np.array(_BG_JSON), **out)
+
+
+def build_steady_all(ids, recompute: bool = False, jobs: int = 1) -> None:
+    todo = [rid for rid in ids if recompute or not _steady_current(rid)]
+    if not todo:
+        return
+    jobs = min(jobs, len(todo))
+    if jobs == 1:
+        for rid in todo:
+            build_steady(rid, recompute)
+        return
+    with parallel.pool(jobs) as ex:
+        list(ex.map(build_steady, todo, [recompute] * len(todo)))
+
+
+def preload_steady(f: dict, rid: str) -> None:
+    """Attach a recording's cached steady-removed spectra to `f` (as float32, avoiding
+    repeated float16 -> float32 casts in comb.fit and comb.apply)."""
+    with np.load(steady_path(rid)) as z:
+        for k in BACKGROUND:
+            arr = z[k].astype(np.float32)
+            arr.flags.writeable = False
+            f[f"_steady_{k}"] = arr
 
 
 def steady_removed(f: dict, key: str) -> np.ndarray:
     """A recording's `tone_spec` or `accel_spec` (features/frames.py) as the tables are
-    fitted on and applied to: with BACKGROUND taken out. Read-only, and computed once per
-    spectrum array: cross-validation asks for every recording's in every fold, and the
-    rolling percentile is slow."""
+    fitted on and applied to: with BACKGROUND taken out. Read-only, cached as float32."""
+    pre = f.get(f"_steady_{key}")
+    if pre is not None:
+        return pre
     spec = f[key]
     hit = _steady.get(id(spec))
     if hit is not None and hit[0]() is spec:
         return hit[1]
-    out = subtract_background(spec, *BACKGROUND[key])
+    out = subtract_background(spec, *BACKGROUND[key]).astype(np.float32)
     out.flags.writeable = False
     k = id(spec)
     _steady[k] = (weakref.ref(spec, lambda _: _steady.pop(k, None)), out)
