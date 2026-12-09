@@ -1,6 +1,6 @@
 """Where trains are seen standing at each station, from the GTFS-RT vehicle positions the
 main pipeline decoded (`just build <dates>` in the repo root: data/derived/<date>/vp.parquet).
-Writes maps/data/seen_stops.csv (checked in): station, direction (S / N), lat, lon, n.
+Writes maps/data/seen_stops.csv (checked in): station, direction of the trips (S / N), lat, lon, n.
 
 A train is standing where two fixes of one trip in a row, at most GAP_S apart, are the same
 point. The feed rounds positions to 0.0001 degrees (about 10 m), so one fix is good to 5 m;
@@ -23,7 +23,7 @@ import polars as pl
 
 from common import paths
 from maps.projection import to_ll, to_xy
-from maps.stops import TERMINAL_TRACKS
+from maps.stops import TERMINAL_TRACKS, TRACK_OF
 
 DATA = paths.HERE / "maps" / "data"
 VP = paths.REPO / "data" / "derived"  # the main pipeline's tables, one folder per service date
@@ -52,8 +52,9 @@ def main():
     southbound = fixes["direction_id"].to_numpy() == SOUTHBOUND_ID
     places = [r for r in csv.DictReader((DATA / "stops.csv").open()) if r["used"] == "1"]
     out = []
-    for name, d in dict.fromkeys((r["station"], r["direction"]) for r in places):
-        mine = [r for r in places if (r["station"], r["direction"]) == (name, d)]
+    letter = {track: d for d, track in TRACK_OF.items()}
+    for name, d in dict.fromkeys((r["station"], letter[r["track"]]) for r in places):
+        mine = [r for r in places if (r["station"], letter[r["track"]]) == (name, d)]
         cx, cy = np.mean([to_xy.transform(float(r["lon"]), float(r["lat"])) for r in mine], axis=0)
         # at a terminal the train stands in the same place whichever way its trip goes
         m = (np.hypot(x - cx, y - cy) < RADIUS_M) & ((name in TERMINAL_TRACKS) | (southbound == (d == "S")))

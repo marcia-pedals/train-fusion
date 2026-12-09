@@ -59,8 +59,9 @@ final class SampleRide: ReplaySource {
     /// The stops: station and when (s into the sample) the doors open and close.
     let stops: [(station: String, opened: Double, closed: Double)]
 
-    private let track: Model.Track
-    private let s: [Double], v: [Double], a: [Double]  // position (m on the map), speed, acceleration on the grid
+    private let track: Model.Profile  // the southbound track: the sample runs south
+    private let declination: Double
+    private let s: [Double], v: [Double], a: [Double]  // position (m on that track), speed, acceleration on the grid
     private let openChimes: [Double], closeChimes: [Double]
 
     // generator state (reset by rewind)
@@ -72,8 +73,8 @@ final class SampleRide: ReplaySource {
     private let rumbleGain: Double  // output rms of the rumble filter for unit white noise
 
     init(model: Model) {
-        let track = model.track
-        func at(_ name: String) -> Double { track.station_s[track.stations.firstIndex(of: name) ?? 0] }
+        let track = model.track.profiles[model.track.south]
+        func at(_ name: String) -> Double { track.station_s[model.track.stations.firstIndex(of: name) ?? 0] }
 
         // the motion, leg by leg, on the grid
         var (gs, gv, ga): ([Double], [Double], [Double]) = ([], [], [])
@@ -104,6 +105,7 @@ final class SampleRide: ReplaySource {
         for _ in 0..<32000 { let y = probe.step(r.gaussian()); sum += y * y }
 
         self.track = track
+        declination = model.track.declination
         (s, v, a) = (gs, gv, ga)
         self.stops = stops
         duration = t.rounded(.down)
@@ -122,7 +124,7 @@ final class SampleRide: ReplaySource {
 
     /// The speed limit at map position x (m): the line's, a curve's (the sharpest within
     /// 100 m, about a train's length), or the terminal's.
-    private static func limit(_ x: Double, track: Model.Track, origin: Double) -> Double {
+    private static func limit(_ x: Double, track: Model.Profile, origin: Double) -> Double {
         let c = track.curvature
         let lo = max(Int((x - 100) / track.step), 0), hi = min(Int((x + 100) / track.step), c.count - 1)
         var sharpest = 1e-9
@@ -136,7 +138,7 @@ final class SampleRide: ReplaySource {
     /// `b`: as fast as the limits allow, braking in time for lower limits ahead and the stop
     /// (the shortest-time profile: the lower of what acceleration can reach going forwards
     /// and what braking allows going backwards).
-    private static func drive(from a: Double, to b: Double, track: Model.Track, origin: Double) -> [(Double, Double)] {
+    private static func drive(from a: Double, to b: Double, track: Model.Profile, origin: Double) -> [(Double, Double)] {
         let ds = 2.0
         let n = max(Int(((b - a) / ds).rounded()), 1)
         var envelope = (0...n).map { limit(a + Double($0) * ds, track: track, origin: origin) }
@@ -292,7 +294,7 @@ final class SampleRide: ReplaySource {
             if k % 10 == 0 {
                 // phone -> world (x magnetic north, y west, z up): the phone's x axis points
                 // the train's heading turned by the phone's angle, less the declination
-                let heading = onTrack(track.heading_south, m.s, track.step) + Self.phoneYaw - track.declination
+                let heading = onTrack(track.heading_south, m.s, track.step) + Self.phoneYaw - declination
                 f.addAttitude(t, simd_quatd(angle: -heading * .pi / 180, axis: up), gravity: SIMD3(0, 0, -1))
             }
             if k == 37 {

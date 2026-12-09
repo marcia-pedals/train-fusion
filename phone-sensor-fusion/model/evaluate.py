@@ -104,8 +104,8 @@ def _left(stops: list[load.Stop], i: int, lab: FrameLabels, T: int) -> float:
 def _truth(tr, stops: list[load.Stop]) -> tuple[list[int], int]:
     """The labelled stops' station indices (maps/track.py), and the ride's direction (0:
     station index increasing, south; 1: north)."""
-    s_of = load.station_s()
-    return [tr.stations.index(st.station) for st in stops], 0 if s_of[stops[-1].station] > s_of[stops[0].station] else 1
+    at = [tr.stations.index(st.station) for st in stops]
+    return at, 0 if at[-1] > at[0] else 1
 
 
 def _p_true(loc: stations.Localisation, stops: list[load.Stop], lab: FrameLabels, T: int, wrong: np.ndarray | None = None,

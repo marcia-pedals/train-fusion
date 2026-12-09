@@ -4,9 +4,9 @@ along the track it runs on (maps/build_track.py writes the result to maps/data/)
 Two routes through OSM's track graph, one per direction, each on the track a local train of
 that direction uses: main track 2 southbound and 1 northbound (right-hand running), the
 outer tracks at the four-track stations (Bayshore, Lawrence), tracks 3 and 2 past Santa
-Clara and College Park. Every position on a route is `s`: metres along *that route* from the
-San Francisco buffer stops, so the difference of two stations' `s` in one direction is the
-distance a train of that direction runs between them. The two routes differ in length: the
+Clara and College Park. Each route is a track of the map (TRACK_OF). Every position on a
+route is `s`: metres along *that route* from the San Francisco buffer stops, so the
+difference of two stations' `s` on one is the distance a train on it runs between them. The two routes differ in length: the
 outside of every curve is longer (a few metres per leg; 30 m around the curve out of San
 Francisco).
 
@@ -43,6 +43,7 @@ MAX_TURN_DEG = 45.0  # a sharper bend at a node is a train reversing through a s
 CORRIDOR_M = 150.0  # ways this close to the reference line make up the graph
 
 SOUTH, NORTH = 1, -1
+TRACK_OF = {"S": "sb", "N": "nb"}  # the track (maps/build_track.py) a local train of each direction runs on
 SF, SJ, TAMIEN = "San Francisco 4th & King Street", "San Jose Diridon", "Tamien"
 # (northbound, southbound) railway:track_ref of the platform tracks where they aren't (1, 2)
 PLATFORM_TRACKS = {"Bayshore": ("3", "4"), "Lawrence": ("3", "4"), "Millbrae": ("4", "5"),

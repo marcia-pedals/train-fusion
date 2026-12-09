@@ -664,7 +664,7 @@ final class StationLayer {
     private let tr: Model.Track
     private let c: [String: Double]
     private let nS: Int
-    private let sinH: [Double], cosH: [Double]
+    private let sinH: [[Double]], cosH: [[Double]]  // per profile
     private let lineM: Double
     // from the latest run
     private var now: [Double] = []  // [station * 2 + direction] P(the last real stop was there | stops so far)
@@ -677,9 +677,10 @@ final class StationLayer {
         tr = model.track
         c = model.stations
         nS = tr.stations.count
-        sinH = tr.heading_south.map { sin($0 * .pi / 180) }
-        cosH = tr.heading_south.map { cos($0 * .pi / 180) }
-        lineM = tr.station_s.max()! - tr.station_s.min()!
+        sinH = tr.profiles.map { $0.heading_south.map { sin($0 * .pi / 180) } }
+        cosH = tr.profiles.map { $0.heading_south.map { cos($0 * .pi / 180) } }
+        let south = tr.profiles[tr.south].station_s
+        lineM = south.last! - south.first!
     }
 
     // MARK: the map
@@ -690,9 +691,20 @@ final class StationLayer {
         return a[i] + (a[i + 1] - a[i]) * (u - Double(i))
     }
 
-    /// The track's compass heading at s for travel southbound (direction > 0) or northbound.
+    /// The profile (index) of the track a train of this direction (> 0: southbound) runs on.
+    private func usual(_ direction: Double) -> Int { direction > 0 ? tr.south : tr.north }
+
+    /// Metres a train runs from station a to station b, along the track of its direction.
+    private func legM(_ a: Int, _ b: Int) -> Double {
+        let s = tr.profiles[usual(b > a ? 1 : -1)].station_s
+        return abs(s[b] - s[a])
+    }
+
+    /// The compass heading of travel southbound (direction > 0) or northbound at s on the
+    /// track of that direction.
     private func trackHeading(_ s: Double, _ direction: Double) -> Double {
-        let e = interp(sinH, s, tr.step), nth = interp(cosH, s, tr.step)
+        let k = usual(direction), step = tr.profiles[k].step
+        let e = interp(sinH[k], s, step), nth = interp(cosH[k], s, step)
         return mod360(atan2(e, nth) * 180 / .pi + (direction > 0 ? 0 : 180))
     }
 
@@ -713,15 +725,16 @@ final class StationLayer {
     /// The seconds of a leg that each measurement can use.
     private struct Usable { var yaw: [Int] = [], heading: [Int] = [], baro: [Int] = [] }
 
-    /// log p(what was measured along a leg | it ran from sa to sb), beyond its length.
-    private func legLogLik(_ sa: Double, _ sb: Double, _ dMeas: Double, _ t0: Int, _ use: Usable,
+    /// log p(what was measured along a leg | it ran from station a to station b), beyond its length.
+    private func legLogLik(_ a: Int, _ b: Int, _ dMeas: Double, _ t0: Int, _ use: Usable,
                            _ dist: [Double], _ v: [Double], _ meas: [Measured]) -> Double {
-        let direction: Double = sb > sa ? 1 : -1
-        let scale = abs(sb - sa) / dMeas
+        let direction: Double = b > a ? 1 : -1
+        let on = tr.profiles[usual(direction)]
+        let sa = on.station_s[a], scale = legM(a, b) / dMeas
         func pos(_ t: Int) -> Double { sa + direction * (dist[t] - dist[t0]) * scale }
         var ll = 0.0
         if use.yaw.count >= 5 {
-            ll += robust(use.yaw.map { t in (meas[t].yaw! - direction * v[t] * interp(tr.curvature, pos(t), tr.step)) / c["YAW_SD"]! },
+            ll += robust(use.yaw.map { t in (meas[t].yaw! - direction * v[t] * interp(on.curvature, pos(t), on.step)) / c["YAW_SD"]! },
                          c["YAW_OUTLIER"]!, c["YAW_WEIGHT"]!)
         }
         if use.heading.count >= 5 {
@@ -730,7 +743,7 @@ final class StationLayer {
                              + c["HEADING_WEIGHT"]! * Double(r.count) * c["HEADING_VS_ANY"]!)
         }
         if use.baro.count >= 20 {
-            let r = use.baro.map { t in meas[t].baro! - interp(tr.elevation, pos(t), tr.elev_step) }
+            let r = use.baro.map { t in meas[t].baro! - interp(on.elevation, pos(t), on.elev_step) }
             let s = r.sorted(), k = s.count
             let med = k % 2 == 1 ? s[k / 2] : (s[k / 2 - 1] + s[k / 2]) / 2
             ll += robust(r.map { ($0 - med) / c["BARO_SD"]! }, c["BARO_OUTLIER"]!, c["BARO_WEIGHT"]!)
@@ -749,7 +762,8 @@ final class StationLayer {
         let here = atan2(sx, cx) * 180 / .pi
         let o = c["HEADING_OUTLIER"]!
         for a in 0..<nS { for d in 0..<2 {
-            let z = wrap(here - trackHeading(tr.station_s[a], d == 0 ? 1 : -1)) / c["HEADING_SD"]!
+            let direction: Double = d == 0 ? 1 : -1
+            let z = wrap(here - trackHeading(tr.profiles[usual(direction)].station_s[a], direction)) / c["HEADING_SD"]!
             out[2 * a + d] = headingOff(log((1 - o) * exp(-0.5 * z * z) + o * 0.05) + c["HEADING_VS_ANY"]!)
         } }
         return out
@@ -769,11 +783,11 @@ final class StationLayer {
         }
         var ld = [Double](repeating: -.infinity, count: n * n), ls = [Double](repeating: 0, count: n * n)
         for a in 0..<n { for b in 0..<n where a != b {
-            let trueD = b > a ? tr.station_s_sb[b] - tr.station_s_sb[a] : tr.station_s_nb[a] - tr.station_s_nb[b]
+            let trueD = legM(a, b)
             if abs(trueD - d) > 6 * sd { continue }
             let z = (d - trueD) / sd
             ld[a * n + b] = -0.5 * z * z - log(sd) + Double(abs(b - a) - 1) * log(c["P_SKIP"]!)
-            ls[a * n + b] = legLogLik(tr.station_s[a], tr.station_s[b], d, t0, use, dist, v, meas)
+            ls[a * n + b] = legLogLik(a, b, d, t0, use, dist, v, meas)
             // where the false stops fell: anywhere along the leg (ordered uniforms)
             if nFalse > 0 { ld[a * n + b] += lgamma(Double(nFalse + 1)) - Double(nFalse) * log(trueD) }
         } }
@@ -880,11 +894,12 @@ final class StationLayer {
     /// some), and the position between them.
     private func segment(_ a: Int, _ dir: Int, _ d: Double) -> (last: Int, next: Int?, from: Double, to: Double?) {
         let step = dir == 0 ? 1 : -1
-        let here = tr.station_s[a] + Double(step) * d
+        let at = tr.profiles[usual(Double(step))].station_s
+        let here = at[a] + Double(step) * d
         var nxt = a + step
-        while nxt >= 0, nxt < nS, Double(step) * (tr.station_s[nxt] - here) < -300 { nxt += step }
-        guard nxt >= 0, nxt < nS else { return (a, nil, abs(here - tr.station_s[a]), nil) }
-        return (nxt - step, nxt, abs(here - tr.station_s[nxt - step]), max(abs(tr.station_s[nxt] - here), 0))
+        while nxt >= 0, nxt < nS, Double(step) * (at[nxt] - here) < -300 { nxt += step }
+        guard nxt >= 0, nxt < nS else { return (a, nil, abs(here - at[a]), nil) }
+        return (nxt - step, nxt, abs(here - at[nxt - step]), max(abs(at[nxt] - here), 0))
     }
 
     /// The most probable (station, direction) of the last real stop, turned into "between

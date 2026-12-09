@@ -48,7 +48,7 @@ def main():
         grav = per_second(dm["t"], dm["gravity"], T)
         rot = per_second(dm["t"], dm["rot"], T)
         acc_ok = per_second(dm["t"], dm["mag_accuracy"], T)
-        want = tr.heading_at(np.nan_to_num(pos), direction)
+        want = tr.profile(direction).heading_at(np.nan_to_num(pos), direction)
         want[~np.isfinite(pos)] = np.nan
         h_ios, h_mag, h_gyro = (np.full(T, np.nan) for _ in range(3))
         # which way does the quaternion go? the one that sends measured gravity to straight down
@@ -92,9 +92,10 @@ def main():
     # how much does heading say about position?
     # (over the stretch of line the first of these rides covers, from its labels)
     from labels import load
-    ridden = [load.station_s()[st.station] for st in load.stops(NEW[0])]
-    s = tr.s[(tr.s > min(ridden)) & (tr.s < max(ridden))]
-    h = tr.heading_at(s, 1)
+    on = tr.profile(trackmod.SOUTH)
+    ridden = [tr.stand(trackmod.SOUTH)[tr.stations.index(st.station)] for st in load.stops(NEW[0])]
+    s = on.s[(on.s > min(ridden)) & (on.s < max(ridden))]
+    h = on.heading_at(s, 1)
     print(f"track heading over the stretch ridden: {h.min():.0f}°..{h.max():.0f}° southbound; "
           f"per km it changes by a median of {np.median(np.abs(np.diff(h[::100]))):.1f}°")
     for sd in (3, 10, 25):

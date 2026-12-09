@@ -1,46 +1,57 @@
 # Maps
 
-The Caltrain main line (San Francisco – Tamien, 78 km) as a one-dimensional track model,
+The Caltrain main line (San Francisco – Tamien, 78 km) as a track model,
 from OpenStreetMap (© OpenStreetMap contributors, ODbL).
 
 ```sh
 python -m maps.fetch_osm       # Overpass API -> data/phone-sensor-fusion/maps/osm_*.json
-python -m maps.build_track     # -> maps/data/*.csv (checked in); prints every leg per direction against the mileposts
+python -m maps.build_track     # -> maps/data/*.csv (checked in); prints every leg on each track against the mileposts
 python -m maps.observe_stops   # -> maps/data/seen_stops.csv (checked in), from the main pipeline's vehicle positions; then build_track again
 ```
 
+The line is **sections**, north to south, each with one or more **tracks**. A position
+is (section, track, `s_m`): metres into the section along that track, increasing
+southwards. There is no position "along the line": metres on one track are not metres on
+the one beside it. For now there is one section, `line` (San Francisco buffer stops to
+Tamien), with two tracks: `sb`, the track a southbound local train runs on, and `nb`, a
+northbound one's. Cutting out the places where a train has a choice of track (the two
+terminals' platform tracks, the passing tracks at Bayshore and Lawrence) as sections of
+their own adds rows to these files and changes none of their columns.
+
 | file | |
 |---|---|
-| `data/profile.csv` | every 10 m along the reference line: `s_m` (distance along it from San Francisco), lat, lon, heading, curvature |
-| `data/stations.csv` | 26 stations: where trains stand, on the reference line (`s_m`) and, for distances, along the southbound and the northbound track (`s_sb_m`, `s_nb_m`); what each is from (`seen` or `platform`); the OSM station node, OSM's milepost |
-| `data/stops.csv` | every place a train may stand: per station, direction and platform track (and, on the long platforms, north end, middle, south end), along the direction's track, with the platform face's two ends |
-| `data/seen_stops.csv` | where standing trains are in the GTFS-RT vehicle positions, per station and direction, and how many |
-| `data/elevation.csv` | ground elevation every 50 m (USGS 1/3″ DEM via opentopodata.org; `python -m maps.fetch_elevation`). Bare earth: it dips into road underpasses the track bridges, so median-filter it over ~300 m before use |
-| `data/points.csv` | 189 switches and 157 level crossings on the main tracks, with `s_m` |
+| `data/profile.csv` | every 10 m of every track: section, track, `s_m`, lat, lon, heading, curvature |
+| `data/stations.csv` | where a train stands at each of the 26 stations on each track: station, section, track, `s_m`; what it is from (`seen` or `platform`); the OSM station node, OSM's milepost |
+| `data/stops.csv` | every place a train may stand: per station, section, track and platform track (and, on the long platforms, north end, middle, south end), with the platform face's two ends |
+| `data/seen_stops.csv` | where standing trains are in the GTFS-RT vehicle positions, per station and direction of the trips, and how many |
+| `data/elevation.csv` | ground elevation every 50 m of every track (USGS 1/3″ DEM via opentopodata.org; `python -m maps.fetch_elevation`, after `build_track`). Bare earth: it dips into road underpasses the track bridges, so median-filter it over ~300 m before use |
+| `data/points.csv` | switches and level crossings on or beside each track, with `s_m` |
 
-`maps/track.py` loads them; `Track.leg_m(a, b)` (and `labels.load.leg_m`) is the distance a
-train runs from one station to another.
+`maps/track.py` loads them as a `Line`. What the model asks it for is a leg, from one
+station to another, and metres into it: `leg_m(a, b)` (and `labels.load.leg_m`), the
+distance a train runs; `curvature_on_leg`, `heading_on_leg`, `elevation_on_leg`. Which
+section and track a leg is on is the `Line`'s business (today: the track of the leg's
+direction). `Line.profile(direction)` is that track, for looking at one ride.
 
 How it is built:
 
-- **The reference line** is the shortest path through the ways named "Caltrain Peninsula
-  Subdivision" from the San Francisco station to Tamien: one of the two to four parallel
-  tracks. Curvature, heading and elevation are looked up on it; distances between stations
-  are not measured on it.
+- **The tracks** are two routes through OSM's track graph (`maps/stops.py`), each on the
+  track a local train of its direction uses: main track 2 southbound and 1 northbound, the
+  outer platform tracks at Bayshore and Lawrence, not the passing tracks. They are found
+  near a reference line, the shortest path through the ways named "Caltrain Peninsula
+  Subdivision" from the San Francisco station to Tamien, which is written nowhere.
 - **Metres** are measured on a transverse Mercator plane centred on the line
   (`maps/projection.py`), true to 1 in 100,000 here. Not UTM, whose metres are 0.034 %
   short on the Peninsula.
-- **Curvature** is the derivative of heading along the line after smoothing the geometry
+- **Curvature** is the derivative of heading along a track after smoothing the geometry
   over 50 m (OSM vertices are hand-traced). Positive = turning left when travelling south.
   It is good enough that the gyro of a resting phone follows speed × curvature through
   every curve (exploration finding 6).
-- **Distances between stations** are per direction (`maps/stops.py`): along the track a
-  local train of that direction runs on (main track 2 southbound, 1 northbound; the outer
-  platform tracks at Bayshore and Lawrence, not the passing tracks), between the places
-  where trains of that direction stand. The two differ by a few metres per leg where the
-  platforms face each other (the outside of a curve is longer), by 30 m out of San
-  Francisco (four tracks round a long curve), and by 130 m either side of Santa Clara, whose
-  two platforms are staggered.
+- **Distances between stations** are per direction: along that direction's track, between
+  the places where trains of that direction stand. The two differ by a few metres per leg
+  where the platforms face each other (the outside of a curve is longer), by 30 m out of
+  San Francisco (four tracks round a long curve), and by 130 m either side of Santa Clara,
+  whose two platforms are staggered.
 - **Where a train stands on a platform.** Caltrain marks it with "spot cab" signs, which
   are in no data source we found (not in OSM, GTFS or anything Caltrain publishes). Its
   standard drawing for them (SD-3001, engineering standards) gives the rule: the north end
@@ -50,7 +61,7 @@ How it is built:
   the north end of the platform's outline in OSM, within 10 m, at most stations and
   whatever the platform's length (154 to 229 m). It is not at the middle of the platform,
   which is 10 to 55 m further south.
-- **So a station's position, per direction,** is where standing trains were seen
+- **So where a train stands at a station, on each track,** is where standing trains were seen
   (`seen_stops.csv`: the mean of the standing fixes of at least 3 trains, within 25 m of
   each other), else 79 m south of the north end of the platform face (`stops.csv`). The
   seen positions matter where the rule fails: 22nd Street (both directions stand some 45 m
@@ -64,7 +75,7 @@ How it is built:
   from the main tracks), platforms up to 385 m long; nineteen standing trains in twenty are
   seen at the north end, the rest at the south end, 200 m away, and the station's position
   is where the first are. Tamien: two tracks, one 285 m platform face, most trains 115 m
-  from its north end. The model takes one position per station and direction and knows
+  from its north end. The model takes one position per station and track and knows
   nothing of this spread yet.
 - **Checked against the rides:** with these positions instead of one position per station
   (the mean of nearby platform centres, up to 60 m off), the median size of a leg's

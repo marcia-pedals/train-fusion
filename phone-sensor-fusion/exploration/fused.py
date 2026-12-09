@@ -37,10 +37,10 @@ def resid(a, dv, m):
 
 def main():
     tr = trackmod.load()
-    s_of = load.station_s()
     for rid in NEW:
         rec = Recording(rid)
         lab, pos, direction = truth(rid)
+        on, s_of = tr.profile(direction), dict(zip(tr.stations, tr.stand(direction)))
         T = len(lab.v)
         dm = rec.device_motion
         q = dm["q"] / np.linalg.norm(dm["q"], axis=1, keepdims=True)
@@ -58,7 +58,7 @@ def main():
         print(f"## {rid}")
         ok_all = (lab.phone == 0) & (lab.on_train == 1) & lab.confident & np.r_[lab.confident[1:], False] & np.isfinite(dv) & np.isfinite(pos)
         # world-frame acceleration along the track at the labelled position
-        th = np.radians(tr.heading_at(np.nan_to_num(pos), direction) - DECLINATION_DEG)
+        th = np.radians(on.heading_at(np.nan_to_num(pos), direction) - DECLINATION_DEG)
         along = a_world[:, 0] * np.cos(th) - a_world[:, 1] * np.sin(th)
         across = a_world[:, 0] * np.sin(th) + a_world[:, 1] * np.cos(th)
         res = {"raw": [], "user": [], "world": []}
@@ -91,7 +91,7 @@ def main():
             # first pass with the chord heading, then re-project with the position it implies
             pos_guess = s0 + (s1 - s0) * frac
             for _ in range(2):
-                th_leg = np.radians(tr.heading_at(pos_guess, direction) - DECLINATION_DEG)
+                th_leg = np.radians(on.heading_at(pos_guess, direction) - DECLINATION_DEG)
                 a = a_world[i0:i1, 0] * np.cos(th_leg) - a_world[i0:i1, 1] * np.sin(th_leg)
                 v = np.cumsum(np.nan_to_num(a))
                 v -= v[-1] * frac
@@ -104,7 +104,7 @@ def main():
         # yaw
         upv = -grav / np.linalg.norm(grav, axis=1, keepdims=True)
         yaw_ios = np.sum(rot * upv, axis=1)
-        pred = direction * lab.v * tr.curvature_at(np.nan_to_num(pos))
+        pred = direction * lab.v * on.curvature_at(np.nan_to_num(pos))
         m = ok_all & (lab.v > 5) & np.isfinite(raw["yaw_rate"]) & (np.abs(raw["yaw_rate"]) < 0.03)
         for name, y in (("raw gyro, median removed per stretch", raw["yaw_rate"]), ("iOS rotation rate, as is", yaw_ios)):
             r = y[m] - pred[m]

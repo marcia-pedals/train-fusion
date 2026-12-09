@@ -1,26 +1,32 @@
-"""Build the 1-D track model of the Caltrain main line from the OSM download
-(maps/fetch_osm.py) and write it, checked in, to maps/data/:
+"""Build the track model of the Caltrain main line from the OSM download
+(maps/fetch_osm.py) and write it, checked in, to maps/data/.
 
-  profile.csv   every 10 m along the reference line: s_m, lat, lon, heading_deg, curvature_per_m
-  stations.csv  station; s_m, where trains stand on the reference line; s_sb_m and s_nb_m,
-                where a southbound and a northbound train stands, each along its own track
-                (maps/stops.py): the distance between two stations is the difference of
-                the column of the direction of travel; sb_from, nb_from, what that is from
-                ("seen": the vehicle positions, maps/observe_stops.py; "platform": the
-                platform's outline in OSM); lat, lon (OSM station node); milepost_mi (OSM
-                railway:position, for cross-checking only)
-  stops.csv     every place a train may stand: station, direction (S / N), track, place
-                (spot | buffer | north | middle | south), s_m along the direction's
-                track, the platform face's two ends, lat, lon, used (1: in the mean that
-                stands for the station where no trains were seen)
-  points.csv    kind (switch | level_crossing), s_m, lat, lon
+The line is sections, north to south, each with one or more tracks; every file is keyed
+by (section, track), and `s_m` is metres into the section along that track, increasing
+southwards. A position on the line is (section, track, s_m). For now there is one section,
+`line`, from the San Francisco buffer stops to Tamien, with two tracks: `sb`, the track a
+southbound local train uses, and `nb`, a northbound one's (maps/stops.py). Metres on one
+track are not metres on the other: the outside of every curve is longer.
 
-`s_m` is distance along the reference line from San Francisco, increasing southbound. The
-reference line is the shortest path through the "Caltrain Peninsula Subdivision" main-track
-ways from the San Francisco station to Tamien, i.e. one of the two-to-four parallel tracks:
-good for looking up curvature, heading and elevation, not for distances between stations.
+  profile.csv    every 10 m of every track: section, track, s_m, lat, lon, heading_deg
+                 (compass, of travel southwards), curvature_per_m (positive = turning left
+                 when travelling southwards)
+  stations.csv   where a train stands at each station on each track: station, section,
+                 track, s_m; from ("seen": the vehicle positions, maps/observe_stops.py;
+                 "platform": the platform's outline in OSM); lat, lon (OSM station node);
+                 milepost_mi (OSM railway:position, for cross-checking only). Stations
+                 north to south. The distance between two stations is the difference of
+                 their s_m on the track of the direction of travel.
+  stops.csv      every place a train may stand: station, section, track, platform_track
+                 (OSM's railway:track_ref), place (spot | buffer | north | middle |
+                 south), s_m, the platform face's two ends, lat, lon, used (1: in the mean
+                 that stands for the station where no trains were seen)
+  points.csv     kind (switch | level_crossing), section, track, s_m, lat, lon: on or
+                 beside that track
 
-Curvature is signed: positive = turning left when travelling southbound (increasing s).
+The tracks are found from a reference line: the shortest path through the "Caltrain
+Peninsula Subdivision" main-track ways from the San Francisco station to Tamien. It is
+written nowhere.
 
     python -m maps.build_track
 """
@@ -40,11 +46,13 @@ from maps.projection import to_ll, to_xy
 from maps import stops as stops_
 
 OUT = paths.HERE / "maps" / "data"
+SECTION = "line"
+TRACK_OF = stops_.TRACK_OF
 SEEN = OUT / "seen_stops.csv"  # maps/observe_stops.py
 STEP_M = 10.0
 CURV_SMOOTH_M = 50.0  # OSM vertices are hand-traced: smooth heading before differentiating
 MIN_SEEN = 3  # standing trains seen at a station (maps/observe_stops.py, within 25 m of each other) before their mean is believed
-POINT_MAX_OFFSET_M = 12.0  # switches / crossings on any of the parallel main tracks
+POINT_MAX_OFFSET_M = 12.0  # switches / crossings this close to a track are on it or on the one beside it
 
 
 def load(name):
@@ -87,6 +95,20 @@ def centerline(ways, start_ll, end_ll):
     return pts[path[::-1]]
 
 
+def resample(line):
+    """A line (vertices [n, 2], projection metres) every STEP_M: s, x, y, heading (compass
+    degrees of travel along it), curvature (1/m, positive = turning left)."""
+    line = line[np.r_[True, np.hypot(*np.diff(line, axis=0).T) > 0]]
+    s_v = np.r_[0, np.cumsum(np.hypot(*np.diff(line, axis=0).T))]
+    s = np.arange(0, s_v[-1], STEP_M)
+    x, y = np.interp(s, s_v, line[:, 0]), np.interp(s, s_v, line[:, 1])
+    k = CURV_SMOOTH_M / STEP_M
+    xs, ys = gaussian_filter1d(x, k, mode="nearest"), gaussian_filter1d(y, k, mode="nearest")
+    dx, dy = np.gradient(xs, s), np.gradient(ys, s)
+    theta = np.unwrap(np.arctan2(dy, dx))  # math angle, counter-clockwise positive
+    return s, x, y, (90 - np.degrees(theta)) % 360, np.gradient(theta, s)
+
+
 def main():
     ways = [w for w in load("rail") if "Peninsula Subdivision" in w["tags"].get("name", "")]
     nodes = load("nodes")
@@ -97,28 +119,7 @@ def main():
     tam = stations["Tamien"]
     line = centerline(ways, (sf["lat"], sf["lon"]), (tam["lat"], tam["lon"]))
 
-    seg = np.hypot(*np.diff(line, axis=0).T)
-    keep = np.r_[True, seg > 0]
-    line = line[keep]
-    s_v = np.r_[0, np.cumsum(np.hypot(*np.diff(line, axis=0).T))]
-    s = np.arange(0, s_v[-1], STEP_M)
-    x, y = np.interp(s, s_v, line[:, 0]), np.interp(s, s_v, line[:, 1])
-    # heading (compass: 0 = north, 90 = east) and curvature from the smoothed line
-    k = CURV_SMOOTH_M / STEP_M
-    xs, ys = gaussian_filter1d(x, k, mode="nearest"), gaussian_filter1d(y, k, mode="nearest")
-    dx, dy = np.gradient(xs, s), np.gradient(ys, s)
-    theta = np.unwrap(np.arctan2(dy, dx))  # math angle, counter-clockwise positive
-    curvature = np.gradient(theta, s)  # + = turning left
-    heading = (90 - np.degrees(theta)) % 360
-    lon, lat = to_ll.transform(x, y)
-
-    OUT.mkdir(exist_ok=True)
-    with (OUT / "profile.csv").open("w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["s_m", "lat", "lon", "heading_deg", "curvature_per_m"])
-        for r in zip(s, lat, lon, heading, curvature):
-            w.writerow([f"{r[0]:.0f}", f"{r[1]:.6f}", f"{r[2]:.6f}", f"{r[3]:.2f}", f"{r[4]:.3e}"])
-
+    s, x, y, _, _ = resample(line)
     tree = cKDTree(np.c_[x, y])
 
     def project(n):
@@ -135,12 +136,21 @@ def main():
     near = [(name, (x[0], y[0]) if name == stops_.SF else to_xy.transform(stations[name]["lon"], stations[name]["lat"]))
             for _, name in ours]
     places, routes = stops_.measure(load("rail"), geoms, near, to_xy, tree)
+    OUT.mkdir(exist_ok=True)
+    with (OUT / "profile.csv").open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["section", "track", "s_m", "lat", "lon", "heading_deg", "curvature_per_m"])
+        for d, track in TRACK_OF.items():
+            ts, tx, ty, heading, curvature = resample(np.array(routes[d].coords))
+            lon, lat = to_ll.transform(tx, ty)
+            for r in zip(ts, lat, lon, heading, curvature):
+                w.writerow([SECTION, track, f"{r[0]:.0f}", f"{r[1]:.6f}", f"{r[2]:.6f}", f"{r[3]:.2f}", f"{r[4]:.3e}"])
     with (OUT / "stops.csv").open("w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["station", "direction", "track", "place", "s_m", "face_north_m", "face_south_m", "lat", "lon", "used"])
+        w.writerow(["station", "section", "track", "platform_track", "place", "s_m", "face_north_m", "face_south_m", "lat", "lon", "used"])
         for r in places:
             lo, la = to_ll.transform(r["x"], r["y"])
-            w.writerow([r["station"], r["direction"], r["track"], r["place"], f"{r['s_m']:.1f}",
+            w.writerow([r["station"], SECTION, TRACK_OF[r["direction"]], r["track"], r["place"], f"{r['s_m']:.1f}",
                         f"{r['face_north_m']:.1f}", f"{r['face_south_m']:.1f}", f"{la:.6f}", f"{lo:.6f}", r["used"]])
     seen = {}
     if SEEN.exists():
@@ -149,47 +159,46 @@ def main():
                 seen[r["station"], r["direction"]] = to_xy.transform(float(r["lon"]), float(r["lat"]))
     rows = []
     for _, name in ours:
-        n, at, s_dir, source = stations[name], [], {}, {}
-        for d in "SN":
-            mine = [r for r in places if r["station"] == name and r["direction"] == d and r["used"]]
+        n, s_dir, source = stations[name], {}, {}
+        for d in TRACK_OF:
             if (name, d) in seen:
-                pt = Point(seen[name, d])
-                s_dir[d], source[d] = routes[d].project(pt), "seen"
-                pt = routes[d].interpolate(s_dir[d])
-                at.append((pt.x, pt.y))
+                s_dir[d], source[d] = routes[d].project(Point(seen[name, d])), "seen"
             else:
+                mine = [r for r in places if r["station"] == name and r["direction"] == d and r["used"]]
                 s_dir[d], source[d] = float(np.mean([r["s_m"] for r in mine])), "platform"
-                at.append(tuple(np.mean([(r["x"], r["y"]) for r in mine], axis=0)))
-        s_ref = float(s[tree.query(np.mean(at, axis=0))[1]])
-        mp = n["tags"].get("railway:position", "").replace("mi:", "")
-        rows.append((s_ref, name, s_dir, source, n["lat"], n["lon"], mp))
+            if not 0 < s_dir[d] < routes[d].length:
+                raise SystemExit(f"{name}: a train stands off the end of track {TRACK_OF[d]}")
+        rows.append((name, s_dir, source, n["lat"], n["lon"], n["tags"].get("railway:position", "").replace("mi:", "")))
     with (OUT / "stations.csv").open("w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["station", "s_m", "s_sb_m", "s_nb_m", "sb_from", "nb_from", "lat", "lon", "milepost_mi"])
-        for s_n, name, s_dir, source, la, lo, mp in rows:
-            w.writerow([name, f"{s_n:.0f}", f"{s_dir['S']:.1f}", f"{s_dir['N']:.1f}", source["S"], source["N"], la, lo, mp])
+        w.writerow(["station", "section", "track", "s_m", "from", "lat", "lon", "milepost_mi"])
+        for name, s_dir, source, la, lo, mp in rows:
+            for d, track in TRACK_OF.items():
+                w.writerow([name, SECTION, track, f"{s_dir[d]:.1f}", source[d], la, lo, mp])
 
     pts = []
     for n in nodes:
         kind = n["tags"].get("railway")
         if kind in ("switch", "level_crossing"):
-            s_n, d = project(n)
-            if d <= POINT_MAX_OFFSET_M:
-                pts.append((s_n, kind, n["lat"], n["lon"]))
+            at = Point(to_xy.transform(n["lon"], n["lat"]))
+            for d, track in TRACK_OF.items():
+                if routes[d].distance(at) <= POINT_MAX_OFFSET_M:
+                    pts.append((track, routes[d].project(at), kind, n["lat"], n["lon"]))
     pts.sort()
     with (OUT / "points.csv").open("w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["kind", "s_m", "lat", "lon"])
-        for s_n, kind, la, lo in pts:
-            w.writerow([kind, f"{s_n:.0f}", la, lo])
+        w.writerow(["kind", "section", "track", "s_m", "lat", "lon"])
+        for track, s_n, kind, la, lo in pts:
+            w.writerow([kind, SECTION, track, f"{s_n:.0f}", la, lo])
 
-    print(f"line {s[-1]/1000:.1f} km, {len(rows)} stations, {len(places)} places to stand, {len(pts)} points")
-    # each leg, per direction, against the mileposts OSM records for the stations
+    print(f"tracks {', '.join(f'{TRACK_OF[d]} {routes[d].length / 1000:.2f} km' for d in TRACK_OF)}; "
+          f"{len(rows)} stations, {len(places)} places to stand, {len(pts)} points")
+    # each leg, per track, against the mileposts OSM records for the stations
     prev = None
-    for s_n, name, s_dir, source, _, _, mp in rows:
-        line_ = f"{name:34s} s={s_n/1000:7.3f} km  SB {s_dir['S']:8.1f} ({source['S']:8s}) NB {s_dir['N']:8.1f} ({source['N']:8s})"
+    for name, s_dir, source, _, _, mp in rows:
+        line_ = f"{name:34s} sb {s_dir['S']:8.1f} ({source['S']:8s}) nb {s_dir['N']:8.1f} ({source['N']:8s})"
         if prev:
-            line_ += f"  leg SB {s_dir['S']-prev[0]['S']:7.1f} NB {s_dir['N']-prev[0]['N']:7.1f}"
+            line_ += f"  leg sb {s_dir['S']-prev[0]['S']:7.1f} nb {s_dir['N']-prev[0]['N']:7.1f}"
             if mp and prev[1]:
                 line_ += f"  mileposts {(float(mp)-float(prev[1]))*1609.344:6.0f}"
         prev = (s_dir, mp)

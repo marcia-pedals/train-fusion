@@ -39,11 +39,18 @@ struct Model: Decodable {
         let rumble_sos: [[Double]]
         let vib_sos: [[[Double]]]
     }
-    struct Track: Decodable {
-        let stations: [String]; let station_s: [Double]
-        let station_s_sb: [Double]; let station_s_nb: [Double]  // along each direction's own track
+    /// One track of one section of the line. Positions on it are metres into the section
+    /// along this track, increasing southwards; not comparable with another track's.
+    struct Profile: Decodable {
+        let section: String; let track: String
+        let station_s: [Double]  // where a train stands at each station
         let step: Double; let curvature: [Double]; let heading_south: [Double]
         let elev_step: Double; let elevation: [Double]
+    }
+    struct Track: Decodable {
+        let stations: [String]  // north to south
+        let profiles: [Profile]
+        let south: Int; let north: Int  // in profiles: the track a train of each direction runs on
         let declination: Double
     }
 
