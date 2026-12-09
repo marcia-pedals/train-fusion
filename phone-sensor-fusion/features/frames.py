@@ -17,6 +17,10 @@ Frame n covers recording time [n, n+1) s. Per recording, features/<id>.frames.np
   vib_db [T, 2]                |acceleration| level in 2..10 Hz and 10..45 Hz, dB
   gyro_rms [T]                 log10 of the gyroscope RMS (rad/s)
   acc_mean, gyro_mean [T, 3]   mean specific force (g) and rotation rate (rad/s), phone axes
+  acc_frame [T, 3]             mean specific force (g) in the gyro frame: axes that don't turn
+                               with the phone (below)
+  frame_q [T, 4]               the phone's attitude in the gyro frame at the second's middle, a
+                               quaternion (x, y, z, w) turning phone axes into the frame's
 
 Only in recordings that have the sensor (absent otherwise, and everything downstream copes):
 
@@ -28,6 +32,27 @@ Only in recordings that have the sensor (absent otherwise, and everything downst
                                                    # with the viewer's audio spectrogram (spectrogram.py)
     python -m features.frames --jobs N [...]       # ... N recordings at a time (default: one per core)
 
+The gyro frame. The accelerometer reads gravity plus what the train does plus what the hand
+does, in the phone's own axes, which turn whenever the phone is moved. Turning each reading
+back by the rotation the gyroscope has measured since the recording started (its rates
+integrated: common/dsp.py integrate_gyro) puts them all in one set of axes that stays put
+however the phone is held, turned over or carried, and only drifts as fast as the gyro's
+errors add up (a few hundredths of a m/s^2 of gravity leaking sideways per minute). In it
+gravity is a near-constant vector and the train's acceleration a horizontal one along the
+track, in a hand as on a table (features/motion.py horizontal(), model/along.py). The gyro's
+bias is taken out first: its median over the recording's quietest seconds (GYRO_QUIET; the
+one thing here that looks ahead).
+
+The same again without looking ahead (`acc_live`, `live_q`: what a phone has at each
+moment, for the model's online filter): from iOS's own bias-corrected rotation rate where
+the recording has it (iOS keeps its estimate of the bias from one session to the next, so
+it is within 1-2 mrad/s of the whole recording's from the first second), otherwise with
+the bias taken from the still seconds so far (still_bias). The second is much the worse
+at first: the bias is 6 mrad/s, a phone carried onto a train isn't still for minutes, and
+until it is the frame turns by a degree every three seconds, which is 0.06 m/s^2 more of
+gravity leaking sideways every second. `live_ok` says from when the frame can be used:
+always with iOS's rate, otherwise once there have been GYRO_STILL_MIN still seconds.
+
 `load` builds what is missing the first time a recording is asked for (`build`).
 """
 
@@ -38,7 +63,7 @@ import numpy as np
 from scipy import ndimage, signal
 
 from common import parallel, paths
-from common.dsp import band_prominence, line_prominence, quat_rotate, spectrogram_db
+from common.dsp import band_prominence, integrate_gyro, line_prominence, quat_rotate, spectrogram_db
 from common.recording import Recording
 from features import spectrogram
 
@@ -73,6 +98,10 @@ ACC_BG_HZ = 3.0
 ACC_POOL_BINS = 2
 
 RUMBLE_BAND = (20.0, 70.0)  # below the pitch of voices
+NEWEST = "live_ok"  # a cache without this array was written by older code: rebuilt (_needs)
+GYRO_QUIET = 0.3  # the gyro's bias is its median over this share of the seconds, those it turned least in
+GYRO_STILL = 0.02  # still_bias: a second with less rotation than this (rad/s rms) shows the bias
+GYRO_STILL_MIN = 10  # ... and after this many of them the bias is known well enough to use the frame
 VIB_BANDS = ((2.0, 10.0), (10.0, 45.0))
 
 
@@ -103,6 +132,37 @@ def band_db(x, fs, band, T):
     sos = signal.butter(4, band, btype="band", fs=fs, output="sos")
     y = signal.sosfilt(sos, x) ** 2  # causal
     return 10 * np.log10(per_second(y, fs, T) + 1e-16)
+
+
+def whole_bias(g: np.ndarray) -> np.ndarray:
+    """[3] the gyro's bias: the median of its samples `g` over the recording's quietest seconds."""
+    energy = per_second((g**2).sum(axis=1), IMU_FS, len(g) // IMU_FS)
+    quiet = np.repeat(energy <= np.quantile(energy, GYRO_QUIET), IMU_FS)
+    return np.median(g[:len(quiet)][quiet], axis=0)
+
+
+def still_bias(g: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """([len(g), 3] the gyro's bias as known at each sample: the median over the still
+    seconds (GYRO_STILL) before the one the sample is in, 0 until there has been one;
+    [seconds] how many still seconds there had been before each)."""
+    n = len(g) // IMU_FS
+    sec = g[:n * IMU_FS].reshape(n, IMU_FS, 3)
+    still = np.sqrt((sec**2).sum(axis=2).mean(axis=1)) < GYRO_STILL
+    med = np.median(sec, axis=1)
+    bias = np.zeros((n + 1, 3))
+    for t in range(1, n + 1):
+        bias[t] = np.median(med[:t][still[:t]], axis=0) if still[:t].any() else 0.0
+    return np.repeat(bias, IMU_FS, axis=0)[:len(g)], np.r_[0, np.cumsum(still)]
+
+
+def gyro_frame(a: np.ndarray, rate: np.ndarray, T: int) -> tuple[np.ndarray, np.ndarray]:
+    """([T, 3] per-second mean of the accelerometer's readings `a` turned into the gyro frame,
+    [T, 4] the phone's attitude in it at each second's middle), from uniform IMU_FS samples
+    of the accelerometer and of the rotation rate (`rate`, rad/s, its bias taken out)."""
+    n = min(len(a), len(rate))
+    q = integrate_gyro(rate[:n], IMU_FS)
+    mid = np.minimum(np.arange(T) * IMU_FS + IMU_FS // 2, n - 1)
+    return per_second(quat_rotate(q, a[:n]), IMU_FS, T), q[mid]
 
 
 def extract(rec: Recording, x: np.ndarray | None = None) -> dict:
@@ -148,6 +208,16 @@ def extract(rec: Recording, x: np.ndarray | None = None) -> dict:
     out["gyro_rms"] = (0.5 * np.log10(per_second((g**2).sum(axis=1), IMU_FS, T) + 1e-12)).astype(np.float32)
     out["acc_mean"] = per_second(a, IMU_FS, T).astype(np.float32)
     out["gyro_mean"] = per_second(g, IMU_FS, T).astype(np.float32)
+    acc_frame, frame_q = gyro_frame(a, g - whole_bias(g), T)
+    out["acc_frame"], out["frame_q"] = acc_frame.astype(np.float32), frame_q.astype(np.float32)
+    if rec.has("device_motion"):
+        live, ok = uniform_imu(rec.device_motion["t"], rec.device_motion["rot"]), np.ones(T, bool)
+    else:
+        bias, n_still = still_bias(g)
+        live = g - bias
+        ok = np.r_[n_still, np.repeat(n_still[-1:], T)][:T] >= GYRO_STILL_MIN
+    acc_live, live_q = gyro_frame(a, live, T)
+    out["acc_live"], out["live_q"], out["live_ok"] = acc_live.astype(np.float32), live_q.astype(np.float32), ok
     # optional sensors (newer recordings); absent keys = sensor not recorded
     centres = np.arange(T) + 0.5
     if rec.has("baro"):
@@ -188,8 +258,10 @@ def build(rid: str, recompute: bool = False) -> None:
 
 
 def _needs(rid: str, recompute: bool) -> tuple[bool, bool]:
-    """Whether `build` has to write the frames, and the spectrogram."""
-    return recompute or not path(rid).exists(), recompute or not spectrogram.current(rid)
+    """Whether `build` has to write the frames (missing, or cached before the newest
+    measurement here existed), and the spectrogram."""
+    stale = recompute or not path(rid).exists() or NEWEST not in np.load(path(rid)).files
+    return stale, recompute or not spectrogram.current(rid)
 
 
 def build_all(ids, recompute: bool = False, jobs: int = 1) -> None:

@@ -10,6 +10,7 @@ export const pct = (x: number) => `${(100 * x).toFixed(1)} %`;
 /** Seconds: "48 s", "6.1 min". */
 export const duration = (s: number) => (Math.abs(s) >= 120 ? `${(s / 60).toFixed(1)} min` : `${s.toFixed(0)} s`);
 
+export const secSigned = (s: number) => `${s >= 0 ? "+" : "−"}${Math.abs(s).toFixed(1)} s`;
 export const km = (m: number) => `${(m / 1000).toFixed(2)} km`;
 
 export const count = (x: number) => (Number.isInteger(x) ? String(x) : x.toFixed(2));

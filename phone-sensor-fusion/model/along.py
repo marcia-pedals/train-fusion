@@ -1,0 +1,352 @@
+"""The train's along-track acceleration out of the phone's horizontal acceleration
+(features/motion.py horizontal()), whatever the phone is doing.
+
+Each second the phone reads, in the gyro frame's horizontal plane,
+
+    h = -u x (the train's acceleration) + b + noise
+
+  u      which way the train is heading in that plane: a unit vector that turns only as
+         the track does and as the gyro frame drifts (minutes)
+  b      the zero: gravity leaking sideways through the frame's tilt error (and the track's
+         grade). It wanders slowly while the phone is still and steps when it is turned
+         over, when the gyro's errors add up quickest
+  noise  the hand: its own accelerations, small in a still hand, large when walking
+
+Neither u nor b is known beforehand, and both are found from what the model believes the
+speed did (model/infer.py: a first pass without the acceleration, then alternately these
+and the model):
+
+  u      regress h on the believed speed change, over a window of AXIS_S around each moment
+  b      what is left of h after the believed speed change along u, smoothed as a random
+         walk seen in noise (a Kalman smoother, per axis), mostly from the seconds the
+         phone is still
+
+What the model then gets, per second: (h - b) along -u, a reading of the speed change in
+m/s^2, and how far to trust it (`sd`: the noise above, from how much the phone is turning).
+A phone lying still is the same thing with little noise: nothing here asks what the phone
+is doing.
+
+The speeds are the model's per second (frame t = its middle), so the change from frame t to
+t + 1 is centred on the second boundary: h is averaged over the two frames to match.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from common.dsp import quat_rotate
+
+G = 9.80665
+
+# sd (m/s^2) of a second's reading about the train's acceleration: ACCEL_SD with the phone
+# still, growing with how fast it is turning (rad/s rms over the second, features/frames.py
+# gyro_rms): a hand that turns the phone also shoves it. Against speed labels the residual
+# is 0.01-0.03 lying still or in a still hand and 0.1-0.2 while walking (turning at 1-3
+# rad/s); set a little wider, since the zero and the axis are themselves estimates. A rider
+# walking down the car while the train brakes still reads the braking to 0.1 m/s^2 over 5 s:
+# with three times this, such a stretch lost to a steady tone the model took for the motor's.
+ACCEL_SD = 0.05
+ACCEL_SD_PER_RAD_S = 0.15
+# The zero's random walk, m/s^2 per sqrt(s): while still, and per radian the phone turned
+# by in the second (turned(): the net change of attitude. A gyro scale error of a few per
+# cent makes a quarter turn into about 0.1 m/s^2 of gravity leaking sideways; shaking to
+# and fro cancels, so it is the net turn that counts, not the rate).
+ZERO_WALK = 0.005
+ZERO_WALK_PER_RAD = 0.05
+# What a second's leftover says about the zero: the reading's own noise, more for a phone
+# being turned than the model itself allows it (ZERO_SD_PER_RAD_S against
+# ACCEL_SD_PER_RAD_S), plus how wrong the believed speed change of one second may be
+# (ZERO_DV_SD). While the phone is handled the first pass is at its least reliable (the
+# tone is under rustle and speech), and a zero fitted there takes the train's braking for
+# tilt: the zero is then carried over from the still seconds on either side instead.
+ZERO_SD_PER_RAD_S = 1.0
+ZERO_DV_SD = 0.15
+AXIS_S = 300.0  # sd of the Gaussian window the direction is fitted over
+AXIS_STEP_S = 30  # ... at centres this far apart, interpolated between
+# A believed speed change beyond this (m/s^2) is no train's: the belief jumping (before the
+# first door chime it follows platform noise, and the chime resets it from any speed). Such
+# seconds are left out of both fits; a few of them, tens of m/s each, otherwise outweigh
+# minutes of real speed changes and flatten the direction's fit around them.
+MAX_DV = 1.5
+MIN_GAIN = 0.3  # where h follows the believed speed changes by less than this (1 = fully), it isn't used
+
+
+@dataclass
+class Along:
+    a: np.ndarray  # [T] the reading for the step from frame t to t + 1: speed change, m/s^2
+    sd: np.ndarray  # [T] its sd
+    used: np.ndarray  # [T] bool: whether the model may use it
+    u: np.ndarray  # [T, 2] the train's heading on horizontal()'s basis (unit vectors)
+    zero: np.ndarray  # [T, 2] b
+    gain: np.ndarray  # [T] how much of the believed speed change h showed along u (1 = all)
+
+
+def steps(h: np.ndarray, turning: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """h and the phone's turning rate, per step t -> t + 1: [T, 2] h averaged over the two
+    frames, [T] the larger of their turning rates."""
+    return np.r_[(h[:-1] + h[1:]) / 2, h[-1:]], np.maximum(turning, np.r_[turning[1:], turning[-1:]])
+
+
+def smooth_walk(y: np.ndarray, r: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """[T] a random walk b (steps of variance q[t]) given y[t] = b[t] + noise of variance
+    r[t]: its posterior mean given all of y (Kalman filter, then Rauch-Tung-Striebel)."""
+    T = len(y)
+    m, p, m_pred, p_pred = np.zeros(T), np.zeros(T), np.zeros(T), np.zeros(T)
+    mean, var = 0.0, 1.0
+    for t in range(T):
+        m_pred[t], p_pred[t] = mean, var
+        k = var / (var + r[t])
+        mean, var = mean + k * (y[t] - mean), (1 - k) * var
+        m[t], p[t] = mean, var
+        var += q[t]
+    for t in range(T - 2, -1, -1):
+        m[t] += p[t] / p_pred[t + 1] * (m[t + 1] - m_pred[t + 1])
+    return m
+
+
+def axis(h: np.ndarray, dv: np.ndarray, sd: np.ndarray) -> np.ndarray:
+    """[T, 2] the slope of h on the speed change dv (and a constant), fitted with weights
+    1 / sd^2 (0 beyond MAX_DV) in a Gaussian window of AXIS_S around each moment: its
+    direction is -u, its length how much of dv shows in h."""
+    T = len(dv)
+    t = np.arange(T)
+    centres = np.arange(0, T + AXIS_STEP_S, AXIS_STEP_S)
+    X = np.c_[dv, np.ones(T)]
+    slopes = np.zeros((len(centres), 2))
+    w0 = (np.abs(dv) <= MAX_DV) / sd**2
+    for i, c in enumerate(centres):
+        w = np.exp(-0.5 * ((t - c) / AXIS_S) ** 2) * w0
+        slopes[i] = np.linalg.solve((X * w[:, None]).T @ X + 1e-9 * np.eye(2), (X * w[:, None]).T @ h)[0]
+    return np.stack([np.interp(t, centres, slopes[:, k]) for k in range(2)], axis=1)
+
+
+def turned(frame_q: np.ndarray) -> np.ndarray:
+    """[T] the angle (rad) the phone turned by between the middles of frames t and t + 1:
+    the net change of its attitude (features/frames.py frame_q), not how much it shook."""
+    q = frame_q.astype(float)
+    return np.r_[2 * np.arccos(np.abs((q[:-1] * q[1:]).sum(axis=1)).clip(0, 1)), 0.0]
+
+
+def estimate(h: np.ndarray, turning: np.ndarray, turn: np.ndarray, dv: np.ndarray, zero: np.ndarray | None = None) -> Along:
+    """One round: the direction and the zero from the speed changes `dv` ([T], frame t to
+    t + 1, m/s^2) the model believes for now, and with them the reading. h, turning: from
+    steps(); turn: from turned(). zero: the last round's, if any (taken out before fitting
+    the direction)."""
+    sd = np.hypot(ACCEL_SD, ACCEL_SD_PER_RAD_S * turning)
+    slope = axis(h if zero is None else h - zero, dv, sd)
+    gain = np.linalg.norm(slope, axis=1)
+    u = -slope / np.maximum(gain, 1e-9)[:, None]
+    r = ACCEL_SD**2 + (ZERO_SD_PER_RAD_S * turning) ** 2 + ZERO_DV_SD**2
+    q = ZERO_WALK**2 + (ZERO_WALK_PER_RAD * turn) ** 2
+    r = np.where(np.abs(dv) <= MAX_DV, r, 1e6)  # as good as missing
+    rest = h + u * dv[:, None]
+    zero = np.stack([smooth_walk(rest[:, k], r, q) for k in range(2)], axis=1)
+    used = gain >= MIN_GAIN
+    used[-1] = False  # no step out of the last frame
+    return Along(a=-((h - zero) * u).sum(axis=1), sd=sd, used=used, u=u, zero=zero, gain=gain)
+
+
+# ---- the same without looking ahead: what a phone can know of u and b at each second ----
+#
+# estimate() fits u and b to the whole recording. Live keeps a belief about them that each
+# second's reading updates, for the model's online filter (model/infer.py):
+#
+#   u   one of DIRS directions, each with a probability. The train's acceleration shows at
+#       full size (estimate() finds a gain of 0.98-1.0 on every ride), so the only unknown
+#       is the angle; and a train pulling away from a stand can only speed up, so the first
+#       second of the first departure settles it, sign included
+#   b   a Gaussian (Kalman filter), walking and stepping as above. Kept by tilting the
+#       vertical: the readings are taken across the vertical as believed so far, and what
+#       the filter learns of b turns that vertical, so nothing here averages over minutes
+#
+# Each second the model's filter says how likely each speed change is from everything else
+# (`w`); Live returns how likely the reading is under each (the factor for the model's
+# step, with u and b summed out), and takes up what the reading says about u and b given
+# those speed changes, each weighed by how likely it now is.
+DIRS = 72
+AXIS_WALK = 0.01  # rad per sqrt(s): how fast u may turn (the track's curves, the frame's drift)
+# What is believed of u is given up (spread over every direction again) by the share of a
+# step that the model's belief jumped in (it had been following something that wasn't the
+# train, and so had u), and by AXIS_RESET of the share of a reading that fits no speed
+# change (as when u was learnt from a platform's noise before boarding: pulling away then
+# reads as braking from a stand, which nothing allows). Never otherwise: left free to, the
+# belief flips end for end on a slow stretch where nothing else says which way the speed
+# is changing, and reads the next departure as braking.
+AXIS_RESET = 0.02
+# ... except end for end, a little every second: which end of the axis is forward is the
+# one thing a few wrong seconds can get wrong for good, and the next departure from a
+# stand (where the speed can only rise) puts it right if it is still in doubt
+SIGN_FORGET = 0.001
+ZERO_START_SD = 2.0  # m/s^2: how far off the first second's vertical may be
+KNOWN = 0.9  # u counts as known where the belief's resultant length is above this
+# Curves. A train at speed v turning at w rad/s accelerates sideways at v x w, and its
+# heading u turns at w in the gyro frame: so the reading across u, over v, is how fast u
+# is turning (the reading's direction for a train speeding up, n = -u, turns towards the
+# sideways reading: dn/dt = that reading / v, whichever way the axes are laid out).
+#   - with the phone resting the gyro has w itself: u is kept fixed in the phone's own
+#     axes (turned as the phone's attitude in the frame turns), and the sideways
+#     acceleration that goes with it, v x w, is taken out of the reading
+#   - otherwise, u is turned by the sideways reading over the speed believed, where the
+#     speed is above CROSS_MIN_V, the axis is known and one end of it likelier by SIGN_SURE
+#     (not KNOWN: the belief in which end is the front fades by SIGN_FORGET through a
+#     cruise, and would stop the turning after a minute of one)
+# Against a resting phone's gyro and labelled speeds the sideways reading is 0.9 of v x w
+# (r 0.93-0.96 on most rides, 0.03 m/s^2 left over); it is above 0.1 m/s^2 for 9-20 % of
+# the time a train is moving, and reaches 0.5-0.7 on every ride.
+SIGN_SURE = 0.5
+CROSS_MIN_V = 10.0  # m/s
+CROSS_MAX_TURN = 0.05  # rad/s: no curve here turns a train faster
+
+
+@dataclass
+class LiveTrace:
+    factor: np.ndarray  # [T, D] the factor of step t -> t + 1 for each distinct speed change
+    u: np.ndarray  # [T, 2] the direction believed after step t, on the basis below
+    known: np.ndarray  # [T] bool
+    y: np.ndarray  # [T, 2] the reading of step t on that basis, m/s^2 (about the zero believed)
+    e1: np.ndarray  # [T, 3] the horizontal basis the reading of step t was taken on,
+    e2: np.ndarray  # in the live gyro frame's axes
+    zero_sd: np.ndarray  # [T] sd of the zero (m/s^2, per axis) going into step t
+
+
+class Live:
+    def __init__(self, dv: np.ndarray, first: np.ndarray, outlier: tuple[float, float]):
+        """dv [D]: the distinct speed changes of a step, m/s^2. first: the first second's
+        reading (g, live gyro frame). outlier: (share, sd) of readings that say nothing."""
+        self.dv = dv
+        self.jump = np.abs(dv) > MAX_DV
+        self.eps, self.sd_out = outlier
+        self.turned = 0.0  # how far the directions have been turned with the track, rad
+        self._directions()
+        self.p = np.full(DIRS, 1.0 / DIRS)
+        self.up = first / np.linalg.norm(first)
+        e = np.cross(self.up, [1.0, 0.0, 0.0])
+        if np.linalg.norm(e) < 0.1:
+            e = np.cross(self.up, [0.0, 1.0, 0.0])
+        self.e1 = e / np.linalg.norm(e)
+        self.P = ZERO_START_SD**2 * np.eye(2)
+
+    @property
+    def u(self) -> tuple[np.ndarray, bool]:
+        m = self.p @ self.n
+        r = np.linalg.norm(m)
+        return -m / max(r, 1e-9), r > KNOWN
+
+    @property
+    def _axis(self) -> float:
+        """How well the axis is known, which end is the front or not: the resultant length
+        of the belief over twice the angle."""
+        c, s = self.n[:, 0], self.n[:, 1]
+        return float(np.hypot(self.p @ (c * c - s * s), self.p @ (2 * c * s)))
+
+    def _directions(self) -> None:
+        ang = 2 * np.pi * np.arange(DIRS) / DIRS + self.turned
+        self.n = np.c_[np.cos(ang), np.sin(ang)]  # the reading's direction for a train speeding up: -u
+
+    def forget(self, share: float) -> None:
+        """Give up this share of what is believed of u."""
+        share = min(max(share, 0.0), 1.0)
+        self.p = (1 - share) * self.p + share / DIRS
+
+    def step(self, acc: np.ndarray, turning: float, turn: float, v: float, w: np.ndarray, w_still: float, w_none: float = 0.0,
+             dq: np.ndarray | None = None) -> np.ndarray:
+        """One step of the model, t -> t + 1. acc [3]: the reading (g), averaged over the two
+        frames; turning, turn: as in estimate(); v: the speed believed at t, m/s; w [D]: how
+        likely each speed change of a moving train is from everything but this reading;
+        w_still: how likely that the train stands through the step with its doors open;
+        w_none: that nothing is known of the speed change (same scale, any; standing with
+        the doors shut belongs here). dq [4]: with the phone resting, how its attitude in the
+        frame turned over the step (the rotation taking its axes at t to those at t + 1,
+        in the frame's axes); None otherwise.
+        Returns the reading's likelihood under each speed change [D] (any scale)."""
+        e2 = np.cross(self.up, self.e1)
+        y = G * np.array([acc @ self.e1, acc @ e2])
+        self.y = y.copy()
+        # the curve: how far u turns over this step, and with a resting phone the sideways
+        # acceleration that goes with it, taken out
+        m = self.p @ self.n
+        r = np.linalg.norm(m)
+        across = np.array([-m[1], m[0]]) / max(r, 1e-9)
+        turn_u = 0.0
+        if dq is not None:
+            e1_then = quat_rotate(dq[None], self.e1[None])[0]
+            turn_u = float(np.arctan2(e1_then @ e2, e1_then @ self.e1))
+            if r > KNOWN and abs(turn_u) < CROSS_MAX_TURN:
+                y = y - v * turn_u * across
+        elif v > CROSS_MIN_V and r > SIGN_SURE and self._axis > KNOWN:
+            # the likelier end of the axis; the other turns the other way (below)
+            turn_u = float(np.clip((y @ across) / v, -CROSS_MAX_TURN, CROSS_MAX_TURN))
+            other = self.n @ m < 0
+        eye = np.eye(2)
+
+        def cov(var):
+            """The inverse [2, 2] and determinant of the reading's covariance about its mean."""
+            S = self.P + var * eye
+            return np.linalg.inv(S), np.linalg.det(S)
+
+        e = y[None, None, :] - self.dv[None, :, None] * self.n[:, None, :]  # [DIRS, D, 2]
+        inv, det = cov(ACCEL_SD**2 + (ACCEL_SD_PER_RAD_S * turning) ** 2)
+        logl = -0.5 * np.einsum("kdi,ij,kdj->kd", e, inv, e) - 0.5 * np.log(det)
+        So = self.P + self.sd_out**2 * eye
+        logo = -0.5 * y @ np.linalg.solve(So, y) - 0.5 * np.log(np.linalg.det(So))
+        top = max(logl.max(), logo)
+        L, Lo = np.exp(logl - top), np.exp(logo - top)
+        factor = (1 - self.eps) * (self.p @ L) + self.eps * Lo
+
+        # for u and b the reading is taken as looser than that (ZERO_DV_SD, ZERO_SD_PER_RAD_S:
+        # the model's speed changes of one second are themselves rough). Otherwise the few
+        # hundredths of a m/s^2 of a cruise steer u about, and the braking that follows reads
+        # as across the track
+        inv, det = cov(ACCEL_SD**2 + (ZERO_SD_PER_RAD_S * turning) ** 2 + ZERO_DV_SD**2)
+        logc = -0.5 * np.einsum("kdi,ij,kdj->kd", e, inv, e) - 0.5 * np.log(det)
+        # ... except for a train that stands with its doors open: no speed change, exactly,
+        # whichever way it faces, so the reading is the zero. This is what pins the zero at
+        # every stop. Not so with the doors shut, before they open or after they close: the
+        # model holds that belief on little (nothing else tells standing from the first
+        # seconds of pulling away), and a zero that followed the reading through it would
+        # take the departure for tilt, after which the reading says "standing" for good
+        Ss = self.P + (ACCEL_SD**2 + (ZERO_SD_PER_RAD_S * turning) ** 2) * eye
+        logs = -0.5 * y @ np.linalg.solve(Ss, y) - 0.5 * np.log(np.linalg.det(Ss))
+        top = max(logc.max(), logo, logs)
+        joint = (1 - self.eps) * self.p[:, None] * w[None, :] * np.exp(logc - top)
+        still = (1 - self.eps) * w_still * np.exp(logs - top)
+        out = self.eps * np.exp(logo - top) * (w.sum() + w_still)
+        Z = joint.sum() + still + out + w_none  # (nothing known: fits as well as the best)
+        if np.isfinite(Z) and Z > 0:
+            joint /= Z
+            still /= Z
+            out /= Z
+            real = joint[:, ~self.jump]  # a speed change no train makes says nothing of u or b
+            rest = 1 - real.sum()
+            self.p = real.sum(axis=1) + self.p * rest
+            self.p /= self.p.sum()
+            self.forget(AXIS_RESET * out)
+            # the zero: each (direction, speed change)'s Kalman update, weighed, as one Gaussian
+            K = self.P @ inv
+            shift = np.einsum("ij,kdj->kdi", K, e[:, ~self.jump])
+            Ks = self.P @ np.linalg.inv(Ss)
+            mean = np.einsum("kd,kdi->i", real, shift) + still * (Ks @ y)
+            second = np.einsum("kd,kdi,kdj->ij", real, shift, shift) + still * np.outer(Ks @ y, Ks @ y)
+            self.P = (real.sum() * (self.P - K @ self.P) + still * (self.P - Ks @ self.P) + (rest - still) * self.P
+                      + second - np.outer(mean, mean))
+            self.P = (self.P + self.P.T) / 2
+            # ... kept by tilting the vertical, and carrying the basis along
+            up = self.up + (mean[0] * self.e1 + mean[1] * e2) / G
+            self.up = up / np.linalg.norm(up)
+            e1 = self.e1 - (self.e1 @ self.up) * self.up
+            self.e1 = e1 / np.linalg.norm(e1)
+        self.P = self.P + (ZERO_WALK**2 + (ZERO_WALK_PER_RAD * turn) ** 2) * eye
+        mix = AXIS_WALK**2 / (2 * (2 * np.pi / DIRS) ** 2)
+        self.p = (1 - 2 * mix) * self.p + mix * (np.roll(self.p, 1) + np.roll(self.p, -1))
+        self.p = (1 - SIGN_FORGET) * self.p + SIGN_FORGET * np.roll(self.p, DIRS // 2)
+        if turn_u:
+            if dq is None:
+                q = np.where(other, self.p, 0.0)
+                bins = -2 * turn_u / (2 * np.pi / DIRS)
+                k = int(np.floor(bins))
+                self.p = np.where(other, 0.0, self.p) + (1 - (bins - k)) * np.roll(q, k) + (bins - k) * np.roll(q, k + 1)
+            self.turned += turn_u
+            self._directions()
+        return factor

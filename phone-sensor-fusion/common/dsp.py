@@ -32,3 +32,33 @@ def quat_rotate(q, v):
     u, w = q[:, :3], q[:, 3:4]
     t = 2 * np.cross(u, v)
     return v + w * t + np.cross(u, t)
+
+
+def quat_mul(a, b):
+    """Products a[i] * b[i] of quaternions [n,4] given as (x, y, z, w): rotate by b, then by a."""
+    x1, y1, z1, w1 = a.T
+    x2, y2, z2, w2 = b.T
+    return np.stack([w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2, w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+                     w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2, w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2], axis=-1)
+
+
+def quat_conj(q):
+    """The inverse rotations of unit quaternions [n,4] (x, y, z, w)."""
+    return q * [-1, -1, -1, 1]
+
+
+def integrate_gyro(rate, fs):
+    """Rotation rates [n,3] (rad/s, in the turning body's own axes, fs per second) -> unit
+    quaternions [n,4] (x, y, z, w) turning the body's axes at sample k into its axes at
+    sample 0: the attitude a gyroscope alone gives, which drifts only as fast as its errors
+    add up. The running product of the per-sample rotations, by doubling (n log n)."""
+    ang = np.asarray(rate, float) / fs
+    th = np.linalg.norm(ang, axis=1, keepdims=True)
+    half = np.where(th > 1e-12, np.sin(th / 2) / np.maximum(th, 1e-12), 0.5)
+    q = np.r_[[[0.0, 0.0, 0.0, 1.0]], np.c_[half * ang, np.cos(th / 2)][:-1]]
+    step = 1
+    while step < len(q):
+        q[step:] = quat_mul(q[:-step], q[step:])
+        q /= np.linalg.norm(q, axis=1, keepdims=True)
+        step *= 2
+    return q
