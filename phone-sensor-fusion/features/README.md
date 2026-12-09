@@ -5,9 +5,9 @@ what the previous ones produced:
 
 | stage | module | learned? | output per second |
 |---|---|---|---|
-| 1 | `frames.py` | no | door-chime presence (open, close); audio line spectrum; accelerometer line spectrum; rumble level; vibration levels; gyro RMS; mean acceleration and rotation. If the recording has them: pressure altitude, iOS's attitude |
+| 1 | `frames.py` | no | door-chime presence (open, close); audio line spectrum; accelerometer line spectrum; rumble level; vibration levels; gyro RMS; mean acceleration and rotation; the acceleration in the gyro frame, and the phone's attitude in it (twice: for hindsight, and without looking ahead). If the recording has them: pressure altitude, iOS's attitude |
 | 2 | `phone_state.py` | yes: 3-state HMM on gyro RMS | P(phone resting / held / handled) |
-| 3 | `motion.py` | no | along-track acceleration and yaw rate, where the phone is resting; with an attitude, the compass heading of the along-track axis |
+| 3 | `motion.py` | no | the horizontal acceleration in the gyro frame, in any phone state (the model finds the train's along-track acceleration in it); the yaw rate, where the phone is resting |
 | – | `comb.py` | yes: which lines are ∝ speed, and likelihood-ratio tables | log-likelihood of each candidate speed, from a line spectrum with its steady lines taken out |
 
 Stage 1 is cached in `data/phone-sensor-fusion/features/<id>.frames.npz`; the rest is cheap
@@ -54,22 +54,51 @@ Applied, it sums the tables at ratio × v for every candidate speed v. Where a p
 never visible (the motor tone below 10 m/s) the table comes out flat by itself.
 
 **Phone state** (`phone_state.py`). Resting / held / handled from the log gyro RMS: Gaussian
-per state, sticky transitions, forward filter. It decides what else is believed: the IMU
-describes the train only when the phone is resting, and so do the vibration levels (the
-model uses them for a resting phone only).
+per state, sticky transitions, forward filter. It decides what else is believed: the yaw
+rate and the vibration levels describe the train only when the phone is resting (the model
+uses them for a resting phone only), and the wheel lines have tables per state. The train's
+acceleration doesn't depend on it (below).
 
-**Motion** (`motion.py`). Per stretch of resting phone: vertical = mean accelerometer
-reading; along-track axis = principal axis of the horizontal acceleration; yaw rate =
-rotation about the vertical minus its median. The along-track acceleration has an unknown
-sign and a small offset per stretch, which the model estimates.
+**The gyro frame** (`frames.py`, `acc_frame`). The accelerometer's readings turned back by
+the rotation the gyroscope has measured since the recording started (its rates integrated,
+bias removed), so that they are all in one set of axes that stays put however the phone is
+held, turned over or carried. In those axes gravity is a near-constant vector, and the
+train's acceleration shows as it does for a phone lying on a table: against speed labels,
+the horizontal acceleration follows the labelled speed change at full size (slope about 1)
+with a residual of 0.03-0.07 m/s² in a still hand, the same as lying still, and 0.1-0.45
+while the phone is being handled. (iOS's own fused "user acceleration" keeps only 20-40 %
+of it, `exploration/README.md` 11: its gravity estimate follows the accelerometer within
+seconds, and a train accelerates for a minute.) The frame drifts only as fast as the gyro's
+errors add up. `python -m exploration.gyro_frame` measures this.
+
+There are two of them. `acc_frame` takes the gyro's bias out as its median over the
+recording's quietest seconds, which looks ahead; the smoothed estimates use it. `acc_live`
+doesn't look ahead, for the model's filter: it integrates iOS's own rotation rate, whose
+bias iOS removes as it goes (and remembers between sessions: it is within 1-2 mrad/s from
+the first second). Without one (two early recordings), the bias is the median over the
+still seconds so far, and the frame isn't used before there have been ten (`live_ok`): the
+bias is 6 mrad/s, which turns the frame by a degree every three seconds, and a phone
+carried onto a train isn't still for minutes. (The median over the quietest seconds *so
+far* is no substitute: while the phone is carried it is off by tens of mrad/s.)
+
+**Motion** (`motion.py`). `horizontal()`: the acceleration in the gyro frame minus its mean
+over ten minutes (gravity), across the vertical: two numbers per second, in any phone
+state. The train's acceleration is in it along one direction, about a zero that wanders;
+both are for the model to find (`model/along.py`). `extract()`, per stretch of resting
+phone: vertical = mean accelerometer reading; yaw rate = rotation about the vertical minus
+its median (in a hand the hand's turning swamps the track's, so this yaw rate stays a
+resting phone's measurement; the model has another from the train's sideways acceleration,
+`model/README.md`, Curves).
 
 ## Causality
 
 Everything in stage 1 and 2 needs at most the current second (the accelerometer spectrum: a
 5 s window centred on it), so it can run live. Taking out steady lines uses only seconds
-before the current one. Stage 3 uses whole stretches for the vertical
-and the along-track axis; live, those become running estimates that settle after the first
-station-to-station cycle, or come from the magnetometer once there is one.
+before the current one. Of the two gyro frames, `acc_live` uses only the past. Stage 3
+does not: the vertical is the mean over ten minutes around each second (or over a whole
+resting stretch). The model's filter doesn't use stage 3's acceleration: it takes
+`acc_live` and keeps its own vertical, direction and zero as it goes (`model/along.py`
+`Live`). The yaw rate's bias (its median over a resting stretch) still looks ahead.
 
 ## What isn't pulling its weight
 

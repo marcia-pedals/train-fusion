@@ -10,7 +10,6 @@ the training recordings. Output: one JSON-able dict (written to params/all.json,
   level        rumble_db and vib_db as Gaussians whose mean depends on speed (vib: for a
                resting phone only), with a weight < 1 that discounts the frame-to-frame
                correlation of their residuals (an HMM assumes there is none)
-  accel        sd of along-track acceleration around the labelled dv/dt
   dynamics     per regime (braking, coasting, accelerating at part or at full traction)
                and per speed: P(speed change over the next second), P(next second's
                regime); P(regime | pulling away)
@@ -24,7 +23,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from features import comb, motion, phone_state
+from features import comb, phone_state
 from labels.frames import CLOSE_CHIME, OPEN, OPEN_CHIME, POST, PRE, UNKNOWN, FrameLabels
 from model import states
 
@@ -61,7 +60,6 @@ DWELL_PRIOR_WEIGHT = 2.0
 # motion (phone in a hand) read as moving. At 1200 s a second's wait costs ~0.001 nats, and
 # leaving the wait costs log(1200) ~ 7 nats once, which a door chime or a departure pays easily.
 LONG_WAIT_S = 1200.0
-ACCEL_PRIOR = (0.15, 50.0)  # sd m/s^2, weight in frames
 MIN_LEVEL_FRAMES = 15
 
 
@@ -357,35 +355,9 @@ def fit_dwell(labels: list[FrameLabels]) -> dict:
     return out
 
 
-def fit_accel(frames, labels, p_rests) -> dict:
-    """sd of a_long around sign * dv/dt + offset, sign and offset fitted per stretch.
-
-    Only against speed labels that don't themselves come from the accelerometer (so, for
-    now, tone-traced legs with a resting phone); otherwise the prior stands."""
-    res = []
-    for f, l, p in zip(frames, labels, p_rests):
-        mo = motion.extract(f, p)
-        dv = np.r_[np.diff(l.v), np.nan] / states.DT
-        ok_all = (np.isfinite(mo["a_long"]) & np.isfinite(dv) & l.confident & np.r_[l.confident[1:], False]
-                  & (l.source != "accel") & np.append(l.source[1:] != "accel", False))
-        for s in range(mo["stretch"].max() + 1):
-            ok = ok_all & (mo["stretch"] == s)
-            if ok.sum() < 60:
-                continue
-            A = np.c_[dv[ok], np.ones(ok.sum())]
-            coef, *_ = np.linalg.lstsq(A, mo["a_long"][ok], rcond=None)
-            res.append(mo["a_long"][ok] - np.sign(coef[0]) * dv[ok] - coef[1])
-    sd0, w = ACCEL_PRIOR
-    r = np.concatenate(res) if res else np.zeros(0)
-    # robust: label speeds have their own second-to-second noise
-    var = (len(r) * (1.4826 * np.median(np.abs(r))) ** 2 + w * sd0**2) / (len(r) + w) if len(r) else sd0**2
-    return {"sd": round(float(np.sqrt(var)), 4), "n_frames": int(len(r))}
-
-
 def fit(frames: list[dict], labels: list[FrameLabels]) -> dict:
     p = {"phone": phone_state.fit(frames, labels)}
     phones = [phone_state.apply(p["phone"], f) for f in frames]
-    p_rests = [ph[:, phone_state.RESTING] for ph in phones]
     # learn each phone-dependent block from frames that are labelled, and classified, as that state
     rest, held = ([(ph.argmax(axis=1) == k) & (l.phone == k) for ph, l in zip(phones, labels)]
                   for k in (phone_state.RESTING, phone_state.HELD))
@@ -407,7 +379,6 @@ def fit(frames: list[dict], labels: list[FrameLabels]) -> dict:
     # reads like a train at 30 m/s on the held curves, which barely change with speed)
     for i, band in enumerate(("vib_low", "vib_high")):
         p["level"][f"{band}/resting"] = fit_level([f["vib_db"][:, i] for f in frames], labels, rest)
-    p["accel"] = fit_accel(frames, labels, p_rests)
     p["dynamics"] = fit_dynamics(labels)
     p["dwell"] = fit_dwell(labels)
     return p

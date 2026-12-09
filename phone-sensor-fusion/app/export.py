@@ -27,7 +27,7 @@ from common import paths
 from features import comb, frames, phone_state
 from labels.frames import CLOSE_CHIME, OPEN_CHIME
 from maps import track as trackmod
-from model import emissions, fit, infer, states, stations
+from model import along, emissions, fit, infer, states, stations
 
 OUT = paths.REPO / "ios" / "TrainRecorder" / "model.json"
 N_ST, N_V = states.N_STOPPED, states.N_V
@@ -127,7 +127,7 @@ def main():
         "wheel": wheel,
         "level": {k.replace("/", "_"): level(v) for k, v in p["level"].items()},
         "level_outlier": emissions.LEVEL_OUTLIER, "level_floor": emissions.LEVEL_FLOOR,
-        "accel": {"sd": p["accel"]["sd"], "outlier": emissions.ACCEL_OUTLIER[0], "sd_outlier": emissions.ACCEL_OUTLIER[1]},
+        "accel": {"sd": along.ACCEL_SD, "outlier": emissions.ACCEL_OUTLIER[0], "sd_outlier": emissions.ACCEL_OUTLIER[1]},
         "phone": {"mean": [p["phone"][s]["mean"] for s in phone_state.STATES],
                   "sd": [p["phone"][s]["sd"] for s in phone_state.STATES], "switch": p["phone"]["switch_per_s"]},
         "dsp": {

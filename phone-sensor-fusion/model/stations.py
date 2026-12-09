@@ -14,7 +14,7 @@ This layer explains those with the map:
     yaw        (phone resting only) the rotation rate about the vertical during the leg
                ~ N(direction x speed x track curvature at the position the leg hypothesis
                puts us, YAW_SD), a robust version, discounted for correlation
-    heading    (recordings with iOS's attitude; phone resting) the compass heading of
+    heading    (recordings with iOS's attitude; any phone state) the compass heading of
                travel against the track's heading at that position and direction
     baro       (recordings with a barometer; any phone state) pressure altitude against
                the track's elevation along the leg, up to a free offset per leg
@@ -76,7 +76,8 @@ YAW_SD = 0.004  # rad/s: gyro noise and the bias left after removing the stretch
 YAW_OUTLIER = 0.05  # share of yaw readings that aren't the track (a nudge of the phone)
 YAW_WEIGHT = 0.2  # consecutive seconds of yaw residual are correlated: count 1 in 5
 MIN_YAW_SPEED = 5.0  # m/s; below this v x curvature is too small to matter
-# heading (recordings with iOS's attitude, phone resting): on two rides it was within 20
+YAW_CROSS_SD = 0.008  # rad/s: that yaw rate's error (7 mrad/s against the map, in a hand)
+# heading (recordings with iOS's attitude): on two rides it was within 20
 # degrees of the track always, but off by a steady 13 degrees for one whole stretch. A
 # steady offset is poison for telling one place from another by its track direction (with
 # sd 12 it made one ride worse), so the sd is set wide: heading then decides
@@ -143,7 +144,7 @@ def _leg_loglik(tr, dist, v, meas, use, t0, t1, a, b, d_meas):
         ok = np.isfinite(meas["yaw"][t0:t1]) & (v > MIN_YAW_SPEED)
         if ok.sum() >= 5:
             pred = v[ok] * tr.curvature_on_leg(a, b, pos[:, ok])
-            ll += _robust((meas["yaw"][t0:t1][ok] - pred) / YAW_SD, YAW_OUTLIER, YAW_WEIGHT)
+            ll += _robust((meas["yaw"][t0:t1][ok] - pred) / meas["yaw_sd"][t0:t1][ok], YAW_OUTLIER, YAW_WEIGHT)
     if "heading" in use and meas["heading"] is not None:
         ok = np.isfinite(meas["heading"][t0:t1])
         if ok.sum() >= 5:
@@ -341,8 +342,19 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE) -> Lo
 
     Causal: `smooth`, `p_real`, `path` and `path_p` are from the last stop's run (given everything up to it)."""
     tr = trackmod.load()
-    meas = {"yaw": motion.extract(f, res.phone[:, phone_state.RESTING])["yaw_rate"] if "yaw" in use else None,
-            "heading": res.travel_heading if res.travel_heading is not None and np.isfinite(res.travel_heading).any() else None,
+    heading = res.travel_heading_filt if causal and res.travel_heading_filt is not None else res.travel_heading
+    # the yaw rate: the gyro's where the phone rests; elsewhere the one the train's sideways
+    # acceleration implies (model/along.py, Curves), which needs no resting phone
+    yaw = yaw_sd = None
+    if "yaw" in use:
+        yaw = motion.extract(f, res.phone[:, phone_state.RESTING])["yaw_rate"]
+        yaw_sd = np.full(len(yaw), YAW_SD)
+        cross = res.yaw_cross_filt if causal else res.yaw_cross
+        if cross is not None:
+            yaw_sd[~np.isfinite(yaw)] = YAW_CROSS_SD
+            yaw = np.where(np.isfinite(yaw), yaw, cross[:len(yaw)])
+    meas = {"yaw": yaw, "yaw_sd": yaw_sd,
+            "heading": heading if heading is not None and np.isfinite(heading).any() else None,
             "baro": f["baro_alt"].astype(float) if "baro_alt" in f else None}
     t_stop = stops(res, f, causal)
     # the legs' distances: no distance while the train is taken to be standing, else a long

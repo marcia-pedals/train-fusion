@@ -8,6 +8,13 @@ between the two stops' windows (it picks the leg's phone state).
 Per leg, filtered and smoothed:
   dist_err       the speed summed from the first stop's door opening to the second's,
                  against the map distance between the two stations.
+  depart_err_s   when the model has the train pull away from the first stop, against its
+  arrive_err_s   labelled wheel start; when it has it come to a stand at the second, against
+                 its labelled wheel stop (_wheel_times). Filtered: by the filter's P(moving)
+                 at each second, so it includes how late the filter is; smoothed: on the
+                 most likely path. Only where the wheel time is labelled (labels/README.md:
+                 from the accelerometer where the phone lay still; on a ride in a hand
+                 throughout, from an earlier model's own path, so not a measurement).
 (The causal localiser's legs, from speeds smoothed up to each stop it is given, come out
 the same as the smoothed ones: it hears of a stop 10 s into the stand, and by then what
 comes after no longer changes the leg.)
@@ -66,9 +73,29 @@ def _anchor(st: load.Stop) -> float:
     return st.t_open if np.isfinite(st.t_open) else float(_times(st).min())
 
 
+def _wheel_times(moving: np.ndarray, fa: int, fb: int) -> tuple[float | None, float | None]:
+    """When a leg's wheels start and stop according to `moving` ([T] bool per frame), as
+    recording times (frame n's state is at n + 0.5, so a change between frames n - 1 and n
+    is at n); None if it never moves. Start: the first moving frame after the first stop's
+    anchor frame fa, not counting a run of moving still going on at fa (that is the
+    arrival into the first stop, late, not a departure from it). Stop: the frame after the
+    last moving one before the second's anchor fb, or after the end of that run if it goes
+    on past fb (a late arrival is as late as it is)."""
+    while fa < fb and moving[fa]:
+        fa += 1
+    m = np.flatnonzero(moving[fa:fb])
+    if not len(m):
+        return None, None
+    stop = fa + m[-1] + 1
+    while stop < len(moving) and moving[stop]:
+        stop += 1
+    return float(fa + m[0]), float(stop)
+
+
 def legs(res: Result, lab: FrameLabels, stops: list[load.Stop], key: dict) -> list[dict]:
     T = len(res.v)
     rows = []
+    moving = {"filt": res.mode_p_filt[:, MOVING] > 0.5, "smooth": res.path_mode == MOVING}
     for i in range(len(stops) - 1):
         a, b = stops[i], stops[i + 1]
         fa, fb = int(round(_anchor(a))), int(round(_anchor(b)))
@@ -82,6 +109,9 @@ def legs(res: Result, lab: FrameLabels, stops: list[load.Stop], key: dict) -> li
             d = float(dist[fb] - dist[fa])
             row[f"{name}_dist_m"] = d
             row[f"{name}_dist_err"] = d / map_m - 1
+            start, stop = _wheel_times(moving[name], fa, fb)
+            row[f"{name}_depart_err_s"] = start - a.t_depart if start is not None else None
+            row[f"{name}_arrive_err_s"] = stop - b.t_arrive if stop is not None else None
         rows.append(_nan_to_none(row))
     return rows
 

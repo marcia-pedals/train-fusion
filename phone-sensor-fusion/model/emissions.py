@@ -3,8 +3,8 @@
   log_emissions   log p(frame's measurements | state), [T, N]
   transition      the [N, N] matrix P(next state | state): train dynamics (regime and
                   speed) and the station-stop cycle
-  accel_factor    p(along-track acceleration measured during a step | the step's speed
-                  change), which multiplies the transition matrix's nonzeros for that step
+  accel_factor    p(along-track acceleration read for a step | the step's speed change),
+                  which multiplies the transition matrix's nonzeros for that step
 
 Each measurement can be switched off (`use`), which is how the ablations are run.
 """
@@ -153,15 +153,13 @@ def transition(p: dict, reanchor: bool = True) -> np.ndarray:
     return A / A.sum(axis=1, keepdims=True)
 
 
-# speed change of every (from, to) pair of states
-def accel_factor(a_meas: float, sign: float, offset: float, sd: float, dv: np.ndarray) -> np.ndarray:
-    """Likelihood of the measured along-track acceleration for transitions whose speed
-    change is `dv` (any shape: model/infer.py passes one per nonzero of the transition
-    matrix)."""
+def accel_factor(a_meas: float, sd: float, dv: np.ndarray) -> np.ndarray:
+    """Likelihood of the along-track acceleration read for a step (model/along.py: `a_meas`
+    m/s^2, good to `sd`) for transitions whose speed change is `dv` (any shape:
+    model/infer.py passes one per distinct speed change of the transition matrix)."""
     eps, sd_out = ACCEL_OUTLIER
-    r = (a_meas - offset) - sign * dv / states.DT
-    good = np.exp(-0.5 * (r / sd) ** 2) / sd
-    out = np.exp(-0.5 * ((a_meas - offset) / sd_out) ** 2) / sd_out
+    good = np.exp(-0.5 * ((a_meas - dv / states.DT) / sd) ** 2) / sd
+    out = np.exp(-0.5 * (a_meas / sd_out) ** 2) / sd_out
     return (1 - eps) * good + eps * out
 
 
