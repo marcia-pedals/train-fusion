@@ -260,7 +260,11 @@ def build(rid: str, recompute: bool = False) -> None:
 def _needs(rid: str, recompute: bool) -> tuple[bool, bool]:
     """Whether `build` has to write the frames (missing, or cached before the newest
     measurement here existed), and the spectrogram."""
-    stale = recompute or not path(rid).exists() or NEWEST not in np.load(path(rid)).files
+    if recompute or not path(rid).exists():
+        stale = True
+    else:
+        with np.load(path(rid)) as z:
+            stale = NEWEST not in z.files
     return stale, recompute or not spectrogram.current(rid)
 
 
@@ -283,10 +287,12 @@ def build_all(ids, recompute: bool = False, jobs: int = 1) -> None:
             print(f"  {rid}", flush=True)
 
 
-def load(rid: str) -> dict:
+def load(rid: str, check: bool = True) -> dict:
     """A recording's frames, built first if they (or its spectrogram) aren't there yet."""
-    build(rid)
-    return dict(np.load(path(rid)))
+    if check:
+        build(rid)
+    with np.load(path(rid)) as z:
+        return dict(z)
 
 
 def main():

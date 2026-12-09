@@ -33,10 +33,9 @@ t + 1 is centred on the second boundary: h is averaged over the two frames to ma
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 import numpy as np
-
-from common.dsp import quat_rotate
 
 G = 9.80665
 
@@ -211,27 +210,83 @@ class LiveTrace:
     zero_sd: np.ndarray  # [T] sd of the zero (m/s^2, per axis) going into step t
 
 
+def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    return np.array([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]])
+
+
+def _quat_rot1(q: np.ndarray, v: np.ndarray) -> np.ndarray:
+    qx, qy, qz, qw = float(q[0]), float(q[1]), float(q[2]), float(q[3])
+    vx, vy, vz = float(v[0]), float(v[1]), float(v[2])
+    tx = 2.0 * (qy * vz - qz * vy)
+    ty = 2.0 * (qz * vx - qx * vz)
+    tz = 2.0 * (qx * vy - qy * vx)
+    return np.array([vx + qw * tx + (qy * tz - qz * ty),
+                     vy + qw * ty + (qz * tx - qx * tz),
+                     vz + qw * tz + (qx * ty - qy * tx)])
+
+
+def _log_gauss2(P: np.ndarray, var: float, y: np.ndarray, n: np.ndarray, dv: np.ndarray,
+                dv2: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """([DIRS, len(dv)] log N(y - dv * n; 0, P + var I) up to -log(2 pi), inv(P + var I),
+    n @ inv @ y, diag(n @ inv @ n.T))."""
+    a, b, c = float(P[0, 0] + var), float(P[0, 1]), float(P[1, 1] + var)
+    det = a * c - b * b
+    inv_det = 1.0 / det
+    i00, i01, i11 = c * inv_det, -b * inv_det, a * inv_det
+    inv = np.array([[i00, i01], [i01, i11]])
+    y0, y1 = float(y[0]), float(y[1])
+    iy0, iy1 = i00 * y0 + i01 * y1, i01 * y0 + i11 * y1
+    yiy = y0 * iy0 + y1 * iy1
+    n0, n1 = n[:, 0], n[:, 1]
+    ny = n0 * iy0 + n1 * iy1
+    nn = i00 * n0 * n0 + 2.0 * i01 * n0 * n1 + i11 * n1 * n1
+    quad = yiy - 2.0 * ny[:, None] * dv[None, :] + nn[:, None] * dv2[None, :]
+    return -0.5 * quad - 0.5 * math.log(det), inv, ny, nn
+
+
+def _log_gauss2_zero(P: np.ndarray, var: float, y: np.ndarray) -> tuple[float, np.ndarray]:
+    """(log N(y; 0, P + var I) up to -log(2 pi), inv(P + var I))."""
+    a, b, c = float(P[0, 0] + var), float(P[0, 1]), float(P[1, 1] + var)
+    det = a * c - b * b
+    inv_det = 1.0 / det
+    i00, i01, i11 = c * inv_det, -b * inv_det, a * inv_det
+    y0, y1 = float(y[0]), float(y[1])
+    yiy = y0 * (i00 * y0 + i01 * y1) + y1 * (i01 * y0 + i11 * y1)
+    return -0.5 * yiy - 0.5 * math.log(det), np.array([[i00, i01], [i01, i11]])
+
+
 class Live:
     def __init__(self, dv: np.ndarray, first: np.ndarray, outlier: tuple[float, float]):
         """dv [D]: the distinct speed changes of a step, m/s^2. first: the first second's
         reading (g, live gyro frame). outlier: (share, sd) of readings that say nothing."""
-        self.dv = dv
-        self.jump = np.abs(dv) > MAX_DV
+        self.dv = np.asarray(dv, float)
+        self.dv2 = self.dv * self.dv
+        self.jump = np.abs(self.dv) > MAX_DV
+        self.real_idx = np.flatnonzero(~self.jump)
+        self.dv_real = self.dv[self.real_idx]
+        self.dv2_real = self.dv2[self.real_idx]
         self.eps, self.sd_out = outlier
+        self._idx = np.arange(DIRS)
+        self._r1 = (self._idx - 1) % DIRS
+        self._rm1 = (self._idx + 1) % DIRS
+        self._rflip = (self._idx + DIRS // 2) % DIRS
+        self._ang_base = 2 * np.pi * self._idx / DIRS
+        self._mix = AXIS_WALK**2 / (2 * (2 * np.pi / DIRS) ** 2)
         self.turned = 0.0  # how far the directions have been turned with the track, rad
         self._directions()
         self.p = np.full(DIRS, 1.0 / DIRS)
-        self.up = first / np.linalg.norm(first)
-        e = np.cross(self.up, [1.0, 0.0, 0.0])
-        if np.linalg.norm(e) < 0.1:
-            e = np.cross(self.up, [0.0, 1.0, 0.0])
-        self.e1 = e / np.linalg.norm(e)
+        self.up = first / math.sqrt(float(first @ first))
+        e = _cross3(self.up, np.array([1.0, 0.0, 0.0]))
+        if math.sqrt(float(e @ e)) < 0.1:
+            e = _cross3(self.up, np.array([0.0, 1.0, 0.0]))
+        self.e1 = e / math.sqrt(float(e @ e))
+        self.e2 = _cross3(self.up, self.e1)
         self.P = ZERO_START_SD**2 * np.eye(2)
 
     @property
     def u(self) -> tuple[np.ndarray, bool]:
         m = self.p @ self.n
-        r = np.linalg.norm(m)
+        r = math.hypot(float(m[0]), float(m[1]))
         return -m / max(r, 1e-9), r > KNOWN
 
     @property
@@ -239,10 +294,10 @@ class Live:
         """How well the axis is known, which end is the front or not: the resultant length
         of the belief over twice the angle."""
         c, s = self.n[:, 0], self.n[:, 1]
-        return float(np.hypot(self.p @ (c * c - s * s), self.p @ (2 * c * s)))
+        return math.hypot(float(self.p @ (c * c - s * s)), float(self.p @ (2 * c * s)))
 
     def _directions(self) -> None:
-        ang = 2 * np.pi * np.arange(DIRS) / DIRS + self.turned
+        ang = self._ang_base + self.turned
         self.n = np.c_[np.cos(ang), np.sin(ang)]  # the reading's direction for a train speeding up: -u
 
     def forget(self, share: float) -> None:
@@ -251,7 +306,7 @@ class Live:
         self.p = (1 - share) * self.p + share / DIRS
 
     def step(self, acc: np.ndarray, turning: float, turn: float, v: float, w: np.ndarray, w_still: float, w_none: float = 0.0,
-             dq: np.ndarray | None = None) -> np.ndarray:
+             dq: np.ndarray | None = None, all_dv: bool = True) -> np.ndarray:
         """One step of the model, t -> t + 1. acc [3]: the reading (g), averaged over the two
         frames; turning, turn: as in estimate(); v: the speed believed at t, m/s; w [D]: how
         likely each speed change of a moving train is from everything but this reading;
@@ -259,94 +314,112 @@ class Live:
         w_none: that nothing is known of the speed change (same scale, any; standing with
         the doors shut belongs here). dq [4]: with the phone resting, how its attitude in the
         frame turned over the step (the rotation taking its axes at t to those at t + 1,
-        in the frame's axes); None otherwise.
+        in the frame's axes); None otherwise. all_dv: False when jump entries (|dv| > MAX_DV)
+        have zero transition weight this step (no re-anchor).
         Returns the reading's likelihood under each speed change [D] (any scale)."""
-        e2 = np.cross(self.up, self.e1)
-        y = G * np.array([acc @ self.e1, acc @ e2])
+        e2 = self.e2
+        y = np.array([G * float(acc @ self.e1), G * float(acc @ e2)])
         self.y = y.copy()
         # the curve: how far u turns over this step, and with a resting phone the sideways
         # acceleration that goes with it, taken out
         m = self.p @ self.n
-        r = np.linalg.norm(m)
-        across = np.array([-m[1], m[0]]) / max(r, 1e-9)
+        m0, m1 = float(m[0]), float(m[1])
+        r = math.hypot(m0, m1)
+        inv_r = 1.0 / max(r, 1e-9)
+        across = np.array([-m1 * inv_r, m0 * inv_r])
         turn_u = 0.0
         if dq is not None:
-            e1_then = quat_rotate(dq[None], self.e1[None])[0]
-            turn_u = float(np.arctan2(e1_then @ e2, e1_then @ self.e1))
+            e1_then = _quat_rot1(dq, self.e1)
+            turn_u = math.atan2(float(e1_then @ e2), float(e1_then @ self.e1))
             if r > KNOWN and abs(turn_u) < CROSS_MAX_TURN:
-                y = y - v * turn_u * across
+                y = y - (v * turn_u) * across
         elif v > CROSS_MIN_V and r > SIGN_SURE and self._axis > KNOWN:
             # the likelier end of the axis; the other turns the other way (below)
-            turn_u = float(np.clip((y @ across) / v, -CROSS_MAX_TURN, CROSS_MAX_TURN))
+            turn_u = max(-CROSS_MAX_TURN, min(CROSS_MAX_TURN, float(y @ across) / v))
             other = self.n @ m < 0
-        eye = np.eye(2)
 
-        def cov(var):
-            """The inverse [2, 2] and determinant of the reading's covariance about its mean."""
-            S = self.P + var * eye
-            return np.linalg.inv(S), np.linalg.det(S)
-
-        e = y[None, None, :] - self.dv[None, :, None] * self.n[:, None, :]  # [DIRS, D, 2]
-        inv, det = cov(ACCEL_SD**2 + (ACCEL_SD_PER_RAD_S * turning) ** 2)
-        logl = -0.5 * np.einsum("kdi,ij,kdj->kd", e, inv, e) - 0.5 * np.log(det)
-        So = self.P + self.sd_out**2 * eye
-        logo = -0.5 * y @ np.linalg.solve(So, y) - 0.5 * np.log(np.linalg.det(So))
-        top = max(logl.max(), logo)
-        L, Lo = np.exp(logl - top), np.exp(logo - top)
-        factor = (1 - self.eps) * (self.p @ L) + self.eps * Lo
+        dv_use, dv2_use = (self.dv, self.dv2) if all_dv else (self.dv_real, self.dv2_real)
+        logl, _, _, _ = _log_gauss2(self.P, ACCEL_SD**2 + (ACCEL_SD_PER_RAD_S * turning) ** 2, y, self.n, dv_use, dv2_use)
+        logo, _ = _log_gauss2_zero(self.P, self.sd_out**2, y)
+        top = max(float(logl.max()), logo)
+        L, Lo = np.exp(logl - top), math.exp(logo - top)
+        f_use = (1 - self.eps) * (self.p @ L) + self.eps * Lo
+        if all_dv:
+            factor = f_use
+        else:
+            factor = np.full(len(self.dv), self.eps * Lo)
+            factor[self.real_idx] = f_use
 
         # for u and b the reading is taken as looser than that (ZERO_DV_SD, ZERO_SD_PER_RAD_S:
         # the model's speed changes of one second are themselves rough). Otherwise the few
         # hundredths of a m/s^2 of a cruise steer u about, and the braking that follows reads
         # as across the track
-        inv, det = cov(ACCEL_SD**2 + (ZERO_SD_PER_RAD_S * turning) ** 2 + ZERO_DV_SD**2)
-        logc = -0.5 * np.einsum("kdi,ij,kdj->kd", e, inv, e) - 0.5 * np.log(det)
+        var_c = ACCEL_SD**2 + (ZERO_SD_PER_RAD_S * turning) ** 2 + ZERO_DV_SD**2
+        logc, inv, ny, nn = _log_gauss2(self.P, var_c, y, self.n, dv_use, dv2_use)
         # ... except for a train that stands with its doors open: no speed change, exactly,
         # whichever way it faces, so the reading is the zero. This is what pins the zero at
         # every stop. Not so with the doors shut, before they open or after they close: the
         # model holds that belief on little (nothing else tells standing from the first
         # seconds of pulling away), and a zero that followed the reading through it would
         # take the departure for tilt, after which the reading says "standing" for good
-        Ss = self.P + (ACCEL_SD**2 + (ZERO_SD_PER_RAD_S * turning) ** 2) * eye
-        logs = -0.5 * y @ np.linalg.solve(Ss, y) - 0.5 * np.log(np.linalg.det(Ss))
-        top = max(logc.max(), logo, logs)
-        joint = (1 - self.eps) * self.p[:, None] * w[None, :] * np.exp(logc - top)
-        still = (1 - self.eps) * w_still * np.exp(logs - top)
-        out = self.eps * np.exp(logo - top) * (w.sum() + w_still)
-        Z = joint.sum() + still + out + w_none  # (nothing known: fits as well as the best)
-        if np.isfinite(Z) and Z > 0:
-            joint /= Z
-            still /= Z
-            out /= Z
-            real = joint[:, ~self.jump]  # a speed change no train makes says nothing of u or b
-            rest = 1 - real.sum()
-            self.p = real.sum(axis=1) + self.p * rest
-            self.p /= self.p.sum()
+        logs, inv_s = _log_gauss2_zero(self.P, ACCEL_SD**2 + (ZERO_SD_PER_RAD_S * turning) ** 2, y)
+        # top shifts logc, logo, logs relative to w_none: if |y| is huge enough that a jump dv
+        # would beat dv_real, include the full dv grid in top so w_none keeps the exact same scale
+        logc_max = float(logc.max())
+        if not all_dv and float(np.max(np.abs(ny / nn))) > MAX_DV:
+            logc_full, _, _, _ = _log_gauss2(self.P, var_c, y, self.n, self.dv, self.dv2)
+            logc_max = float(logc_full.max())
+        top = max(logc_max, logo, logs)
+        w_use = w if all_dv else w[self.real_idx]
+        joint = (1 - self.eps) * self.p[:, None] * w_use[None, :] * np.exp(logc - top)
+        still = (1 - self.eps) * w_still * math.exp(logs - top)
+        out = self.eps * math.exp(logo - top) * (float(w.sum()) + w_still)
+        Z = float(joint.sum()) + still + out + w_none  # (nothing known: fits as well as the best)
+        if math.isfinite(Z) and Z > 0:
+            inv_Z = 1.0 / Z
+            joint *= inv_Z
+            still *= inv_Z
+            out *= inv_Z
+            real = joint[:, self.real_idx] if all_dv else joint  # a speed change no train makes says nothing of u or b
+            w0 = real.sum(axis=1)
+            r_sum = float(w0.sum())
+            rest = 1.0 - r_sum
+            self.p = w0 + self.p * rest
+            self.p /= float(self.p.sum())
             self.forget(AXIS_RESET * out)
             # the zero: each (direction, speed change)'s Kalman update, weighed, as one Gaussian
+            # shift_{k,d} = K (y - dv_d n_k), so E[shift] and E[shift shift^T] reduce to 2x2 ops
             K = self.P @ inv
-            shift = np.einsum("ij,kdj->kdi", K, e[:, ~self.jump])
-            Ks = self.P @ np.linalg.inv(Ss)
-            mean = np.einsum("kd,kdi->i", real, shift) + still * (Ks @ y)
-            second = np.einsum("kd,kdi,kdj->ij", real, shift, shift) + still * np.outer(Ks @ y, Ks @ y)
-            self.P = (real.sum() * (self.P - K @ self.P) + still * (self.P - Ks @ self.P) + (rest - still) * self.P
+            Ks = self.P @ inv_s
+            ks_y = Ks @ y
+            w1 = real @ self.dv_real
+            w2 = real @ self.dv2_real
+            m_n = w1 @ self.n
+            mean = K @ (r_sum * y - m_n) + still * ks_y
+            ym = np.outer(y, m_n)
+            ee = r_sum * np.outer(y, y) - ym - ym.T + (self.n * w2[:, None]).T @ self.n
+            second = K @ ee @ K.T + still * np.outer(ks_y, ks_y)
+            self.P = (r_sum * (self.P - K @ self.P) + still * (self.P - Ks @ self.P) + (rest - still) * self.P
                       + second - np.outer(mean, mean))
-            self.P = (self.P + self.P.T) / 2
+            self.P = (self.P + self.P.T) * 0.5
             # ... kept by tilting the vertical, and carrying the basis along
-            up = self.up + (mean[0] * self.e1 + mean[1] * e2) / G
-            self.up = up / np.linalg.norm(up)
-            e1 = self.e1 - (self.e1 @ self.up) * self.up
-            self.e1 = e1 / np.linalg.norm(e1)
-        self.P = self.P + (ZERO_WALK**2 + (ZERO_WALK_PER_RAD * turn) ** 2) * eye
-        mix = AXIS_WALK**2 / (2 * (2 * np.pi / DIRS) ** 2)
-        self.p = (1 - 2 * mix) * self.p + mix * (np.roll(self.p, 1) + np.roll(self.p, -1))
-        self.p = (1 - SIGN_FORGET) * self.p + SIGN_FORGET * np.roll(self.p, DIRS // 2)
+            up = self.up + (float(mean[0]) * self.e1 + float(mean[1]) * e2) / G
+            self.up = up / math.sqrt(float(up @ up))
+            e1 = self.e1 - float(self.e1 @ self.up) * self.up
+            self.e1 = e1 / math.sqrt(float(e1 @ e1))
+            self.e2 = _cross3(self.up, self.e1)
+        walk = ZERO_WALK**2 + (ZERO_WALK_PER_RAD * turn) ** 2
+        self.P[0, 0] += walk
+        self.P[1, 1] += walk
+        self.p = (1 - 2 * self._mix) * self.p + self._mix * (self.p[self._r1] + self.p[self._rm1])
+        self.p = (1 - SIGN_FORGET) * self.p + SIGN_FORGET * self.p[self._rflip]
         if turn_u:
             if dq is None:
                 q = np.where(other, self.p, 0.0)
                 bins = -2 * turn_u / (2 * np.pi / DIRS)
-                k = int(np.floor(bins))
-                self.p = np.where(other, 0.0, self.p) + (1 - (bins - k)) * np.roll(q, k) + (bins - k) * np.roll(q, k + 1)
+                k = math.floor(bins)
+                frac = bins - k
+                self.p = np.where(other, 0.0, self.p) + (1 - frac) * q[(self._idx - k) % DIRS] + frac * q[(self._idx - k - 1) % DIRS]
             self.turned += turn_u
             self._directions()
         return factor

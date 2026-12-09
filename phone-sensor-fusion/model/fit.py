@@ -162,11 +162,13 @@ def fit_split(labels: list[FrameLabels]) -> dict:
     vs, as_ = [], []
     for l in labels:
         c = l.confident & np.isfinite(l.v)
-        g, a = _coarse_regimes(l.v, l.confident), regime_accel(l.v)
-        m = (g == states.ACCEL_PART) & np.isfinite(a) & c
+        a = regime_accel(np.where(l.confident, l.v, np.nan))
+        m = (a > A_COAST) & c
         vs.append(l.v[m]); as_.append(a[m])
     V, A = np.concatenate(vs), np.concatenate(as_)
     W = np.exp(-0.5 * ((SPLIT_GRID[:, None] - V[None, :]) / SPLIT_H) ** 2)
+    W_sum = W.sum(axis=1)
+    A2 = A * A
     mu = np.zeros((2, len(SPLIT_GRID)))
     for k, q in ((0, 35), (1, 85)):
         for j, u in enumerate(SPLIT_GRID):
@@ -174,14 +176,25 @@ def fit_split(labels: list[FrameLabels]) -> dict:
             mu[k, j] = np.percentile(A[near], q) if near.sum() > 5 else np.nan
     mu = np.array([np.interp(SPLIT_GRID, SPLIT_GRID[np.isfinite(m)], m[np.isfinite(m)]) for m in mu])
     sd, share = np.full_like(mu, 0.1), np.full_like(mu, 0.5)
+    pos = np.clip((V - SPLIT_GRID[0]) / (SPLIT_GRID[1] - SPLIT_GRID[0]), 0.0, len(SPLIT_GRID) - 1.0)
+    idx = np.minimum(pos.astype(int), len(SPLIT_GRID) - 2)
+    frac = pos - idx
     for _ in range(SPLIT_ITER):
-        R = _split_resp(V, A, mu, sd, share)
+        m = mu[:, idx] + frac * (mu[:, idx + 1] - mu[:, idx])
+        s = sd[:, idx] + frac * (sd[:, idx + 1] - sd[:, idx])
+        p = share[:, idx] + frac * (share[:, idx + 1] - share[:, idx])
+        lik = p * np.exp(-0.5 * ((A - m) / s) ** 2) / s
+        R = lik / np.maximum(lik.sum(axis=0, keepdims=True), 1e-300)
+        # (W * R[k]) @ x == W @ (R[k] * x): one BLAS matmul instead of two [77, N] temporaries
+        S = W @ np.stack([R[0], R[0] * A, R[0] * A2, R[1], R[1] * A, R[1] * A2], axis=1)
+        prev = (mu.copy(), sd.copy(), share.copy())
         for k in range(2):
-            w = W * R[k][None, :]
-            n = w.sum(axis=1)
-            mu[k] = (w @ A) / n
-            sd[k] = np.sqrt(np.maximum((w @ A**2) / n - mu[k] ** 2, SPLIT_SD_MIN**2))
-            share[k] = n / W.sum(axis=1)
+            n, s1, s2 = S[:, 3 * k], S[:, 3 * k + 1], S[:, 3 * k + 2]
+            mu[k] = s1 / n
+            sd[k] = np.sqrt(np.maximum(s2 / n - mu[k] ** 2, SPLIT_SD_MIN**2))
+            share[k] = n / W_sum
+        if max(np.max(np.abs(mu - prev[0])), np.max(np.abs(sd - prev[1])), np.max(np.abs(share - prev[2]))) < 1e-7:
+            break
     return {"speeds": SPLIT_GRID.tolist(), "mean": mu.round(4).tolist(), "sd": sd.round(4).tolist(),
             "share": share.round(4).tolist()}
 
@@ -216,12 +229,21 @@ def kernel_weights(x: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.ndar
     that holds DYN_N_EFF seconds of data, the nearest-neighbour bandwidth rule. Where data
     is dense, a table describes its own speed; where it is sparse, it pools as widely as it
     must for its probabilities to be about as well determined everywhere."""
-    d = grid[:, None] - x[None, :]
-    h = np.full(len(grid), DYN_H_MAX)
-    for hh in DYN_H_GRID[::-1]:  # narrowest that still holds enough
-        n = np.exp(-0.5 * (d / hh) ** 2).sum(axis=1)
-        h = np.where(n >= DYN_N_EFF, hh, h)
-    return np.exp(-0.5 * (d / h[:, None]) ** 2), h
+    if not len(x):
+        return np.zeros((len(grid), 0)), np.full(len(grid), DYN_H_MAX)
+    ux, inv_idx, counts = np.unique(x, return_inverse=True, return_counts=True)
+    du2 = -0.5 * (grid[:, None] - ux[None, :]) ** 2
+    lo = np.zeros(len(grid), dtype=int)
+    hi = np.full(len(grid), len(DYN_H_GRID) - 1, dtype=int)
+    while np.any(lo < hi):
+        mid = (lo + hi) // 2
+        n = np.exp(du2 / (DYN_H_GRID[mid][:, None] ** 2)) @ counts
+        ok = n >= DYN_N_EFF
+        hi = np.where(ok, mid, hi)
+        lo = np.where(ok, lo, np.minimum(mid + 1, len(DYN_H_GRID) - 1))
+    h = DYN_H_GRID[hi]
+    w_u = np.exp(du2 / (h[:, None] ** 2))
+    return w_u[:, inv_idx], h
 
 
 def _switch_table(x: np.ndarray, y: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -269,18 +291,22 @@ def centred_steps(obs: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.nda
     centre = np.interp(np.clip(grid, lo, hi), grid, centre)
     e = a - np.interp(x, grid, centre)
 
-    def binned(weights: np.ndarray) -> np.ndarray:
-        pos = np.clip((centre[:, None] + e[None, :]) / DV + M, 0, 2 * M)
-        lo = np.minimum(np.floor(pos).astype(int), 2 * M - 1)
-        frac = pos - lo
-        out = np.zeros((len(grid), 2 * M + 1))
-        rows = np.broadcast_to(np.arange(len(grid))[:, None], pos.shape)
-        np.add.at(out, (rows, lo), weights * (1 - frac))
-        np.add.at(out, (rows, lo + 1), weights * frac)
-        return out
+    K = 2 * M + 1
+    pos = np.clip((centre[:, None] + e[None, :]) / DV + M, 0, 2 * M)
+    lo = np.minimum(np.floor(pos).astype(int), 2 * M - 1)
+    frac = pos - lo
+    idx = (np.arange(len(grid))[:, None] * K + lo).ravel()
+    f_flat = frac.ravel()
+    omf_flat = 1.0 - f_flat
+    n_bins = len(grid) * K
 
-    counts = binned(w)
-    prior = binned(np.full(w.shape, 1.0 / len(x))) + 1e-4
+    def binned(weights_flat: np.ndarray | None) -> np.ndarray:
+        w0 = omf_flat if weights_flat is None else weights_flat * omf_flat
+        w1 = f_flat if weights_flat is None else weights_flat * f_flat
+        return (np.bincount(idx, w0, minlength=n_bins) + np.bincount(idx + 1, w1, minlength=n_bins)).reshape(len(grid), K)
+
+    counts = binned(w.ravel())
+    prior = binned(None) / len(x) + 1e-4
     prior /= prior.sum(axis=1, keepdims=True)
     return (counts + DYN_PRIOR * prior) / (counts.sum(axis=1, keepdims=True) + DYN_PRIOR), h
 

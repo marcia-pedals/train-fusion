@@ -45,7 +45,7 @@ import numpy as np
 import polars as pl
 
 from common import parallel, paths
-from features import frames
+from features import comb, frames
 from labels import load as label_load
 from labels.frames import frame_labels
 from model import dynamics_view, emissions, evaluate, fit, infer, ride_view, schemas
@@ -109,7 +109,11 @@ _L: dict = {}
 
 def _init_worker(ids):
     global _F, _L
-    _F = {rid: frames.load(rid) for rid in ids}
+    _F = {}
+    for rid in ids:
+        f = frames.load(rid, check=False)
+        comb.preload_steady(f, rid)
+        _F[rid] = f
     _L = {rid: frame_labels(rid) for rid in ids}
 
 
@@ -166,10 +170,14 @@ def main():
     ids = paths.labelled_ids()
     if waiting := sorted(set(paths.recording_ids()) - set(ids)):
         print(f"leaving out {len(waiting)} recording(s) not labelled yet: {', '.join(waiting)}")
-    F = load_features(ids, args.features, args.jobs)
+    frames.build_all(ids, args.features, args.jobs)
+    comb.build_steady_all(ids, args.features, args.jobs)
     L = {rid: frame_labels(rid) for rid in ids}
 
     if args.final:
+        F = {rid: frames.load(rid, check=False) for rid in ids}
+        for rid, f in F.items():
+            comb.preload_steady(f, rid)
         p = fit.fit([F[i] for i in ids], [L[i] for i in ids])
         save_json(paths.PARAMS / "all.json", p)
         print("wrote", paths.PARAMS / "all.json")
@@ -180,10 +188,10 @@ def main():
     dynamics_view.export([L[i] for i in ids], run)
     jobs = min(args.jobs, len(ids))
     if jobs == 1:
-        _F, _L = F, L
+        _init_worker(ids)
     else:
         print(f"{len(ids)} folds, {jobs} at a time")
-    del F, L  # the workers load their own: don't hold a copy here while they run
+    del L  # the workers load their own: don't hold a copy here while they run
     leg_rows, ride_rows = [], []
     for legs, rides, lines in run_folds(ids, run, args.ablate, jobs):
         leg_rows += legs

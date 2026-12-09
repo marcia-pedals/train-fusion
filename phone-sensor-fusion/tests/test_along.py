@@ -206,3 +206,20 @@ def test_live_turns_the_direction_with_a_curve():
         if t == 109:  # turned with the track before any braking shows it
             assert (-live.u[0] @ np.array([live.e1, np.cross(live.up, live.e1)]))[:2] @ n[t] > 0.99
     assert np.abs(read[110:] - dv[110:]).max() <= 0.1 + 1e-9
+
+
+def test_live_all_dv_false_matches_full_grid():
+    rng = np.random.default_rng(10)
+    grid = np.r_[np.arange(-10.0, -1.5, 0.5), np.round(np.arange(-1.5, 1.51, 0.25), 2)]
+    real = np.abs(grid) <= along.MAX_DV
+    acc = np.c_[rng.normal(0, 0.25, (40, 2)), -np.ones(40)]  # includes large shoves > MAX_DV
+    a = along.Live(grid, acc[0], (0.05, 1.0))
+    b = along.Live(grid, acc[0], (0.05, 1.0))
+    for t in range(len(acc)):
+        w = np.zeros(len(grid))
+        w[real] = rng.random(real.sum())
+        w /= 2 * w.sum()
+        fa = a.step(acc[t], 0.2, 0.05, 15.0, w, 0.1, 0.4, all_dv=True)
+        fb = b.step(acc[t], 0.2, 0.05, 15.0, w, 0.1, 0.4, all_dv=False)
+        assert np.allclose(fa[real] / fa[real].max(), fb[real] / fb[real].max(), atol=1e-12)
+        assert np.allclose(a.p, b.p, atol=1e-12) and np.allclose(a.P, b.P, atol=1e-12) and np.allclose(a.up, b.up, atol=1e-12)

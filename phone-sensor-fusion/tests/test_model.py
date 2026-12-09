@@ -68,8 +68,13 @@ def test_smooth_upto_is_smoothing_the_prefix():
     prior = rng.random(N); prior /= prior.sum()
     log_b = rng.normal(size=(T, N))
     m = hmm.messages(log_b, lambda t: A, prior)
+    prev_g = prev_b = None
     for t1 in (0, 3, T - 1):
-        assert np.allclose(hmm.smooth_upto(m, log_b, lambda t: A, t1), hmm.messages(log_b[:t1 + 1], lambda t: A, prior).gamma)
+        want = hmm.messages(log_b[:t1 + 1], lambda t: A, prior).gamma
+        assert np.allclose(hmm.smooth_upto(m, log_b, lambda t: A, t1), want)
+        g, prev_b, _ = hmm.smooth_upto_cached(m, log_b, lambda t: A, t1, prev_g, prev_b)
+        prev_g = g
+        assert np.allclose(g, want)
 
 
 def _dynamics(M=2):

@@ -160,33 +160,40 @@ def _p_true(loc: stations.Localisation, stops: list[load.Stop], lab: FrameLabels
     t = np.arange(T) + 0.5
     k = np.searchsorted(span[:, 0], t, side="right") - 1  # last labelled stop at t (-1: none yet)
     j = np.searchsorted(loc.t_stop, np.arange(T), side="right") - 1  # last stop given by frame t
+    at_stop = (k >= 0) & (t < span[np.maximum(k, 0), 1])
     p = np.zeros(T)
-    for tt in range(T):
-        if j[tt] < 0:
+    if len(loc.t_stop) == 0:
+        return p
+    flat_best = np.argmax(loc.now_filt.reshape(len(loc.t_stop), -1), axis=1)
+    best_a, best_d = flat_best // 2, flat_best % 2
+    # (j, k, at_stop) is piecewise constant across the ~30-50 change points in the ride
+    changed = np.r_[True, (j[1:] != j[:-1]) | (k[1:] != k[:-1]) | (at_stop[1:] != at_stop[:-1]), True]
+    edges = np.flatnonzero(changed)
+    for t0, t1 in zip(edges[:-1], edges[1:]):
+        jj = int(j[t0])
+        if jj < 0:
             continue
-        now = loc.now_filt[j[tt]]
-        # At a stop, it and the one before are both right: the localiser hears of a stop
-        # some time into it (stations.stops).
-        right = {k[tt]}
-        if k[tt] >= 0 and t[tt] < span[k[tt], 1]:
-            right.add(k[tt] - 1)
-        p[tt] = max((now[idx[i], d_true] for i in right if i >= 0), default=0.0)
-        a, d = np.unravel_index(np.argmax(now), now.shape)
+        now = loc.now_filt[jj]
+        kk = int(k[t0])
+        right = (kk, kk - 1) if at_stop[t0] else (kk,)
+        valid = [idx[i] for i in right if i >= 0]
+        p[t0:t1] = max((float(now[a_, d_true]) for a_ in valid), default=0.0)
+        a, d = int(best_a[jj]), int(best_d[jj])
+        bval = float(now[a, d])
         if best is not None:
-            best[tt] = now[a, d]
+            best[t0:t1] = bval
         if best_place is not None:
-            best_place[tt] = a, d
-        is_truth = d == d_true and any(i >= 0 and idx[i] == a for i in right)
+            best_place[t0:t1] = a, d
+        is_truth = d == d_true and a in valid
         if top_wrong is not None:
             others = now.copy()
-            for i in right:
-                if i >= 0:
-                    others[idx[i], d_true] = 0.0
-            top_wrong[tt] = others.max()
+            for a_ in valid:
+                others[a_, d_true] = 0.0
+            top_wrong[t0:t1] = float(others.max())
         if wrong is not None:
-            wrong[tt] = now[a, d] > FIX_P and not is_truth
+            wrong[t0:t1] = bval > FIX_P and not is_truth
         if best_wrong is not None:
-            best_wrong[tt] = not is_truth
+            best_wrong[t0:t1] = not is_truth
     return p
 
 

@@ -39,11 +39,15 @@ N_ST = states.N_STOPPED
 def _level_ll(q: dict, x: np.ndarray) -> np.ndarray:
     """[T, N] weighted Gaussian log-likelihood of a level measurement per state."""
     knots, mean = np.asarray(q["knots"]), np.asarray(q["mean"])
-    mu = np.where(states.MODE == MOVING, np.interp(states.V, knots[1:], mean[1:]), mean[0])
+    mu = np.r_[mean[0], np.interp(states.V_MOVING, knots[1:], mean[1:])]
     z2 = ((x[:, None] - mu[None, :]) / q["sd"]) ** 2
     # a Gaussian plus a flat floor: a level that fits no speed (a voice, a passing train,
     # the phone being handled) then says nothing, instead of forcing the least bad speed
-    return q["weight"] * np.log((1 - LEVEL_OUTLIER) * np.exp(-0.5 * z2) + LEVEL_OUTLIER * LEVEL_FLOOR)
+    ll = q["weight"] * np.log((1 - LEVEL_OUTLIER) * np.exp(-0.5 * z2) + LEVEL_OUTLIER * LEVEL_FLOOR)
+    out = np.empty((len(x), states.N))
+    out[:, :N_ST] = ll[:, :1]
+    out[:, N_ST:] = states.over_regimes(ll[:, 1:])
+    return out
 
 
 def _relative(ll: np.ndarray) -> np.ndarray:
@@ -84,23 +88,29 @@ def wheel_ll(p: dict, f: dict, phone_state_now: np.ndarray) -> np.ndarray:
     return out
 
 
-def log_emissions(p: dict, f: dict, phone: np.ndarray, use=ALL) -> np.ndarray:
+def log_emissions(p: dict, f: dict, phone: np.ndarray, use=ALL, parts: dict | None = None) -> np.ndarray:
     """phone: [T, 3] from features/phone_state.py; it decides which measurements count."""
     T = len(phone)
     lb = np.zeros((T, states.N))
     state = phone.argmax(axis=1)
     resting = state == phone_state.RESTING
     if "tone" in use:
-        lb[:, N_ST:] += states.over_regimes(tone_ll(p, f))
+        tl = tone_ll(p, f)
+        if parts is not None:
+            parts["tone"] = tl
+        lb[:, N_ST:] += states.over_regimes(tl)
     if "wheel" in use:
-        lb[:, N_ST:] += states.over_regimes(wheel_ll(p, f, state))
+        wl = wheel_ll(p, f, state)
+        if parts is not None:
+            parts["wheel"] = wl
+        lb[:, N_ST:] += states.over_regimes(wl)
     if "rumble" in use and p["level"]["rumble"]:
         lb += _level_ll(p["level"]["rumble"], f["rumble_db"])
-    if "vib" in use:  # a resting phone only (model/fit.py)
+    if "vib" in use and resting.any():  # a resting phone only (model/fit.py)
         for i, band in enumerate(("vib_low", "vib_high")):
             q = p["level"][f"{band}/resting"]
             if q:
-                lb[resting] += _level_ll(q, f["vib_db"][:, i])[resting]
+                lb[resting] += _level_ll(q, f["vib_db"][resting, i])
     if "chime" in use:
         for name, mode in (("open", OPEN_CHIME), ("close", CLOSE_CHIME)):
             cat = np.digitize(f[f"{name}_chime"], CHIME_EDGES)
