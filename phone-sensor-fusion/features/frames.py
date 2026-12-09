@@ -149,10 +149,12 @@ def still_bias(g: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     sec = g[:n * IMU_FS].reshape(n, IMU_FS, 3)
     still = np.sqrt((sec**2).sum(axis=2).mean(axis=1)) < GYRO_STILL
     med = np.median(sec, axis=1)
+    still_meds = med[still]
+    cnt = np.cumsum(still)
     bias = np.zeros((n + 1, 3))
     for t in range(1, n + 1):
-        bias[t] = np.median(med[:t][still[:t]], axis=0) if still[:t].any() else 0.0
-    return np.repeat(bias, IMU_FS, axis=0)[:len(g)], np.r_[0, np.cumsum(still)]
+        bias[t] = np.median(still_meds[:cnt[t - 1]], axis=0) if still[t - 1] else bias[t - 1]
+    return np.repeat(bias, IMU_FS, axis=0)[:len(g)], np.r_[0, cnt]
 
 
 def gyro_frame(a: np.ndarray, rate: np.ndarray, T: int) -> tuple[np.ndarray, np.ndarray]:
@@ -172,15 +174,17 @@ def extract(rec: Recording, x: np.ndarray | None = None) -> dict:
     x = aligned_audio(rec) if x is None else x
 
     f, db = spectrogram_db(x, FS, CHIME_NWIN, CHIME_HOP)
-    per_s = FS // CHIME_HOP  # 62.5 -> use exact frame times instead
     frame_of = ((np.arange(db.shape[1]) * CHIME_HOP + CHIME_NWIN / 2) / FS).astype(int)
     for name, partials in CHIME_PARTIALS.items():
         prom = np.array([band_prominence(db, f, fc) for fc in partials])
         on = (prom > CHIME_DB).sum(axis=0) >= CHIME_MIN_PARTIALS
-        if CHIME_VETO[name]:
-            on &= ~np.all([band_prominence(db, f, fc) > CHIME_DB for fc in CHIME_VETO[name]], axis=0)
-        if CHIME_FUNDAMENTAL[name]:
-            on &= band_prominence(db, f, CHIME_FUNDAMENTAL[name]) > CHIME_FUNDAMENTAL_DB
+        if CHIME_VETO[name] and on.any():
+            hit = np.flatnonzero(on)
+            sub = db[:, hit]
+            on[hit] &= ~np.all([band_prominence(sub, f, fc) > CHIME_DB for fc in CHIME_VETO[name]], axis=0)
+        if CHIME_FUNDAMENTAL[name] and on.any():
+            hit = np.flatnonzero(on)
+            on[hit] &= band_prominence(db[:, hit], f, CHIME_FUNDAMENTAL[name]) > CHIME_FUNDAMENTAL_DB
         frac = np.bincount(frame_of, on, minlength=T)[:T] / np.maximum(np.bincount(frame_of, minlength=T)[:T], 1)
         out[f"{name}_chime"] = frac.astype(np.float32)
 

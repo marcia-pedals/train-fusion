@@ -12,7 +12,7 @@ import {loadRuns, runBase} from "../lib/runs";
 import {rideStart, TIME_ZONE} from "../lib/rides";
 import {stationCode} from "../lib/stations";
 import Canvas, {type Draw} from "./Canvas";
-import {DOOR_CLOSE, DOOR_OPEN, MODE_SHORT, drawBand, drawCrosses, drawEvents, drawGrid, drawLine, drawLoading, drawStack, drawStrip, drawTiles, makeTiles, type Tiles} from "./draw";
+import {DOOR_CLOSE, DOOR_OPEN, MODE_SHORT, drawBand, drawCrosses, drawEvents, drawGrid, drawLine, drawLoading, drawStrip, drawTiles, makeStackTiles, makeTiles, type Tiles} from "./draw";
 import {
   BLUES, BLUES_DARK, DIVERGING, DIVERGING_DARK, MAGMA, MODE_COLORS, clampView, clock, cssVar, tOf, ticks, xOf, zoomView,
 } from "./timeline";
@@ -68,7 +68,7 @@ interface Track {
   short: string;  // on its switch in the track bar
   group: GroupKey;  // tracks of a group sit together; a gap between groups
   height: number;
-  draw: Draw;
+  draw: (ctx: CanvasRenderingContext2D, width: number, height: number, view: View) => void;
   value?: (i: number) => ReactNode;  // at second i
   // in the gutter, under the name; `sharedLegend`: the group's legend, shown on the first of
   // its tracks that is on
@@ -167,7 +167,7 @@ function RideView({ride}: {ride: Ride}) {
   }), [ride, meta, T, dark]);
   const tiles = useMemo((): RideTiles => ({spec: specTiles, accel: accelTiles, ...beliefTiles}), [specTiles, accelTiles, beliefTiles]);
 
-  const allTracks = useTracks(ride, tiles, view, combLabel, setCombLabel);
+  const allTracks = useTracks(ride, tiles, combLabel, setCombLabel);
   const tracks = allTracks.filter((t) => !off.has(t.key));
   const axis = useAxis(meta, view, hide, cursor, hover);
 
@@ -370,7 +370,7 @@ function RideView({ride}: {ride: Ride}) {
                 {t.value && at != null && <span className="value">{t.value(at)}</span>}
                 {legend && <span className="legend-in">{t.legend}</span>}
               </div>
-              <Canvas height={t.height} draw={t.draw} />
+              <TrackCanvas height={t.height} draw={t.draw} view={view} />
               {below && <><div className="gutter" /><div className="below">{t.below}</div></>}
             </div>
           );
@@ -384,11 +384,16 @@ function RideView({ride}: {ride: Ride}) {
   );
 }
 
-/** The tracks, top to bottom, drawn for the current view. */
+function TrackCanvas({height, draw, view}: {height: number; draw: Track["draw"]; view: View}) {
+  const bound = useCallback<Draw>((ctx, w, h) => draw(ctx, w, h, view), [draw, view]);
+  return <Canvas height={height} draw={bound} />;
+}
+
+/** The tracks, top to bottom, built once per ride (independent of pan/zoom `view`). */
 /** The rasters as tiles; the spectrograms' only once they have loaded. */
 interface RideTiles { spec?: Tiles; accel?: Tiles; speedFilt: Tiles; speedSmooth: Tiles; combTone: Tiles; combWheel: Tiles }
 
-function useTracks(ride: Ride, tiles: RideTiles, view: View,
+function useTracks(ride: Ride, tiles: RideTiles,
                    combLabel: boolean, setCombLabel: (on: boolean) => void): Track[] {
   const {meta} = ride;
   const s = meta.series;
@@ -454,7 +459,7 @@ function useTracks(ride: Ride, tiles: RideTiles, view: View,
               at label {fmt(llAt(data, i, Math.min(Math.round(at / meta.speed_post.dv), nb - 1)))}</span>}
         </>;
       },
-      draw: (ctx, w, h) => {
+      draw: (ctx, w, h, view) => {
         drawTiles(ctx, w, h, view, t, beliefBins);
         beliefAxis(ctx, w, h);
         if (combLabel) drawLine(ctx, w, view, s.v_label, vY(h), {color: colors.label, width: 1.25});
@@ -474,7 +479,7 @@ function useTracks(ride: Ride, tiles: RideTiles, view: View,
         value: (i) => i >= T ? null : <>
           <span>open <b>{open[i].toFixed(2)}</b></span><span>close <b>{close[i].toFixed(2)}</b></span>
         </>,
-        draw: (ctx, w, h) => {
+        draw: (ctx, w, h, view) => {
           drawGrid(ctx, w, [0, ...edges, 1], yy(h), (v) => `${v}`, colors.grid, colors.text);
           drawLine(ctx, w, view, close, yy(h), {color: DOOR_CLOSE, width: 1.25});
           drawLine(ctx, w, view, open, yy(h), {color: DOOR_OPEN, width: 1.25});
@@ -486,6 +491,9 @@ function useTracks(ride: Ride, tiles: RideTiles, view: View,
     const levelTrack = (key: string, name: string, short: string, x: (number | null)[],
                         curveAt: (i: number) => LevelCurve | null): Track => {
       const exp = (i: number, v: number | null) => { const c = curveAt(i); return c && v != null ? levelMean(c, v) : null; };
+      const expSmooth = s.v_smooth.map((v, i) => exp(i, v));
+      const expLo = Array.from({length: T}, (_, i) => { const e = exp(i, s.v_label[i]); return e == null ? null : e - curveAt(i)!.sd; });
+      const expHi = Array.from({length: T}, (_, i) => { const e = exp(i, s.v_label[i]); return e == null ? null : e + curveAt(i)!.sd; });
       const lo = robustRange(x, (i) => exp(i, s.v_label[i]), curveAt, T);
       const y = (h: number) => (val: number) => h - 3 - ((val - lo[0]) / (lo[1] - lo[0])) * (h - 6);
       return {
@@ -505,15 +513,14 @@ function useTracks(ride: Ride, tiles: RideTiles, view: View,
                 z {((x[i]! - e) / c.sd >= 0 ? "+" : "−") + Math.abs((x[i]! - e) / c.sd).toFixed(1)}</span>}
           </>;
         },
-        draw: (ctx, w, h) => {
+        draw: (ctx, w, h, view) => {
           const yy = y(h);
           const step = niceStep(lo[1] - lo[0]);
           const vals: number[] = [];
           for (let v = Math.ceil(lo[0] / step) * step; v <= lo[1]; v += step) vals.push(v);
           drawGrid(ctx, w, vals, yy, (v) => (v === vals[vals.length - 1] ? `${v} dB` : `${v}`), colors.grid, colors.text);
-          drawBand(ctx, w, view, (i) => { const e = exp(i, s.v_label[i]); return e == null ? null : e - curveAt(i)!.sd; },
-            (i) => { const e = exp(i, s.v_label[i]); return e == null ? null : e + curveAt(i)!.sd; }, T, yy, colors.label + "38");
-          drawLine(ctx, w, view, s.v_smooth.map((v, i) => exp(i, v)), yy, {color: colors.filt, width: 1.25, dash: [4, 3]});
+          drawBand(ctx, w, view, (i) => expLo[i], (i) => expHi[i], T, yy, colors.label + "38");
+          drawLine(ctx, w, view, expSmooth, yy, {color: colors.filt, width: 1.25, dash: [4, 3]});
           drawLine(ctx, w, view, x, yy, {color: colors.smooth + "55", width: 1});  // faint where it doesn't count
           drawLine(ctx, w, view, x, yy, {color: colors.smooth, width: 1.25, where: (i) => curveAt(i) != null});
         },
@@ -534,14 +541,20 @@ function useTracks(ride: Ride, tiles: RideTiles, view: View,
       <Key color={guessColors.confident} square>confidently wrong</Key>
     </span>;
     const modeLegend = <span className="legend-row">{MODE_SHORT.map((name, k) => <Key key={name} color={MODE_COLORS[k]} square>{name}</Key>)}</span>;
+    const modeFiltTiles = makeStackTiles(s.mode_filt, MODE_COLORS, 44);
+    const modeSmoothTiles = makeStackTiles(s.mode_smooth, MODE_COLORS, 44);
     // standing, then the regimes in model/states.py's order, coloured as on the dynamics page
     const regimeShort = ["standing", ...(meta.regime_names ?? [])];
     const regimeColors = [cssVar("--line-strong"), cssVar("--reg-0"), cssVar("--reg-1"), cssVar("--reg-3"), cssVar("--reg-2")];
     const regimeLegend = <span className="legend-row">{regimeShort.map((name, k) => <Key key={name} color={regimeColors[k]} square>{name}</Key>)}</span>;
-    const regimeStack = (key: string, name: string, short: string, ps: number[][]): Track => ({
-      key, name, short, group: "regime", height: 44, below: regimeLegend, sharedBelow: true,
-      value: (i) => { const k = argmax(ps[i]); return `${regimeShort[k]} ${ps[i][k].toFixed(2)}`; },
-      draw: (ctx, w, h) => drawStack(ctx, w, h, view, ps, regimeColors)});
+    const regimeStack = (key: string, name: string, short: string, ps: number[][]): Track => {
+      const stackTiles = makeStackTiles(ps, regimeColors, 44);
+      return {
+        key, name, short, group: "regime", height: 44, below: regimeLegend, sharedBelow: true,
+        value: (i) => { const k = argmax(ps[i]); return `${regimeShort[k]} ${ps[i][k].toFixed(2)}`; },
+        draw: (ctx, w, h, view) => drawTiles(ctx, w, h, view, stackTiles),
+      };
+    };
     // stops, an x at each, and the distance between each two in a row (`m[k]`:
     // between k and k + 1); the value: which stop, or which two the mouse is between
     const km = (m: number | null | undefined) => (m == null ? null : `${(m / 1000).toFixed(2)} km`);
@@ -554,18 +567,18 @@ function useTracks(ride: Ride, tiles: RideTiles, view: View,
         if (k === 0 || k === ts.length) return <>{k} of {ts.length} so far</>;
         return <>{k} → {k + 1}{m && m[k - 1] != null && <>: <b>{km(m[k - 1])}</b></>}</>;
       },
-      draw: (ctx, w, h) => drawCrosses(ctx, w, h, view, ts, color, m?.map(km), colors.text)});
+      draw: (ctx, w, h, view) => drawCrosses(ctx, w, h, view, ts, color, m?.map(km), colors.text)});
     const truth = meta.true_stops;
     const locStops = meta.loc_stops ?? meta.loc_openings ?? [];
     const tracksOut: Track[] = [
       {key: "audio", name: "Audio", short: "Audio", group: "spectra", height: 150, legend: doorLegend, sharedLegend: true,
-        draw: (ctx, w, h) => {
+        draw: (ctx, w, h, view) => {
           if (tiles.spec) drawTiles(ctx, w, h, view, tiles.spec); else drawLoading(ctx, w, h, MAGMA);
           freqAxis(ctx, w, h, meta.spec.fmax, [0, 1000, 2000, 3000, 4000], unitOnTop([0, 1000, 2000, 3000, 4000], "kHz", 1000));
           drawEvents(ctx, w, h, view, meta.events);
         }},
       {key: "accel", name: "Accelerometer", short: "Accel", group: "spectra", height: 110, legend: doorLegend, sharedLegend: true,
-        draw: (ctx, w, h) => {
+        draw: (ctx, w, h, view) => {
           if (tiles.accel) drawTiles(ctx, w, h, view, tiles.accel); else drawLoading(ctx, w, h, MAGMA);
           freqAxis(ctx, w, h, meta.accel.fmax, [0, 10, 20, 30, 40], unitOnTop([0, 10, 20, 30, 40], "Hz"));
           drawEvents(ctx, w, h, view, meta.events);
@@ -578,35 +591,35 @@ function useTracks(ride: Ride, tiles: RideTiles, view: View,
       levelTrack("vib-high", "Vibration 10–45 Hz", "Vib hi", meta.levels.vib_high.x, phoneCurve(meta.levels.vib_high.curves)),
       {key: "speed-filt", name: "Speed belief, filtered", short: "Filt", group: "belief", height: 120,
         value: (i) => <Interval mean={s.v_filt[i]} lo={s.v_filt_lo[i]} hi={s.v_filt_hi[i]} />,
-        draw: (ctx, w, h) => { drawTiles(ctx, w, h, view, tiles.speedFilt, beliefBins); beliefAxis(ctx, w, h); }},
+        draw: (ctx, w, h, view) => { drawTiles(ctx, w, h, view, tiles.speedFilt, beliefBins); beliefAxis(ctx, w, h); }},
       {key: "speed-smooth", name: "Speed belief, smoothed", short: "Smooth", group: "belief", height: 120,
         value: (i) => <Interval mean={s.v_smooth[i]} lo={s.v_smooth_lo[i]} hi={s.v_smooth_hi[i]} />,
-        draw: (ctx, w, h) => { drawTiles(ctx, w, h, view, tiles.speedSmooth, beliefBins); beliefAxis(ctx, w, h); }},
+        draw: (ctx, w, h, view) => { drawTiles(ctx, w, h, view, tiles.speedSmooth, beliefBins); beliefAxis(ctx, w, h); }},
       ...(s.v_path ? [{key: "speed-path", name: "Speed, most likely path", short: "Path", group: "belief", height: 90,
         value: (i: number) => <>{s.v_path![i].toFixed(1)} m/s</>,
-        draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => {
+        draw: (ctx: CanvasRenderingContext2D, w: number, h: number, view: View) => {
           speedAxis(ctx, w, h);
           drawLine(ctx, w, view, s.v_path!, ySpeed(h), {color: colors.smooth, width: 1.5});
         }} satisfies Track] : []),
       {key: "mode-label", name: "Mode, labelled", short: "Label", group: "mode", height: 36, below: modeLegend, sharedBelow: true,
         value: (i) => (s.mode_label[i] >= 0 ? modeShort[s.mode_label[i]] : "–"),
-        draw: (ctx, w, h) => drawStrip(ctx, w, h, view, s.mode_label, MODE_COLORS)},
+        draw: (ctx, w, h, view) => drawStrip(ctx, w, h, view, s.mode_label, MODE_COLORS)},
       {key: "mode-filt", name: "Mode, filtered", short: "Filt", group: "mode", height: 44, below: modeLegend, sharedBelow: true,
         value: (i) => { const k = argmax(s.mode_filt[i]); return `${modeShort[k]} ${s.mode_filt[i][k].toFixed(2)}`; },
-        draw: (ctx, w, h) => drawStack(ctx, w, h, view, s.mode_filt, MODE_COLORS)},
+        draw: (ctx, w, h, view) => drawTiles(ctx, w, h, view, modeFiltTiles)},
       {key: "mode-smooth", name: "Mode, smoothed", short: "Smooth", group: "mode", height: 44, below: modeLegend, sharedBelow: true,
         value: (i) => { const k = argmax(s.mode_smooth[i]); return `${modeShort[k]} ${s.mode_smooth[i][k].toFixed(2)}`; },
-        draw: (ctx, w, h) => drawStack(ctx, w, h, view, s.mode_smooth, MODE_COLORS)},
+        draw: (ctx, w, h, view) => drawTiles(ctx, w, h, view, modeSmoothTiles)},
       ...(s.mode_path ? [{key: "mode-path", name: "Mode, most likely path", short: "Path", group: "mode", height: 36,
         value: (i: number) => modeShort[s.mode_path![i]],
         below: modeLegend, sharedBelow: true,
-        draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => drawStrip(ctx, w, h, view, s.mode_path!, MODE_COLORS)} satisfies Track] : []),
+        draw: (ctx: CanvasRenderingContext2D, w: number, h: number, view: View) => drawStrip(ctx, w, h, view, s.mode_path!, MODE_COLORS)} satisfies Track] : []),
       ...(s.regime_filt && s.regime_smooth && s.regime_path ? [
         regimeStack("regime-filt", "Regime, filtered", "Filt", s.regime_filt),
         regimeStack("regime-smooth", "Regime, smoothed", "Smooth", s.regime_smooth),
         {key: "regime-path", name: "Regime, most likely path", short: "Path", group: "regime", height: 36,
           value: (i: number) => regimeShort[s.regime_path![i]], below: regimeLegend, sharedBelow: true,
-          draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => drawStrip(ctx, w, h, view, s.regime_path!, regimeColors)} satisfies Track,
+          draw: (ctx: CanvasRenderingContext2D, w: number, h: number, view: View) => drawStrip(ctx, w, h, view, s.regime_path!, regimeColors)} satisfies Track,
       ] : []),
       ...(truth ? [stopsTrack("loc-in-truth", "Stops, labelled", "Truth", truth.map((o) => o.t),
         truth.slice(1).map((o) => o.m), colors.label)] : []),
@@ -625,7 +638,7 @@ function useTracks(ride: Ride, tiles: RideTiles, view: View,
             {g && <span className="key">best guess: <b>{guessText(g)}</b>&nbsp;{g.status === "confident" ? "confidently wrong" : g.status}</span>}
           </>;
         },
-        draw: (ctx, w, h) => {
+        draw: (ctx, w, h, view) => {
           // the probabilities, and under them (if the run has it) the best guess as a row of
           // blocks, one per stretch of one guess and status
           const hp = meta.loc_guesses ? h - GUESS_H : h;
@@ -661,7 +674,7 @@ function useTracks(ride: Ride, tiles: RideTiles, view: View,
         }},
     ];
     return tracksOut;
-  }, [ride, meta, tiles, view, vMax, speedBins, s, T, combLabel, setCombLabel]);
+  }, [ride, meta, tiles, vMax, speedBins, s, T, combLabel, setCombLabel]);
 }
 
 /** A level curve's mean at speed v (0: standing), as model/emissions.py _level_ll has it. */
@@ -779,19 +792,22 @@ function TrackBar({tracks, off, setOff}: {tracks: Track[]; off: Set<string>; set
 /** The whole ride, small, with the part in view: click or drag to move there. */
 function Overview({meta, view, onMove, hidden}: {meta: RideMeta; view: View; onMove: (t: number) => void; hidden: boolean}) {
   const whole = useMemo(() => ({t0: 0, t1: meta.T}), [meta.T]);
-  const draw = useCallback<Draw>((ctx, w, h) => {
-    if (hidden) return;  // blank, but keeping its place: nothing below jumps
+  const {standing, maxV} = useMemo(() => {
     const s = meta.series;
     let m = 10;
     for (const v of s.v_smooth) m = Math.max(m, v ?? 0);
-    drawStrip(ctx, w, h, whole, s.mode_smooth.map((ps) => (ps[0] < 0.5 ? 1 : -1)), ["", cssVar("--surface-2")]);
-    drawLine(ctx, w, whole, s.v_smooth, (x) => h - 2 - (x / m) * (h - 4), {color: cssVar("--accent"), width: 1});
+    return {standing: s.mode_smooth.map((ps) => (ps[0] < 0.5 ? 1 : -1)), maxV: m};
+  }, [meta.series]);
+  const draw = useCallback<Draw>((ctx, w, h) => {
+    if (hidden) return;  // blank, but keeping its place: nothing below jumps
+    drawStrip(ctx, w, h, whole, standing, ["", cssVar("--surface-2")]);
+    drawLine(ctx, w, whole, meta.series.v_smooth, (x) => h - 2 - (x / maxV) * (h - 4), {color: cssVar("--accent"), width: 1});
     ctx.fillStyle = cssVar("--accent") + "22";
     ctx.strokeStyle = cssVar("--accent");
     const x0 = xOf(view.t0, whole, w), x1 = xOf(view.t1, whole, w);
     ctx.fillRect(x0, 0, x1 - x0, h);
     ctx.strokeRect(x0 + 0.5, 0.5, Math.max(x1 - x0 - 1, 1), h - 1);
-  }, [meta, view, whole, hidden]);
+  }, [meta.series.v_smooth, standing, maxV, view, whole, hidden]);
   const ref = useRef<HTMLDivElement>(null);
   const move = (e: React.PointerEvent) => {
     if (hidden) return;

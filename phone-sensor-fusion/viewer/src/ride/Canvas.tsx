@@ -19,8 +19,11 @@ export default function Canvas({draw, height, className}: {draw: Draw; height: n
     const el = ref.current;
     if (!el || !width) return;
     const dpr = window.devicePixelRatio || 1;
-    el.width = Math.round(width * dpr);
-    el.height = Math.round(height * dpr);
+    const bw = Math.round(width * dpr), bh = Math.round(height * dpr);
+    if (el.width !== bw || el.height !== bh) {
+      el.width = bw;
+      el.height = bh;
+    }
     const ctx = el.getContext("2d")!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);

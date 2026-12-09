@@ -9,6 +9,8 @@ const DELAY_MS = 250;
 
 export default function Tooltips() {
   const [tip, setTip] = useState<Tip | null>(null);
+  const tipOpen = useRef(false);
+  tipOpen.current = tip !== null;
   const timer = useRef<number | undefined>(undefined);
   const current = useRef<Element | null>(null);
 
@@ -27,7 +29,7 @@ export default function Tooltips() {
       window.clearTimeout(timer.current);
       if (!el) return setTip(null);
       if (e.type === "focusin") show(el);
-      else timer.current = window.setTimeout(() => show(el), tip ? 0 : DELAY_MS);
+      else timer.current = window.setTimeout(() => show(el), tipOpen.current ? 0 : DELAY_MS);
     };
     const hide = () => { current.current = null; window.clearTimeout(timer.current); setTip(null); };
     document.addEventListener("mouseover", over);
@@ -42,7 +44,7 @@ export default function Tooltips() {
       document.removeEventListener("mousedown", hide);
       document.removeEventListener("keydown", hide);
     };
-  }, [tip]);
+  }, []);
 
   // centred on the element, but kept inside the window
   const box = useRef<HTMLDivElement>(null);

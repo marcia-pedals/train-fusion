@@ -2,11 +2,12 @@
 // regime (braking / coasting / accelerating at part or full traction) and per speed, how the
 // speed changes over the next second and how likely the regime is to change, against the
 // labelled seconds they were fitted from. #/dynamics?run=<name>; the newest run by default.
-import {useEffect, useMemo, useRef, useState, type ReactNode} from "react";
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from "react";
 import Nav from "../components/Nav";
 import {loadJson, useLoad} from "../lib/data";
 import {readHash, replaceHash} from "../lib/hash";
 import {loadRuns, runBase, runLabel, type RunMeta} from "../lib/runs";
+import {cssVar} from "../ride/timeline";
 
 interface Dynamics {
   dv: number;
@@ -90,7 +91,7 @@ function Plot({width, height, y, yTicks, yFmt, yLabel, cursor, onCursor, childre
     onCursor(v >= 0 && v <= V_MAX ? v : null);
   };
   return (
-    <svg className="dyn-plot" width={width} height={height} onMouseMove={move} onMouseLeave={() => onCursor(null)}>
+    <svg className="dyn-plot" style={{position: "relative"}} width={width} height={height} onMouseMove={move} onMouseLeave={() => onCursor(null)}>
       {yTicks.map((t) => <g key={t}>
         <line x1={M.l} x2={width - M.r} y1={f.y(t)} y2={f.y(t)} className={t === 0 ? "axis0" : "grid"} />
         <text x={M.l - 6} y={f.y(t)} className="tick" textAnchor="end" dominantBaseline="middle">{yFmt(t)}</text>
@@ -121,32 +122,57 @@ function AccelPlot({d, sum, width, cursor, onCursor}: {d: Dynamics; sum: ReturnT
   cursor: number | null; onCursor: (v: number | null) => void}) {
   const height = 440;
   const yT = ticks(A_LIM[0], A_LIM[1], 0.5);
-  // the dots don't depend on the cursor: built once per width, so moving the mouse doesn't redraw them
   const st = STYLES;
-  const dots = useMemo(() => {
+  // draw the ~16k observation dots on a canvas behind the SVG instead of 16k+ <circle> DOM nodes
+  const dotsCanvas = useRef<HTMLCanvasElement>(null);
+  useLayoutEffect(() => {
+    const el = dotsCanvas.current;
+    if (!el) return;
+    const dpr = window.devicePixelRatio || 1;
+    const bw = Math.round(width * dpr), bh = Math.round(height * dpr);
+    if (el.width !== bw || el.height !== bh) {
+      el.width = bw;
+      el.height = bh;
+    }
+    const ctx = el.getContext("2d")!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
     const x = lin(0, V_MAX, M.l, width - M.r), y = lin(A_LIM[0], A_LIM[1], height - M.b, M.t);
+    const cols = ["--reg-0", "--reg-1", "--reg-3", "--reg-2"].map(cssVar);
     const {v, a, regime} = d.points;
-    return <g className="dots">{v.map((vi, i) => a[i] >= A_LIM[0] && a[i] <= A_LIM[1] &&
-      <circle key={i} cx={x(vi)} cy={y(a[i])} r={1.6} style={{fill: st[regime[i]].color}} />)}</g>;
-  }, [d, width]);  // eslint-disable-line react-hooks/exhaustive-deps
+    ctx.globalAlpha = 0.22;
+    for (let r = 0; r < cols.length; r++) {
+      ctx.fillStyle = cols[r];
+      ctx.beginPath();
+      for (let i = 0; i < v.length; i++) {
+        if (regime[i] !== r || a[i] < A_LIM[0] || a[i] > A_LIM[1]) continue;
+        const px = x(v[i]), py = y(a[i]);
+        ctx.moveTo(px + 1.6, py);
+        ctx.arc(px, py, 1.6, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    }
+  }, [d, width]);
   return (
-    <Plot width={width} height={height} y={[A_LIM[0], A_LIM[1]]} yTicks={yT} yFmt={(t) => t.toFixed(1)}
-          yLabel="acceleration (m/s²)" cursor={cursor} onCursor={onCursor}>
-      {(f) => {
-        const xs = d.speeds.map(f.x);
-        return <>
-          {dots}
-          {sum.map((rows, r) => <g key={r}>
-            <path className="band" style={{fill: st[r].color}}
-                  d={pathOf(xs, rows.map((q) => f.y(q.hi))) + pathOf([...xs].reverse(), [...rows].reverse().map((q) => f.y(q.lo))).replace(/^M/, "L") + "Z"} />
-          </g>)}
-          {sum.map((rows, r) => <path key={r} className="mean-halo" d={pathOf(xs, rows.map((q) => f.y(q.mean)))} />)}
-          {sum.map((rows, r) => <path key={r} className="mean" style={{stroke: st[r].color}}
-                                      d={pathOf(xs, rows.map((q) => f.y(q.mean)))} />)}
-          <EndLabels f={f} items={sum.map((rows, r) => ({y: f.y(rows[rows.length - 1].mean), text: d.regimes[r], style: st[r]}))} />
-        </>;
-      }}
-    </Plot>
+    <div style={{position: "relative", width, height}}>
+      <canvas ref={dotsCanvas} style={{position: "absolute", inset: 0, width, height, pointerEvents: "none"}} />
+      <Plot width={width} height={height} y={[A_LIM[0], A_LIM[1]]} yTicks={yT} yFmt={(t) => t.toFixed(1)}
+            yLabel="acceleration (m/s²)" cursor={cursor} onCursor={onCursor}>
+        {(f) => {
+          const xs = d.speeds.map(f.x);
+          return <>
+            {sum.map((rows, r) => <g key={r}>
+              <path className="band" style={{fill: st[r].color}}
+                    d={pathOf(xs, rows.map((q) => f.y(q.hi))) + pathOf([...xs].reverse(), [...rows].reverse().map((q) => f.y(q.lo))).replace(/^M/, "L") + "Z"} />
+            </g>)}
+            {sum.map((rows, r) => <path key={r} className="mean-halo" d={pathOf(xs, rows.map((q) => f.y(q.mean)))} />)}
+            {sum.map((rows, r) => <path key={r} className="mean" style={{stroke: st[r].color}}
+                                        d={pathOf(xs, rows.map((q) => f.y(q.mean)))} />)}
+            <EndLabels f={f} items={sum.map((rows, r) => ({y: f.y(rows[rows.length - 1].mean), text: d.regimes[r], style: st[r]}))} />
+          </>;
+        }}
+      </Plot>
+    </div>
   );
 }
 
