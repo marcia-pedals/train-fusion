@@ -5,11 +5,10 @@
 import {useEffect, useMemo, useRef, useState} from "react";
 import {TABLES, type Legs, type Rides} from "../generated/tables";
 import {loadParquet, useLoad} from "../lib/data";
-import {readHash, replaceHash} from "../lib/hash";
 import {rideInfo} from "../lib/rides";
-import {loadRuns, runBase, runLabel, type RunMeta} from "../lib/runs";
+import {runBase, runLabel, useRunState, type RunMeta} from "../lib/runs";
 import {stationCode} from "../lib/stations";
-import Nav from "../components/Nav";
+import Nav, {WithRuns} from "../components/Nav";
 import Segmented from "../components/Segmented";
 import ColumnPicker, {useHiddenColumns} from "./ColumnPicker";
 import {EXTRA_DESCRIPTIONS, LEG_COLUMNS, RIDE_COLUMNS, legRowHref, rideRowHref, type Column, type LegRow, type RideRow} from "./columns";
@@ -59,21 +58,12 @@ const rideKey = (r: RideRow) => `${r.ride}|${r.variant}`;
 const legKey = (r: LegRow) => `${r.ride}|${r.variant}|${r.leg}`;
 
 export default function ResultsPage({view}: {view: View}) {
-  const runs = useLoad(loadRuns);
-  if (runs.status === "loading") return <p className="status">Loading…</p>;
-  if (runs.status === "error" || runs.value.length === 0) {
-    return <div className="status error"><p>No evaluation runs yet.</p>
-      {runs.status === "error" && <pre>{runs.error}</pre>}
-      <p>Run <code>python -m pipeline</code> in <code>phone-sensor-fusion/</code> first.</p></div>;
-  }
-  return <Results runs={runs.value} view={view} />;
+  return <WithRuns>{(runs) => <Results runs={runs} view={view} />}</WithRuns>;
 }
 
 function Results({runs, view}: {runs: RunMeta[]; view: View}) {
   const toolbar = useToolbarHeight();
-  const known = (name: string | null) => (name && runs.some((r) => r.name === name) ? name : null);
-  const [run, setRun] = useState(() => known(readHash().params.get("run")) ?? runs[0].name);
-  const [vs, setVs] = useState(() => known(readHash().params.get("vs")));
+  const {run, setRun, vs, setVs} = useRunState(runs, view);
   const [variant, setVariant] = useState("all measurements");
   const [query, setQuery] = useState("");
   const [changedOnly, setChangedOnly] = useState(false);
@@ -81,7 +71,6 @@ function Results({runs, view}: {runs: RunMeta[]; view: View}) {
   const [hidden, setHidden] = useHiddenColumns();
   const visible = <R,>(cols: Column<R>[]) => cols.filter((c) => !hidden[view]?.includes(c.key));
   const baseline = vs;
-  useEffect(() => replaceHash([view], {run, ...(baseline ? {vs: baseline} : {})}), [run, baseline, view]);
 
   const data = useLoad(() => Promise.all([loadTables(run), baseline ? loadTables(baseline) : Promise.resolve(null)]),
     [run, baseline]);
@@ -103,19 +92,10 @@ function Results({runs, view}: {runs: RunMeta[]; view: View}) {
   const counts = view === "rides" ? rides : legs;
 
   const baseMeta = baseline ? runs.find((r) => r.name === baseline) : undefined;
-  const pick = (label: string, value: string | null, onChange: (v: string) => void, none?: string) => (
-    <select aria-label={label} value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
-      {none && <option value="">{none}</option>}
-      {runs.map((r) => <option key={r.name} value={r.name}>{runLabel(r)}</option>)}
-    </select>
-  );
 
   return (
     <div className="results-page has-nav">
-      <Nav current={view} params={{run, ...(baseline ? {vs: baseline} : {})}}>
-        {pick("Run", run, setRun)}
-        {pick("Baseline", baseline, (v) => setVs(v || null), "no baseline")}
-      </Nav>
+      <Nav current={view} runs={runs} run={run} onRun={setRun} vs={baseline} onVs={setVs} />
       <div className="toolbar" ref={toolbar}>
         {baseline && <>
           <label className="check">

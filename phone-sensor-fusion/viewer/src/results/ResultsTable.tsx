@@ -12,7 +12,7 @@ import {
   type ColumnDef, type SortingState,
 } from "@tanstack/react-table";
 import type {Column} from "./columns";
-import {isNum} from "../lib/format";
+import {isNum, median} from "../lib/format";
 import {compare} from "./diff";
 
 interface Props<R> {
@@ -30,11 +30,6 @@ interface Props<R> {
 }
 
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
-function median(xs: number[]) {
-  const s = [...xs].sort((a, b) => a - b);
-  const m = s.length >> 1;
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-}
 
 export default function ResultsTable<R extends Record<string, any>>({rows, columns, describe, rowKey, rowHref, base, baseName, byChange}: Props<R>) {
   const [sorting, setSorting] = useState<SortingState>([]);

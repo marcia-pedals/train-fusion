@@ -33,19 +33,15 @@ from model import fit, states
 
 def export(labels: list[FrameLabels], run: Path) -> None:
     d = fit.fit_dynamics(labels)
-    label = fit.regime_labels(d["split"])
-    v_pts, a_pts, r_pts = [], [], []
-    for l in labels:
-        v, c = np.nan_to_num(l.v), l.confident & np.isfinite(l.v)
-        g = label(l.v, l.confident)
-        ok = c[:-1] & c[1:] & ((v[:-1] > 0) | (v[1:] > 0)) & (g[:-1] >= 0)
-        v_pts.append(v[:-1][ok]); a_pts.append((v[1:] - v[:-1])[ok] / states.DT); r_pts.append(g[:-1][ok])
+    step_obs, _ = fit.dynamics_observations(labels, fit.regime_labels(d["split"]))
+    v_pts = np.concatenate([so[:, 0] for so in step_obs])
+    a_pts = np.concatenate([so[:, 2] for so in step_obs])
+    r_pts = np.concatenate([np.full(len(so), r, dtype=int) for r, so in enumerate(step_obs)])
     out = {
         "dv": states.DV, "max_step": d["max_step"], "a_coast": d["a_coast"], "regimes": list(states.REGIMES),
         "speeds": np.r_[0.0, states.V_MOVING].tolist(),
         "p_step": np.round(d["p_step"], 6).tolist(), "p_regime": d["p_regime"],
         "bandwidth": {k: np.round(v, 3).tolist() for k, v in d["bandwidth"].items()}, "n": d["n"], "split": d["split"],
-        "points": {"v": np.round(np.concatenate(v_pts), 2).tolist(), "a": np.round(np.concatenate(a_pts), 3).tolist(),
-                   "regime": np.concatenate(r_pts).astype(int).tolist()},
+        "points": {"v": np.round(v_pts, 2).tolist(), "a": np.round(a_pts, 3).tolist(), "regime": r_pts.tolist()},
     }
     (run / "dynamics.json").write_text(json.dumps(out, separators=(",", ":")))

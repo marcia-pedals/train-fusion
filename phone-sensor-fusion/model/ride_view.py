@@ -114,11 +114,7 @@ def _true_stops(lab: FrameLabels, stops: list[load.Stop]) -> list[dict]:
         else:
             stand[t] = stand[t - 1] if t else True
     ts = stations.stops_from(stations.start(chime), stand)
-    spans = []
-    for st in stops:
-        x = np.array([st.t_arrive, st.t_open, st.t_open_end, st.t_close, st.t_close_end, st.t_depart])
-        x = x[np.isfinite(x)]
-        spans.append([x.min(), x.max()])
+    spans = [[st.times.min(), st.times.max()] for st in stops]
     if spans:
         spans[0][0], spans[-1][1] = 0, T
     at = [next((st.station for st, (a, b) in zip(stops, spans) if a <= t + 0.5 <= b), None) for t in ts]

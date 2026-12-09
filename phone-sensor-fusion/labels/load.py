@@ -29,6 +29,12 @@ class Stop:
     t_close_end: float
     t_depart: float  # wheels start
 
+    @property
+    def times(self) -> np.ndarray:
+        """All finite labelled timestamps of this stop."""
+        t = np.array([self.t_arrive, self.t_open, self.t_open_end, self.t_close, self.t_close_end, self.t_depart])
+        return t[np.isfinite(t)]
+
     # A stop where the train stood but this car's doors stayed shut (only some cars open
     # at a short platform) has no chimes, only t_arrive and t_depart.
     @property
@@ -98,12 +104,16 @@ def leg_m(a: str, b: str) -> float:
     return float(tr.leg_m(tr.stations.index(a), tr.stations.index(b)))
 
 
+def ends(rid: str) -> str:
+    """First and last labelled stations of a labelled ride."""
+    s = stops(rid) if (paths.LABELS / rid / "stops.csv").exists() else []
+    return f"{s[0].station} -> {s[-1].station}" if s else "no stops labelled"
+
+
 def describe(rid: str) -> str:
     """How to name a ride on a terminal: its start date (Pacific) and first and last
     labelled stations, e.g. "Mar 3, San Francisco -> Palo Alto" (made up). Printed only, never
     written to a file git sees (AGENTS.md)."""
     meta = json.loads((paths.RECORDINGS / rid / "meta.json").read_text())
     day = datetime.fromtimestamp(meta["started_unix_s"], ZoneInfo("America/Los_Angeles"))
-    s = stops(rid) if (paths.LABELS / rid / "stops.csv").exists() else []
-    ends = f"{s[0].station} -> {s[-1].station}" if s else "no stops labelled"
-    return f"{day:%b} {day.day}, {ends}"
+    return f"{day:%b} {day.day}, {ends(rid)}"
