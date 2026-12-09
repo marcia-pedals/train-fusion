@@ -140,18 +140,6 @@ def regime_accel(v: np.ndarray) -> np.ndarray:
     return a
 
 
-def _coarse_regimes(v: np.ndarray, confident: np.ndarray) -> np.ndarray:
-    """Per frame t, braking (states.BRAKING), coasting (COASTING) or accelerating (ACCEL_PART,
-    before regime_labels() splits it) for the step from t to t + 1: regime_accel() against
-    +-A_COAST. -1 where the labels can't tell."""
-    a = regime_accel(np.where(confident, v, np.nan))
-    out = np.full(len(v), -1)
-    out[a < -A_COAST] = states.BRAKING
-    out[np.abs(a) <= A_COAST] = states.COASTING
-    out[a > A_COAST] = states.ACCEL_PART
-    return out
-
-
 def fit_split(labels: list[FrameLabels]) -> dict:
     """Accelerating comes in two kinds: full traction, a narrow curve (~1 m/s^2 up to 12 m/s,
     falling to ~0.36 at line speed), and part traction below it (~0.65 m/s^2 at low speeds,
@@ -209,15 +197,18 @@ def _split_resp(V, A, mu, sd, share) -> np.ndarray:
 
 def regime_labels(split: dict):
     """A function (v, confident) -> per frame t, the regime (states.REGIMES) of the step from
-    t to t + 1, -1 where the labels can't tell: _coarse_regimes(), with accelerating split
-    into part and full traction by the mixture fit_split() returned."""
+    t to t + 1, -1 where the labels can't tell: regime_accel() against +-A_COAST, with
+    accelerating split into part and full traction by the mixture fit_split() returned."""
     mu, sd, share = (np.asarray(split[k]) for k in ("mean", "sd", "share"))
 
     def label(v: np.ndarray, confident: np.ndarray) -> np.ndarray:
-        g = _coarse_regimes(v, confident)
-        acc = np.flatnonzero(g == states.ACCEL_PART)
+        a = regime_accel(np.where(confident, v, np.nan))
+        g = np.full(len(v), -1)
+        g[a < -A_COAST] = states.BRAKING
+        g[np.abs(a) <= A_COAST] = states.COASTING
+        acc = np.flatnonzero(a > A_COAST)
         if len(acc):
-            R = _split_resp(v[acc], regime_accel(v)[acc], mu, sd, share)
+            R = _split_resp(v[acc], a[acc], mu, sd, share)
             g[acc] = np.where(R[1] > 0.5, states.ACCEL_FULL, states.ACCEL_PART)
         return g
     return label

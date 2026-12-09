@@ -6,13 +6,14 @@
 // run by default. Over the bars, the fitted Gaussian core plus Laplace outliers (fit.ts), with
 // its parameters. Under it, a table of the legs by station pair, each direction apart or both
 // together: how many there are, and their median errors.
-import {useEffect, useMemo, useRef, useState} from "react";
-import Nav from "../components/Nav";
+import {useMemo, useState} from "react";
+import Nav, {WithRuns} from "../components/Nav";
 import Segmented from "../components/Segmented";
 import type {Legs} from "../generated/tables";
 import {loadParquet, useLoad} from "../lib/data";
-import {readHash, replaceHash} from "../lib/hash";
-import {loadRuns, runBase, runLabel, type RunMeta} from "../lib/runs";
+import {median} from "../lib/format";
+import {useWidth} from "../lib/hooks";
+import {runBase, useRunState, type RunMeta} from "../lib/runs";
 import {STATION_CODES} from "../lib/stations";
 import {fitCoreOutliers} from "./fit";
 
@@ -46,21 +47,11 @@ const KINDS = {
 type Scale = (typeof KINDS)[Kind];
 
 export default function LegErrorsPage() {
-  const runs = useLoad(loadRuns);
-  if (runs.status === "loading") return <p className="status">Loading…</p>;
-  if (runs.status === "error" || runs.value.length === 0) {
-    return <div className="status error"><p>No evaluation runs yet.</p>
-      {runs.status === "error" && <pre>{runs.error}</pre>}</div>;
-  }
-  return <LegErrors runs={runs.value} />;
+  return <WithRuns>{(runs) => <LegErrors runs={runs} />}</WithRuns>;
 }
 
 function LegErrors({runs}: {runs: RunMeta[]}) {
-  const known = (name: string | null) => (name && runs.some((r) => r.name === name) ? name : null);
-  const [run, setRun] = useState(() => known(readHash().params.get("run")) ?? runs[0].name);
-  // the results pages' baseline: not used here, only kept for going back to them
-  const vs = known(readHash().params.get("vs"));
-  useEffect(() => replaceHash(["leg-errors"], {run, ...(vs ? {vs} : {})}), [run, vs]);
+  const {run, setRun, vs} = useRunState(runs, "leg-errors");
   const data = useLoad(() => loadParquet<Legs>(`${runBase(run)}/legs.parquet`), [run]);
   const [speeds, setSpeeds] = useState<Speeds>("smoothed");
   const [kind, setKind] = useState<Kind>("relative");
@@ -77,13 +68,7 @@ function LegErrors({runs}: {runs: RunMeta[]}) {
 
   return (
     <div className="hist-page has-nav" ref={ref}>
-      <Nav current="leg-errors" params={{run, ...(vs ? {vs} : {})}}>
-        <select aria-label="Run" value={run} onChange={(e) => setRun(e.target.value)}>
-          {runs.map((r) => <option key={r.name} value={r.name}>{runLabel(r)}</option>)}</select>
-        <select aria-label="Baseline" value={vs ?? ""} disabled>
-          <option value="">no baseline</option>
-          {runs.map((r) => <option key={r.name} value={r.name}>{runLabel(r)}</option>)}</select>
-      </Nav>
+      <Nav current="leg-errors" runs={runs} run={run} onRun={setRun} vs={vs} />
       <div className="toolbar">
         <Segmented options={["smoothed", "filtered"] as const} value={speeds} onChange={setSpeeds} />
         <Segmented options={["relative", "absolute"] as const} value={kind} onChange={setKind} />
@@ -124,12 +109,6 @@ const PAIR_COLUMNS: {key: PairColumn; header: string; text: boolean; fmt: (p: Pa
 /** Stations in their order down the line, north first (STATION_CODES is in that order). */
 const LINE_ORDER = new Map(Object.keys(STATION_CODES).map((name, i) => [name, i]));
 const northFirst = (a: string, b: string) => ((LINE_ORDER.get(a) ?? 0) <= (LINE_ORDER.get(b) ?? 0) ? [a, b] : [b, a]);
-
-const median = (xs: number[]) => {
-  const s = [...xs].sort((a, b) => a - b);
-  const m = s.length >> 1;
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-};
 
 type Directions = "separate" | "combine";
 
@@ -262,17 +241,4 @@ function Histogram({xs, range, ends, n, scale, width}: {
       </>}
     </svg>
   );
-}
-
-function useWidth<T extends HTMLElement>() {
-  const ref = useRef<T>(null);
-  const [w, setW] = useState(900);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => setW(el.clientWidth));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-  return [ref, w] as const;
 }

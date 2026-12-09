@@ -10,13 +10,11 @@ The two chimes (found in exploration/tones.py):
 """
 
 import numpy as np
-from scipy import ndimage, signal
+from scipy import ndimage
 
-from common.dsp import band_prominence
+from common.dsp import band_prominence, spectrogram_db
 from common.recording import load_all
-
-FS, NFFT, HOP = 16000, 1024, 256
-CHIMES = {"open": (2200, 4400, 6600), "close": (3520, 5280, 7040)}
+from features import frames
 
 
 def runs(on, t, min_s):
@@ -32,16 +30,21 @@ def main(only=()):
     for rec in load_all():
         if only and rec.id not in only:
             continue
-        t0, x = rec.audio()
-        f, t, S = signal.spectrogram(np.asarray(x), fs=FS, nperseg=NFFT, noverlap=NFFT - HOP)
-        db = 10 * np.log10(S + 1e-16)
-        t = t + t0
+        t0, x = rec.audio(frames.FS)
+        f, db = spectrogram_db(np.asarray(x), frames.FS, frames.CHIME_NWIN, frames.CHIME_HOP)
+        t = t0 + (np.arange(db.shape[1]) * frames.CHIME_HOP + frames.CHIME_NWIN / 2) / frames.FS
         print(f"## {rec.id}")
-        for name, freqs in CHIMES.items():
+        for name, freqs in frames.CHIME_PARTIALS.items():
             prom = np.array([band_prominence(db, f, fc) for fc in freqs])
-            # at least two of the three partials clearly present
-            on = (prom > 12).sum(axis=0) >= 2
-            on = ndimage.binary_closing(on, np.ones(int(0.5 * FS / HOP)))
+            on = (prom > frames.CHIME_DB).sum(axis=0) >= frames.CHIME_MIN_PARTIALS
+            if frames.CHIME_VETO[name] and on.any():
+                hit = np.flatnonzero(on)
+                sub = db[:, hit]
+                on[hit] &= ~np.all([band_prominence(sub, f, fc) > frames.CHIME_DB for fc in frames.CHIME_VETO[name]], axis=0)
+            if frames.CHIME_FUNDAMENTAL[name] and on.any():
+                hit = np.flatnonzero(on)
+                on[hit] &= band_prominence(db[:, hit], f, frames.CHIME_FUNDAMENTAL[name]) > frames.CHIME_FUNDAMENTAL_DB
+            on = ndimage.binary_closing(on, np.ones(int(0.5 * frames.FS / frames.CHIME_HOP)))
             print(name, " ".join(f"{a:.2f}-{b:.2f}" for a, b in runs(on, t, 1.0)))
 
 

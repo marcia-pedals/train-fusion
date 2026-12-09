@@ -102,9 +102,7 @@ resting stretch). The model's filter doesn't use stage 3's acceleration: it take
 
 ## What isn't pulling its weight
 
-The vibration levels change no result. The accelerometer line spectrum (wheel rotation,
-`wheel` in the model) is used whenever the phone is resting or held, with tables fitted per
-phone state; with one ride of each kind, cross-validation can only ever apply tables
-borrowed from the other state, so its measured benefit (hand-held ride: leg error 3.2 % →
-2.1 %) is a lower bound on a properly fitted one, and its small cost on the resting ride
-may be the borrowing.
+The vibration levels do matter on resting rides (removing them degrades hindsight stop
+detection and causes the live localiser to lose its fix). The accelerometer line spectrum
+(wheel rotation, `wheel` in the model) is used whenever the phone is resting or held, with
+tables fitted per phone state.

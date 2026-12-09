@@ -207,7 +207,6 @@ class LiveTrace:
     y: np.ndarray  # [T, 2] the reading of step t on that basis, m/s^2 (about the zero believed)
     e1: np.ndarray  # [T, 3] the horizontal basis the reading of step t was taken on,
     e2: np.ndarray  # in the live gyro frame's axes
-    zero_sd: np.ndarray  # [T] sd of the zero (m/s^2, per axis) going into step t
 
 
 def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:

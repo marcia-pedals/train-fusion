@@ -51,8 +51,7 @@ def fmt_start(unix_s: float) -> str:
 def ends(rid: str) -> str:
     """First and last labelled stations of a labelled ride."""
     from labels import load  # noqa: PLC0415 (labels imports common)
-    s = load.stops(rid) if (paths.LABELS / rid / "stops.csv").exists() else []
-    return f"{s[0].station} -> {s[-1].station}" if s else "no stops labelled"
+    return load.ends(rid)
 
 
 def row(rid: str, hidden: set[str] = frozenset()) -> str:

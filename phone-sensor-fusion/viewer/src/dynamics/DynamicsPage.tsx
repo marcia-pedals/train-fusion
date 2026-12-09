@@ -2,11 +2,11 @@
 // regime (braking / coasting / accelerating at part or full traction) and per speed, how the
 // speed changes over the next second and how likely the regime is to change, against the
 // labelled seconds they were fitted from. #/dynamics?run=<name>; the newest run by default.
-import {useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from "react";
-import Nav from "../components/Nav";
+import {useLayoutEffect, useMemo, useRef, useState, type ReactNode} from "react";
+import Nav, {WithRuns} from "../components/Nav";
 import {loadJson, useLoad} from "../lib/data";
-import {readHash, replaceHash} from "../lib/hash";
-import {loadRuns, runBase, runLabel, type RunMeta} from "../lib/runs";
+import {useWidth} from "../lib/hooks";
+import {runBase, useRunState, type RunMeta} from "../lib/runs";
 import {cssVar} from "../ride/timeline";
 
 interface Dynamics {
@@ -54,19 +54,6 @@ function summarise(d: Dynamics) {
     const pn = p.map((x) => x / tot);
     return {mean: pn.reduce((a, x, s) => a + x * steps[s], 0), lo: quantile(pn, (1 - BAND) / 2), hi: quantile(pn, (1 + BAND) / 2)};
   }));
-}
-
-function useWidth<T extends HTMLElement>() {
-  const ref = useRef<T>(null);
-  const [w, setW] = useState(900);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => setW(el.clientWidth));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-  return [ref, w] as const;
 }
 
 const lin = (d0: number, d1: number, r0: number, r1: number) => (x: number) => r0 + ((x - d0) / (d1 - d0)) * (r1 - r0);
@@ -217,21 +204,11 @@ function Section({title, children}: {title: string; children: ReactNode}) {
 }
 
 export default function DynamicsPage() {
-  const runs = useLoad(loadRuns);
-  if (runs.status === "loading") return <p className="status">Loading…</p>;
-  if (runs.status === "error" || runs.value.length === 0) {
-    return <div className="status error"><p>No evaluation runs yet.</p>
-      {runs.status === "error" && <pre>{runs.error}</pre>}</div>;
-  }
-  return <Dyn runs={runs.value} />;
+  return <WithRuns>{(runs) => <Dyn runs={runs} />}</WithRuns>;
 }
 
 function Dyn({runs}: {runs: RunMeta[]}) {
-  const known = (name: string | null) => (name && runs.some((r) => r.name === name) ? name : null);
-  const [run, setRun] = useState(() => known(readHash().params.get("run")) ?? runs[0].name);
-  // the results pages' baseline: not used here, only kept for going back to them
-  const vs = known(readHash().params.get("vs"));
-  useEffect(() => replaceHash(["dynamics"], {run, ...(vs ? {vs} : {})}), [run, vs]);
+  const {run, setRun, vs} = useRunState(runs, "dynamics");
   const data = useLoad(() => loadJson<Dynamics>(`${runBase(run)}/dynamics.json`), [run]);
   const [cursor, setCursor] = useState<number | null>(null);
   const [ref, width] = useWidth<HTMLDivElement>();
@@ -241,13 +218,7 @@ function Dyn({runs}: {runs: RunMeta[]}) {
 
   return (
     <div className="dyn-page has-nav" ref={ref}>
-      <Nav current="dynamics" params={{run, ...(vs ? {vs} : {})}}>
-        <select aria-label="Run" value={run} onChange={(e) => setRun(e.target.value)}>
-          {runs.map((r) => <option key={r.name} value={r.name}>{runLabel(r)}</option>)}</select>
-        <select aria-label="Baseline" value={vs ?? ""} disabled>
-          <option value="">no baseline</option>
-          {runs.map((r) => <option key={r.name} value={r.name}>{runLabel(r)}</option>)}</select>
-      </Nav>
+      <Nav current="dynamics" runs={runs} run={run} onRun={setRun} vs={vs} />
       {data.status === "loading" && <p className="status">Loading…</p>}
       {(data.status === "error" || (data.status === "ok" && !d)) && <div className="status error">
         <p>This run has no dynamics, or an older form of them: rerun the pipeline.</p>

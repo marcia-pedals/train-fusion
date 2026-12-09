@@ -14,3 +14,9 @@ export const secSigned = (s: number) => `${s >= 0 ? "+" : "−"}${Math.abs(s).to
 export const km = (m: number) => `${(m / 1000).toFixed(2)} km`;
 
 export const count = (x: number) => (Number.isInteger(x) ? String(x) : x.toFixed(2));
+
+export function median(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}

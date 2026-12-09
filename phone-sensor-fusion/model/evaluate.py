@@ -56,21 +56,16 @@ LOST_P = 0.5  # ... and has lost it while that is below this
 CONSTANTS = {"pad_s": PAD_S, "fix_p": FIX_P, "lost_p": LOST_P}
 
 
-def _times(st: load.Stop) -> np.ndarray:
-    t = np.array([st.t_arrive, st.t_open, st.t_open_end, st.t_close, st.t_close_end, st.t_depart])
-    return t[np.isfinite(t)]
-
-
 def _window(st: load.Stop) -> tuple[int, int]:
     """Frames [t0, t1) of a labelled stop's window."""
-    t = _times(st)
+    t = st.times
     return int(np.floor(t.min() - PAD_S)), int(np.ceil(t.max() + PAD_S))
 
 
 def _anchor(st: load.Stop) -> float:
     """When the train is at the stop: the door opening, or (not in the recording) the
     earliest labelled time; it stands still in between, so the choice doesn't matter."""
-    return st.t_open if np.isfinite(st.t_open) else float(_times(st).min())
+    return st.t_open if np.isfinite(st.t_open) else float(st.times.min())
 
 
 def _wheel_times(moving: np.ndarray, fa: int, fb: int) -> tuple[float | None, float | None]:
@@ -124,11 +119,11 @@ def _left(stops: list[load.Stop], i: int, lab: FrameLabels, T: int) -> float:
     st = stops[i]
     if np.isfinite(st.t_depart):
         return float(st.t_depart)
-    end = _times(st).max()
+    end = st.times.max()
     moving = np.flatnonzero((lab.mode == MOVING) & (np.arange(len(lab.mode)) + 0.5 > end))
     if len(moving):
         return float(moving[0])
-    return float(_times(stops[i + 1]).min()) if i + 1 < len(stops) else float(T)
+    return float(stops[i + 1].times.min()) if i + 1 < len(stops) else float(T)
 
 
 def _truth(tr, stops: list[load.Stop]) -> tuple[list[int], int]:
@@ -155,7 +150,7 @@ def _p_true(loc: stations.Localisation, stops: list[load.Stop], lab: FrameLabels
     # each stop's span: from its first labelled time until the train is known to have left;
     # the first stop's reaches back to the start of the recording (before boarding, the
     # phone is at that station), as the last one's reaches on to its end (_left)
-    span = np.array([(_times(st).min(), _left(stops, i, lab, T)) for i, st in enumerate(stops)])
+    span = np.array([(st.times.min(), _left(stops, i, lab, T)) for i, st in enumerate(stops)])
     span[0, 0] = 0.0
     t = np.arange(T) + 0.5
     k = np.searchsorted(span[:, 0], t, side="right") - 1  # last labelled stop at t (-1: none yet)
@@ -205,7 +200,7 @@ def _departure(first: load.Stop, lab: FrameLabels) -> int:
     if np.isfinite(first.t_depart):
         return int(np.floor(first.t_depart))
     moving = np.flatnonzero(lab.mode == MOVING)
-    t = int(np.ceil(_times(first).max()))
+    t = int(np.ceil(first.times.max()))
     return min(t, int(moving[0])) if len(moving) else t
 
 
@@ -214,7 +209,7 @@ def ride(res: Result, f: dict, lab: FrameLabels, stops: list[load.Stop], leg_row
     """`trace`, if given, gets the causal localiser's belief per second (model/ride_view.py)."""
     T = len(res.v)
     t_move0 = _departure(stops[0], lab)
-    t_end = min(int(np.ceil(_times(stops[-1]).max())), T)
+    t_end = min(int(np.ceil(stops[-1].times.max())), T)
     row = {**key, "stops": len(stops), "legs": len(leg_rows), "moving_s": float(t_end - t_move0)}
 
     loc_c = stations.localise(res, f, causal=True)

@@ -257,7 +257,7 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
         turn = along.turned(f["live_q"][:T])
         acc = f["acc_live"][:T].astype(float)
         D, K, N, N_ST = len(dv_u), base["K"], states.N, states.N_STOPPED
-        live = along.LiveTrace(np.ones((T, D)), np.zeros((T, 2)), np.zeros(T, bool), np.zeros((T, 2)), np.zeros((T, 3)), np.zeros((T, 3)), np.zeros(T))
+        live = along.LiveTrace(np.ones((T, D)), np.zeros((T, 2)), np.zeros(T, bool), np.zeros((T, 2)), np.zeros((T, 3)), np.zeros((T, 3)))
         lq = f["live_q"][:T].astype(float)
         dq = quat_mul(lq[1:], quat_conj(lq[:-1]))  # the phone's turn in the frame over each step
         rests = phone[:, phone_state.RESTING] > 0.5
@@ -307,7 +307,7 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
                 continue
             if tracker is None:
                 tracker = along.Live(dv_u / states.DT, acc[t], emissions.ACCEL_OUTLIER)
-            live.e1[t], live.e2[t], live.zero_sd[t] = tracker.e1, tracker.e2, np.sqrt((tracker.P[0, 0] + tracker.P[1, 1]) * 0.5)
+            live.e1[t], live.e2[t] = tracker.e1, tracker.e2
             u_buf.fill(0.0)
             _sparsetools.csr_matvec(K * N, N, M_move.indptr, M_move.indices, M_move.data, al_t, u_buf)
             u_m = u_buf.reshape(K, N)

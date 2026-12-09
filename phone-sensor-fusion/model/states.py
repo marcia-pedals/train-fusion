@@ -16,8 +16,8 @@ modelled yet): see P_REANCHOR in model/emissions.py.
 
 So a state vector has N_STOPPED + N_R x N_V entries: the stopped modes, then the speed
 grid once per regime. Position is not part of this state: without
-a map nothing depends on it, and it is recovered as the integral of speed. With a map it
-is added as a third coordinate (model/map_hmm.py).
+a map nothing depends on it, and it is recovered as the integral of speed. The station
+layer on top (model/stations.py) places the stops on the map.
 """
 
 import numpy as np

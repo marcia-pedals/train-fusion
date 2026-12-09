@@ -172,8 +172,7 @@ def main(args):
         def labelled(t):
             """The labelled stop whose labelled times, give or take 5 s, take in second t."""
             for i, st in enumerate(stops):
-                times = [x for x in (st.t_arrive, st.t_open, st.t_open_end, st.t_close, st.t_close_end, st.t_depart) if np.isfinite(x)]
-                if times and min(times) - 5 <= t <= max(times) + 5:
+                if len(st.times) and st.times.min() - 5 <= t <= st.times.max() + 5:
                     return i
             return None
 
