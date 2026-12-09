@@ -48,7 +48,6 @@ def accel_leg(rec, still, dep, arr):
 
 
 def main(only=()):
-    s_of = load.station_s()
     for rec in load_all():
         if only and rec.id not in only:
             continue
@@ -71,7 +70,7 @@ def main(only=()):
         print(f"## {rec.id}")
         for p, q in zip(stops[:-1], stops[1:]):
             leg = f"{p.station} > {q.station}"
-            dist = abs(s_of[p.station] - s_of[q.station])
+            dist = load.leg_m(p.station, q.station)
             # door chime to door chime; wheel times at a stop where this car's doors stayed shut
             m = ((sec > (p.t_close_end if p.doors else p.t_depart)) & (sec < (q.t_open if q.doors else q.t_arrive))
                  & (src != "dwell"))

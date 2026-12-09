@@ -216,7 +216,7 @@ stops so far and from all of them. With this prior and the compass one above bot
 this is the layer as it was before.
 
 A leg's relative distance error d / map − 1 is π N(0, σ²) + (1 − π) Laplace(0, b) with
-π = 0.9, σ = 1 % and b = 15 % (`LEG_CORE`, `LEG_SD`, `LEG_OUTLIER_B`): a core of legs
+π = 0.7, σ = 0.3 % and b = 4 % (`LEG_CORE`, `LEG_SD`, `LEG_OUTLIER_B`): a core of legs
 measured well and a few far off. A Gaussian alone is far too narrow in the tails. The
 shape is the one the viewer's leg errors page fits; the values are set by hand. Yaw, heading
 and the barometer only share out the core's weight: they compare the track with positions

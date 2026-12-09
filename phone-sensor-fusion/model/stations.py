@@ -66,9 +66,9 @@ P_SKIP = 0.3  # each station passed without stopping
 # the rest far off, Laplace(0, LEG_OUTLIER_B). Set by hand after the leg errors the first
 # layer makes (the viewer's leg errors page fits this shape): a Gaussian alone is far too
 # narrow in the tails.
-LEG_CORE = 0.9
-LEG_SD = 0.01
-LEG_OUTLIER_B = 0.15
+LEG_CORE = 0.7
+LEG_SD = 0.003
+LEG_OUTLIER_B = 0.04
 LEG_PRUNE = 20.0  # nats: station pairs this much less likely by distance than the best skip the other measurements
 P_UNEXPLAINED = 1e-6  # a leg that fits nothing (a bad distance): any hop ahead is then equally likely
 P_FALSE = 0.05  # a stop the first layer found that wasn't at a station
@@ -132,31 +132,29 @@ def _robust(r, outlier, weight):
     return weight * np.sum(np.log((1 - outlier) * np.exp(-0.5 * r * r) + outlier * 0.05), axis=-1)
 
 
-def _leg_loglik(tr, dist, v, meas, use, t0, t1, s_a, s_b, d_meas):
-    """[P] log p(what was measured along the leg | it ran from s_a[i] to s_b[i]), beyond its
-    length, for P hypotheses at once (s_a, s_b: [P]). dist, v: the first layer's odometry
-    and speed."""
-    s_a, s_b = np.asarray(s_a, float)[:, None], np.asarray(s_b, float)[:, None]
-    direction = np.sign(s_b - s_a)
-    # stretch the first layer's odometry so the leg ends exactly at b
-    pos = s_a + direction * (dist[t0:t1] - dist[t0]) * abs(s_b - s_a) / d_meas  # [P, t1 - t0]
+def _leg_loglik(tr, dist, v, meas, use, t0, t1, a, b, d_meas):
+    """[P] log p(what was measured along the leg | it ran from station a[i] to station b[i]),
+    beyond its length, for P hypotheses at once (a, b: [P] station indices). dist, v: the
+    first layer's odometry and speed."""
+    # metres into the leg: the first layer's odometry stretched so the leg ends exactly at b
+    pos = (dist[t0:t1] - dist[t0]) * tr.leg_m(a, b)[:, None] / d_meas  # [P, t1 - t0]
     v = v[t0:t1]
-    ll = np.zeros(len(s_a))
+    ll = np.zeros(len(a))
     if "yaw" in use:
         ok = np.isfinite(meas["yaw"][t0:t1]) & (v > MIN_YAW_SPEED)
         if ok.sum() >= 5:
-            pred = direction * v[ok] * tr.curvature_at(pos[:, ok])
+            pred = v[ok] * tr.curvature_on_leg(a, b, pos[:, ok])
             ll += _robust((meas["yaw"][t0:t1][ok] - pred) / meas["yaw_sd"][t0:t1][ok], YAW_OUTLIER, YAW_WEIGHT)
     if "heading" in use and meas["heading"] is not None:
         ok = np.isfinite(meas["heading"][t0:t1])
         if ok.sum() >= 5:
-            diff = (meas["heading"][t0:t1][ok] - tr.heading_at(pos[:, ok], direction) + 180) % 360 - 180
+            diff = (meas["heading"][t0:t1][ok] - tr.heading_on_leg(a, b, pos[:, ok]) + 180) % 360 - 180
             ll += _heading_off(_robust(diff / HEADING_SD, HEADING_OUTLIER, HEADING_WEIGHT)
                                + HEADING_WEIGHT * ok.sum() * HEADING_VS_ANY)
     if "baro" in use and meas["baro"] is not None:
         ok = v > MIN_BARO_SPEED
         if ok.sum() >= 20:
-            r = meas["baro"][t0:t1][ok] - tr.elevation_at(pos[:, ok])
+            r = meas["baro"][t0:t1][ok] - tr.elevation_on_leg(a, b, pos[:, ok])
             ll += _robust((r - np.median(r, axis=1, keepdims=True)) / BARO_SD, BARO_OUTLIER, BARO_WEIGHT)
     return ll
 
@@ -172,7 +170,7 @@ def _stop_loglik(tr, meas, use, t):
             r = np.radians(h)
             here = np.degrees(np.arctan2(np.sin(r).mean(), np.cos(r).mean()))
             for d, direction in enumerate((1, -1)):
-                diff = (here - tr.heading_at(tr.station_s, direction) + 180) % 360 - 180
+                diff = (here - tr.heading_standing(direction) + 180) % 360 - 180
                 z = diff / HEADING_SD
                 out[:, d] = _heading_off(np.log((1 - HEADING_OUTLIER) * np.exp(-0.5 * z * z) + HEADING_OUTLIER * 0.05)
                                          + HEADING_VS_ANY)
@@ -209,7 +207,7 @@ def _span_logw(tr, dist, v, meas, use, t0, t1, d, n_false, p_false):
     n = len(tr.stations)
     d = max(d, 1.0)
     idx = np.arange(n)
-    true_d = np.abs(tr.station_s[None, :] - tr.station_s[:, None])
+    true_d = tr.leg_m(idx[:, None], idx[None, :]).astype(float)
     np.fill_diagonal(true_d, 1.0)
     # distance (measured well, or badly) and priors
     prior = (np.abs(idx[None, :] - idx[:, None]) - 1) * np.log(P_SKIP)
@@ -221,14 +219,14 @@ def _span_logw(tr, dist, v, meas, use, t0, t1, d, n_false, p_false):
     np.fill_diagonal(lout, -np.inf)
     total = _lse(np.logaddexp(lcore, lout), axis=None)
     if not np.isfinite(total):  # nothing explains it: its distance anywhere on the line
-        lw, total = np.logaddexp(lcore, lout), -np.log(tr.station_s.max() - tr.station_s.min())
+        lw, total = np.logaddexp(lcore, lout), -np.log(tr.length_m)
     else:
         # the other measurements share out the core's weight: only among the pairs it leaves
         # in the running (the rest would share out a weight too small to matter)
         ls = np.zeros((n, n))
         if use:
             a, b = np.nonzero(lcore >= lcore.max() - LEG_PRUNE)
-            ls[a, b] = _leg_loglik(tr, dist, v, meas, use, t0, t1, tr.station_s[a], tr.station_s[b], d)
+            ls[a, b] = _leg_loglik(tr, dist, v, meas, use, t0, t1, a, b, d)
         core_total = _lse(lcore, axis=None)
         lw_core = lcore + ls
         if np.isfinite(core_total):
@@ -404,7 +402,7 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false) -> Localisation:
     for j in range(J):
         e = _stop_loglik(tr, meas, use, int(t_stop[j]))
         loge.append(e - _lse(e, axis=None) + np.log(e.size))
-    line_m = tr.station_s.max() - tr.station_s.min()
+    line_m = tr.length_m
     # a false stop with no real stop after it (before the first, after the last):
     # anywhere on an average leg; times how many
     l_open = lambda m: _times_log(m, p_false * (n - 1) / line_m)

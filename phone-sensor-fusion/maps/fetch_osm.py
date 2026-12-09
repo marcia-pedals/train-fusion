@@ -1,5 +1,6 @@
 """Download the OpenStreetMap data the track model is built from (Overpass API):
-main-line rail ways with geometry, and the switch / level-crossing / station nodes.
+rail ways with their nodes and geometry, the switch / level-crossing / station nodes, and
+the platforms' outlines.
 Writes data/phone-sensor-fusion/maps/osm_*.json (© OpenStreetMap contributors, ODbL).
 
     python -m maps.fetch_osm
@@ -12,10 +13,11 @@ from common import paths
 
 BBOX = "37.25,-122.50,37.80,-121.85"  # San Francisco .. south of Tamien
 QUERIES = {
-    "rail": f'way["railway"="rail"]({BBOX});out tags geom;',
+    "rail": f'way["railway"="rail"]({BBOX});out body geom;',
     "nodes": f'(node["railway"~"^(switch|level_crossing|railway_crossing)$"]({BBOX});'
              f'node["railway"~"^(station|halt|stop)$"]({BBOX}););out;',
-    "platforms": f'(way["railway"="platform"]({BBOX});way["public_transport"="platform"]["train"="yes"]({BBOX}););out tags center;',
+    "platforms": f'(way["railway"="platform"]({BBOX});way["public_transport"="platform"]({BBOX});'
+                 f'relation["railway"="platform"]({BBOX});relation["public_transport"="platform"]({BBOX}););out body geom;',
 }
 
 

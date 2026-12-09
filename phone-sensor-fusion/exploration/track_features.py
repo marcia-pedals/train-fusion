@@ -35,8 +35,9 @@ NEAR_M = 30.0
 def main():
     tr = trackmod.load()
     f, lab = frames.load(REC), frame_labels(REC)
-    stops, s_of = load.stops(REC), load.station_s()
     direction = 1 if load.journey(REC)["direction"] == "south" else -1
+    on = tr.profile(direction)  # the track of the ride's direction: positions below are on it
+    stops, s_of = load.stops(REC), dict(zip(tr.stations, tr.stand(direction)))
     T = len(lab.v)
     pos = np.full(T, np.nan)
     for p, q in zip(stops[:-1], stops[1:]):
@@ -44,7 +45,7 @@ def main():
         pos[m] = s_of[p.station] + direction * np.cumsum(lab.v[m])
     resting = (lab.phone == 0).astype(float)
     mo = motion.extract(f, resting)
-    pred = direction * lab.v * tr.curvature_at(np.nan_to_num(pos))
+    pred = direction * lab.v * on.curvature_at(np.nan_to_num(pos))
     # the phone was nudged a few times (spikes of > 0.03 rad/s): leave those seconds out
     ok = np.isfinite(pos) & np.isfinite(mo["yaw_rate"]) & (lab.v > 5) & (np.abs(mo["yaw_rate"]) < 0.03)
     r = np.corrcoef(mo["yaw_rate"][ok], pred[ok])[0, 1]
@@ -53,7 +54,7 @@ def main():
     print(f"yaw vs speed x curvature: r = {r:.3f}, slope = {slope:.2f}, residual sd = {np.std(res_y):.4f}"
           f" (robust {1.4826 * np.median(np.abs(res_y - np.median(res_y))):.4f}) rad/s over {ok.sum()} s")
 
-    points = list(csv.DictReader((trackmod.DATA / "points.csv").open()))
+    points = [p for p in csv.DictReader((trackmod.DATA / "points.csv").open()) if (p["section"], p["track"]) == (on.section, on.track)]
     vib = f["vib_db"][:, 1]
     okv = np.isfinite(pos) & (lab.phone == 0) & (lab.v > 10)
     # remove the speed dependence: residual from a quadratic in speed

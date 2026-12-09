@@ -45,6 +45,7 @@ def main():
     for ax, rid in zip(axes, NEW):
         rec = Recording(rid)
         lab, pos, direction = truth(rid)
+        prof = tr.profile(direction)
         T = len(lab.v)
         tb, p, rel = rec.baro
         print(f"## {rid}: {len(tb)} samples, {1 / np.median(np.diff(tb)):.2f} Hz, pressure {p.min():.3f}..{p.max():.3f} kPa")
@@ -52,7 +53,7 @@ def main():
         alt = np.interp(np.arange(T), np.flatnonzero(np.isfinite(alt)), alt[np.isfinite(alt)])
         t = np.arange(T) + 0.5
         on = (lab.on_train == 1) & np.isfinite(pos)
-        elev = tr.elevation_at(np.nan_to_num(pos))
+        elev = prof.elevation_at(np.nan_to_num(pos))
         res, coef = fit(alt, elev, t, on)
         r = np.corrcoef(alt[on] - coef[1] * t[on], elev[on])[0, 1]
         print(f"   on the train ({on.sum()} s): track elevation spans {elev[on].min():.1f}..{elev[on].max():.1f} m; "
@@ -64,7 +65,7 @@ def main():
         print("   misfit (sd, m) if the ride were this far along the line from where it was:")
         row = []
         for shift in (-4000, -2000, -1000, -500, -200, 0, 200, 500, 1000, 2000, 4000):
-            e2 = tr.elevation_at(np.nan_to_num(pos) + shift)
+            e2 = prof.elevation_at(np.nan_to_num(pos) + shift)
             r2, _ = fit(alt, e2, t, on)
             row.append(f"{shift / 1000:+.1f} km: {r2[on].std():.2f}")
         print("     " + "   ".join(row))
@@ -99,9 +100,9 @@ def main():
         f = frames.load(rid)
         mo = motion.extract(f, (lab.phone == 0).astype(float))
         dv = np.r_[np.diff(lab.v), np.nan]
-        e_s = tr.elevation_at(tr.s)
+        e_s = prof.elevation_at(prof.s)
         e_s = ndimage.median_filter(e_s, 31)  # 300 m: the DEM dips into every underpass
-        grade = np.interp(np.nan_to_num(pos), tr.s, np.gradient(ndimage.gaussian_filter1d(e_s, 15), tr.s)) * direction
+        grade = np.interp(np.nan_to_num(pos), prof.s, np.gradient(ndimage.gaussian_filter1d(e_s, 15), prof.s)) * direction
         rows = []
         for k in range(mo["stretch"].max() + 1):
             m = on & (mo["stretch"] == k) & np.isfinite(dv) & lab.confident & (lab.v > 2)

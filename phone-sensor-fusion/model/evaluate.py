@@ -93,14 +93,13 @@ def _wheel_times(moving: np.ndarray, fa: int, fb: int) -> tuple[float | None, fl
 
 
 def legs(res: Result, lab: FrameLabels, stops: list[load.Stop], key: dict) -> list[dict]:
-    s_of = load.station_s()
     T = len(res.v)
     rows = []
     moving = {"filt": res.mode_p_filt[:, MOVING] > 0.5, "smooth": res.path_mode == MOVING}
     for i in range(len(stops) - 1):
         a, b = stops[i], stops[i + 1]
         fa, fb = int(round(_anchor(a))), int(round(_anchor(b)))
-        map_m = abs(s_of[b.station] - s_of[a.station])
+        map_m = load.leg_m(a.station, b.station)
         move_w = (_window(a)[1], _window(b)[0])
         mw = np.arange(max(move_w[0], 0), min(move_w[1], T))
         phone = PHONE_STATES[np.bincount(lab.phone[mw], minlength=3).argmax()] if len(mw) else PHONE_STATES[0]
@@ -135,8 +134,8 @@ def _left(stops: list[load.Stop], i: int, lab: FrameLabels, T: int) -> float:
 def _truth(tr, stops: list[load.Stop]) -> tuple[list[int], int]:
     """The labelled stops' station indices (maps/track.py), and the ride's direction (0:
     station index increasing, south; 1: north)."""
-    s_of = load.station_s()
-    return [tr.stations.index(st.station) for st in stops], 0 if s_of[stops[-1].station] > s_of[stops[0].station] else 1
+    at = [tr.stations.index(st.station) for st in stops]
+    return at, 0 if at[-1] > at[0] else 1
 
 
 def _p_true(loc: stations.Localisation, stops: list[load.Stop], lab: FrameLabels, T: int, wrong: np.ndarray | None = None,

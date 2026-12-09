@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 
 from common import paths
+from maps import track
 
 
 def _f(v: str) -> float:
@@ -91,10 +92,10 @@ def table(rid: str, name: str) -> dict[str, np.ndarray]:
     return out
 
 
-def station_s() -> dict[str, float]:
-    """Station -> distance along the line (m), from the map."""
-    rows = csv.DictReader((paths.HERE / "maps" / "data" / "stations.csv").open())
-    return {r["station"]: float(r["s_m"]) for r in rows}
+def leg_m(a: str, b: str) -> float:
+    """Metres a train runs from station a to station b (maps/track.py: Line.leg_m)."""
+    tr = track.load()
+    return float(tr.leg_m(tr.stations.index(a), tr.stations.index(b)))
 
 
 def describe(rid: str) -> str:

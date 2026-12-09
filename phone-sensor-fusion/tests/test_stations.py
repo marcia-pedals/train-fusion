@@ -18,7 +18,7 @@ def _ride(stops, false_at):
     for i, (a, b) in enumerate(zip(stops, stops[1:])):
         v += [0.0] * len(dwell)
         mode += dwell
-        n = int(round(abs(tr.station_s[b] - tr.station_s[a]) / 15.0))
+        n = int(round(tr.leg_m(a, b) / 15.0))
         lv, leg = [15.0] * n, [MOVING] * n
         if i in false_at:
             k = int(n * false_at[i])
