@@ -769,7 +769,7 @@ final class StationLayer {
         }
         var ld = [Double](repeating: -.infinity, count: n * n), ls = [Double](repeating: 0, count: n * n)
         for a in 0..<n { for b in 0..<n where a != b {
-            let trueD = abs(tr.station_s[b] - tr.station_s[a])
+            let trueD = b > a ? tr.station_s_sb[b] - tr.station_s_sb[a] : tr.station_s_nb[a] - tr.station_s_nb[b]
             if abs(trueD - d) > 6 * sd { continue }
             let z = (d - trueD) / sd
             ld[a * n + b] = -0.5 * z * z - log(sd) + Double(abs(b - a) - 1) * log(c["P_SKIP"]!)

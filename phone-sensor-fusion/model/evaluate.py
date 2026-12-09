@@ -67,13 +67,12 @@ def _anchor(st: load.Stop) -> float:
 
 
 def legs(res: Result, lab: FrameLabels, stops: list[load.Stop], key: dict) -> list[dict]:
-    s_of = load.station_s()
     T = len(res.v)
     rows = []
     for i in range(len(stops) - 1):
         a, b = stops[i], stops[i + 1]
         fa, fb = int(round(_anchor(a))), int(round(_anchor(b)))
-        map_m = abs(s_of[b.station] - s_of[a.station])
+        map_m = load.leg_m(a.station, b.station)
         move_w = (_window(a)[1], _window(b)[0])
         mw = np.arange(max(move_w[0], 0), min(move_w[1], T))
         phone = PHONE_STATES[np.bincount(lab.phone[mw], minlength=3).argmax()] if len(mw) else PHONE_STATES[0]

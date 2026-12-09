@@ -21,9 +21,18 @@ class Track:
     curvature: np.ndarray  # 1/m at s; positive = turning left when s increases (southbound)
     heading: np.ndarray  # compass degrees of travel when s increases
     stations: tuple[str, ...]  # north to south
-    station_s: np.ndarray  # m
+    station_s: np.ndarray  # m: where trains stand, on the reference line (for looking up heading, curvature, elevation)
+    station_s_sb: np.ndarray = None  # m along the southbound track: where a southbound train stands
+    station_s_nb: np.ndarray = None  # ... and a northbound one, along the northbound track
     elev_s: np.ndarray = None  # m along the line, every 50 m
     elev: np.ndarray = None  # m above sea level there
+
+    def leg_m(self, a, b):
+        """Metres a train runs from station a to station b (indices, north to south; arrays
+        broadcast): along the southbound track between where southbound trains stand if b
+        is south of a, else the same of the northbound (maps/stops.py)."""
+        a, b = np.asarray(a), np.asarray(b)
+        return np.where(b > a, self.station_s_sb[b] - self.station_s_sb[a], self.station_s_nb[a] - self.station_s_nb[b])
 
     def curvature_at(self, s):
         return np.interp(s, self.s, self.curvature)
@@ -57,4 +66,6 @@ def load() -> Track:
     return Track(elev_s=e[:, 0], elev=ndimage.median_filter(e[:, 1], 7, mode="nearest"),
                  s=prof[:, 0], curvature=prof[:, 4], heading=prof[:, 3],
                  stations=tuple(r["station"] for r in rows),
-                 station_s=np.array([float(r["s_m"]) for r in rows]))
+                 station_s=np.array([float(r["s_m"]) for r in rows]),
+                 station_s_sb=np.array([float(r["s_sb_m"]) for r in rows]),
+                 station_s_nb=np.array([float(r["s_nb_m"]) for r in rows]))

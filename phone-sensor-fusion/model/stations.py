@@ -208,7 +208,7 @@ def _span_logw(tr, dist, v, meas, use, t0, t1, d, n_false, p_false):
     n = len(tr.stations)
     d = max(d, 1.0)
     idx = np.arange(n)
-    true_d = np.abs(tr.station_s[None, :] - tr.station_s[:, None])
+    true_d = tr.leg_m(idx[:, None], idx[None, :]).astype(float)
     np.fill_diagonal(true_d, 1.0)
     # distance (measured well, or badly) and priors
     prior = (np.abs(idx[None, :] - idx[:, None]) - 1) * np.log(P_SKIP)

@@ -167,7 +167,7 @@ def main(args):
         m = lab.confident[:T] & np.isfinite(lab.v[:T])
         print(f"   online speed: RMSE {np.sqrt(np.mean((v[m] - lab.v[:T][m]) ** 2)):.2f} m/s over {m.sum()} s; "
               f"accelerometer in use {np.mean(['a_long' in r for r in rows]):.0%} of the time")
-        stops, s_of = load.stops(rid), load.station_s()
+        stops = load.stops(rid)
 
         def labelled(t):
             """The labelled stop whose labelled times, give or take 5 s, take in second t."""
@@ -191,7 +191,7 @@ def main(args):
             a, b = matched[k - 1], matched[k]
             if a is None or b is None or b != a + 1 or k - 1 >= len(legs):
                 continue
-            true = abs(s_of[stops[a].station] - s_of[stops[b].station])
+            true = load.leg_m(stops[a].station, stops[b].station)
             errs.append(legs[k - 1] / true - 1)
         if errs:
             print(f"   leg distance against the map: mean |{np.mean(np.abs(errs)):.1%}|  max |{np.max(np.abs(errs)):.1%}|  "

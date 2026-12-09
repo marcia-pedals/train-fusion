@@ -158,7 +158,8 @@ def run(day: str) -> dict[str, pl.DataFrame]:
                                     "file": f["file"]})
     out = {
         "fetches": pl.DataFrame(fetches, schema_overrides={"status": pl.Int64, "stamp_epoch": pl.Int64,
-                                                           "content_epoch": pl.Float64})
+                                                           "content_epoch": pl.Float64},
+                                infer_schema_length=None)  # a day can start with many file-less rows
                    .sort("feed", "request_epoch"),
         "vp": pl.DataFrame(vp_rows) if vp_rows else VP.empty(),
         "tu": pl.DataFrame(tu_rows, schema_overrides={"arr_epoch": pl.Int64, "dep_epoch": pl.Int64})

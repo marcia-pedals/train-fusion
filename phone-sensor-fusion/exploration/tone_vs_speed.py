@@ -36,7 +36,7 @@ REC = sys.argv[1] if len(sys.argv) > 1 else sys.exit("usage: python -m explorati
 def leg_speeds(rec):
     """[(t, v m/s, name, map distance)] for the legs the phone lay still through, from the
     accelerometer alone (labels/build_speed.py does the integration)."""
-    stops, s_of = load.stops(rec.id), load.station_s()
+    stops = load.stops(rec.id)
     resting = [(a, b) for a, b, st in load.phone(rec.id) if st == "resting"]
     out = []
     for p, q in zip(stops[:-1], stops[1:]):
@@ -44,7 +44,7 @@ def leg_speeds(rec):
                       if a <= p.t_depart - MARGIN_S and q.t_arrive + MARGIN_S <= b), None)
         if still:
             tt, v = accel_leg(rec, still, p.t_depart, q.t_arrive)
-            out.append((tt, v, f"{p.station} > {q.station}", abs(s_of[p.station] - s_of[q.station])))
+            out.append((tt, v, f"{p.station} > {q.station}", load.leg_m(p.station, q.station)))
     return out
 
 

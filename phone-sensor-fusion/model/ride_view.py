@@ -112,7 +112,6 @@ def _true_stops(lab: FrameLabels, stops: list[load.Stop]) -> list[dict]:
         else:
             stand[t] = stand[t - 1] if t else True
     ts = stations.stops_from(stations.start(chime), stand)
-    s_of = load.station_s()
     spans = []
     for st in stops:
         x = np.array([st.t_arrive, st.t_open, st.t_open_end, st.t_close, st.t_close_end, st.t_depart])
@@ -125,7 +124,7 @@ def _true_stops(lab: FrameLabels, stops: list[load.Stop]) -> list[dict]:
     for k, t in enumerate(ts):
         m = None
         if k and at[k] is not None and at[k - 1] is not None:
-            m = round(abs(s_of[at[k]] - s_of[at[k - 1]]), 1)
+            m = round(load.leg_m(at[k - 1], at[k]), 1)
         elif k and np.isfinite(lab.v[ts[k - 1]:t]).all():
             m = round(float(np.sum(lab.v[ts[k - 1]:t])), 1)
         out.append({"t": int(t), "m": m})

@@ -144,6 +144,7 @@ def main():
         },
         "track": {
             "stations": list(tr.stations), "station_s": r(tr.station_s, 0),
+            "station_s_sb": r(tr.station_s_sb, 1), "station_s_nb": r(tr.station_s_nb, 1),
             "step": float(tr.s[1] - tr.s[0]), "curvature": r(tr.curvature, 7), "heading_south": r(heading, 2),
             "elev_step": float(tr.elev_s[1] - tr.elev_s[0]), "elevation": r(tr.elev, 2),
             "declination": trackmod.DECLINATION_DEG,

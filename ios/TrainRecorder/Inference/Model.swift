@@ -41,6 +41,7 @@ struct Model: Decodable {
     }
     struct Track: Decodable {
         let stations: [String]; let station_s: [Double]
+        let station_s_sb: [Double]; let station_s_nb: [Double]  // along each direction's own track
         let step: Double; let curvature: [Double]; let heading_south: [Double]
         let elev_step: Double; let elevation: [Double]
         let declination: Double
