@@ -274,7 +274,6 @@ table.results.vs tfoot tr:first-child td { bottom: 42px; }
 .dyn-plot .tick, .dyn-plot .axis-label { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .dyn-plot .end-label { fill: var(--text); font-size: 11px; }
 .dyn-plot .cursor { stroke: var(--text); stroke-width: 1; opacity: .5; pointer-events: none; }
-.dyn-plot .dots circle { opacity: .22; }
 .dyn-plot .band { opacity: .16; }
 .dyn-plot .mean { fill: none; stroke-width: 2; stroke-linejoin: round; }
 .dyn-plot .mean-halo { fill: none; stroke: var(--surface); stroke-width: 5; stroke-linejoin: round; }

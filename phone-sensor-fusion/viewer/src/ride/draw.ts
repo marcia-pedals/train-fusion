@@ -34,6 +34,34 @@ export function makeTiles(data: Uint8Array, frames: number, bins: number, fps: n
   return {fps, bins, tiles};
 }
 
+/** Pre-render stacked per-second probabilities ([frame][category]) into tiled canvases
+ *  (1 px wide per second) so pan/zoom draws with a single drawImage instead of O(T) fillRects. */
+export function makeStackTiles(ps: number[][], colors: string[], height: number): Tiles {
+  const frames = ps.length;
+  const h = height * 2;  // 2x vertical resolution for sharp edges on HiDPI screens
+  const tiles = [];
+  for (let start = 0; start < frames; start += TILE) {
+    const n = Math.min(TILE, frames - start);
+    const canvas = document.createElement("canvas");
+    canvas.width = n;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d")!;
+    for (let i = 0; i < n; i++) {
+      let y = h;
+      const row = ps[start + i];
+      for (let k = 0; k < row.length; k++) {
+        const dh = row[k] * h;
+        if (dh <= 0) continue;
+        ctx.fillStyle = colors[k];
+        ctx.fillRect(i, y - dh, 1, dh);
+        y -= dh;
+      }
+    }
+    tiles.push({start, canvas});
+  }
+  return {fps: 1, bins: h, tiles};
+}
+
 /** A raster's track while it loads: filled with the colour `lut` gives a typical value (the
  *  spectrograms' median is about 30), so that drawing it isn't a flash from light to dark,
  *  and "Loading…" in the middle. */
@@ -167,29 +195,20 @@ export function drawBand(ctx: Ctx, w: number, v: View, lo: (i: number) => number
   ctx.restore();
 }
 
-/** Probabilities per second ([frame][category]) stacked bottom to top, one colour each. */
-export function drawStack(ctx: Ctx, w: number, h: number, v: View, ps: number[][], colors: string[]) {
-  const [i0, i1] = framesInView(v, ps.length);
-  for (let i = i0; i < i1; i++) {
-    const x0 = xOf(i, v, w), x1 = xOf(i + 1, v, w);
-    let y = h;
-    ps[i].forEach((p, k) => {
-      const dh = p * h;
-      if (dh <= 0) return;
-      ctx.fillStyle = colors[k];
-      ctx.fillRect(x0, y - dh, Math.max(x1 - x0, 0.5) + 0.3, dh);
-      y -= dh;
-    });
-  }
-}
-
-/** One category per second as a colour (none for -1: unlabelled). */
+/** One category per second as a colour (none for -1: unlabelled), merging consecutive runs. */
 export function drawStrip(ctx: Ctx, w: number, h: number, v: View, cats: number[], colors: string[]) {
   const [i0, i1] = framesInView(v, cats.length);
-  for (let i = i0; i < i1; i++) {
-    if (cats[i] < 0) continue;
-    ctx.fillStyle = colors[cats[i]];
-    ctx.fillRect(xOf(i, v, w), 0, Math.max(xOf(i + 1, v, w) - xOf(i, v, w), 0.5) + 0.3, h);
+  let i = i0;
+  while (i < i1) {
+    const c = cats[i];
+    let j = i + 1;
+    while (j < i1 && cats[j] === c) j++;
+    if (c >= 0) {
+      const x0 = xOf(i, v, w), x1 = xOf(j, v, w);
+      ctx.fillStyle = colors[c];
+      ctx.fillRect(x0, 0, Math.max(x1 - x0, 0.5) + 0.3, h);
+    }
+    i = j;
   }
 }
 

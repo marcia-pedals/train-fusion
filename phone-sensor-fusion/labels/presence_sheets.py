@@ -28,8 +28,8 @@ from common.recording import Recording, load_all
 from labels import load
 
 
-def sheet(rec, t0, t1, out):
-    ta0, x = rec.audio()
+def sheet(rec, t0, t1, out, audio=None):
+    ta0, x = rec.audio() if audio is None else audio
     fs = 16000
     i0, i1 = max(0, int((t0 - ta0) * fs)), int((t1 - ta0) * fs)
     f, tt, S = signal.spectrogram(np.asarray(x[i0:i1]), fs=fs, nperseg=1024, noverlap=1024 - 400)
@@ -69,8 +69,9 @@ def main(args):
     rid = args.pop(0) if args and not args[0].replace(".", "", 1).isdigit() else None
     span = float(args[0]) if args else 150.0
     for rec in [Recording(rid)] if rid else load_all():
-        sheet(rec, 0, min(span, rec.duration), paths.derived("labels", f"{rec.id}.presence_start.png"))
-        sheet(rec, max(0, rec.duration - span), rec.duration, paths.derived("labels", f"{rec.id}.presence_end.png"))
+        audio = rec.audio()
+        sheet(rec, 0, min(span, rec.duration), paths.derived("labels", f"{rec.id}.presence_start.png"), audio)
+        sheet(rec, max(0, rec.duration - span), rec.duration, paths.derived("labels", f"{rec.id}.presence_end.png"), audio)
 
 
 if __name__ == "__main__":

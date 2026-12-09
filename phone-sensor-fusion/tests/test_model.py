@@ -164,6 +164,17 @@ def test_isotonic():
     assert np.allclose(comb._isotonic(np.array([1.0, 3.0, 2.0, 4.0]), np.ones(4)), [1, 2.5, 2.5, 4])
 
 
+def test_line_prominence_matches_ndimage_median():
+    from scipy import ndimage
+    from common.dsp import line_prominence
+    rng = np.random.default_rng(4)
+    f = np.linspace(0.0, 2400.0, 300)
+    db = rng.normal(size=(len(f), 40)).astype(np.float32)
+    k = int(160.0 / (f[1] - f[0])) | 1
+    want = db - ndimage.median_filter(db, size=(k, 1), mode="nearest")
+    assert np.allclose(line_prominence(db, f, 160.0), want, atol=1e-6)
+
+
 def test_steady_lines_removed():
     """features/comb.py's background removal: a line that stays in one bin goes, after the
     window has seen it, whether steady or flickering; one that moves keeps its level; nothing

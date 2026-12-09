@@ -9,7 +9,6 @@ This is the only module that reads the raw recording files.
 from __future__ import annotations
 
 import csv
-import gzip
 import json
 import subprocess
 from dataclasses import dataclass
@@ -17,13 +16,13 @@ from functools import cached_property
 from pathlib import Path
 
 import numpy as np
+import polars as pl
 
 from . import paths
 
 
 def _read_csv_gz(path: Path) -> np.ndarray:
-    with gzip.open(path, "rt") as f:
-        return np.loadtxt(f, delimiter=",", skiprows=1)
+    return pl.read_csv(path).to_numpy().astype(np.float64, copy=False)
 
 
 @dataclass
