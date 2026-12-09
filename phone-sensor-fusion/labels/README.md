@@ -44,7 +44,10 @@ on the train or not, phone state), which is what `features/` and `model/` train 
   the model's: the start and end of the stand around each door opening in the most likely
   path of the model fitted without that ride (`model/infer.py`), not measured, so scoring
   that ride against them partly scores the model against itself. Neither the
-  accelerometer's brake jerk nor the audio or vibration levels gave usable times there.
+  accelerometer's brake jerk (in the phone's own axes) nor the audio or vibration levels
+  gave usable times there. In the gyro frame (`features/README.md`) the brake release and
+  the pull-away show in a hand as they do lying still, so these could now be read off the
+  accelerometer too; `stop_times_accel.py` hasn't been taught to.
   First and last stops blank, as on the other rides.
 - **Which stations**: from announcements on every ride ("next stop" after each departure
   names every station on most rides; a ride with a conversation next to the phone may

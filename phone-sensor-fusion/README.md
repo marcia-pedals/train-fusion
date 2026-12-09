@@ -9,6 +9,57 @@ surface or held in a hand. Newer recordings also carry magnetometer, barometer a
 fused device-motion data; the station layer uses heading (from the fused attitude) and the
 barometer when a recording has them.
 
+## The accelerometer, in any phone state
+
+The train's acceleration is read from the accelerometer whatever the phone is doing: lying
+still, in a hand, or carried to a seat or to the door. The readings are turned into axes
+that the gyroscope keeps still ([features/README.md](features/README.md), the gyro frame),
+and the model finds the train's direction and the zero in them
+([model/README.md](model/README.md), Layer 1). Before, it was read only where the phone lay
+still. Leave one ride out, every labelled leg. Smoothed, before → after:
+
+| | before | after |
+|---|---|---|
+| leg distance error, mean / 90th percentile / worst | 1.5 / 2.4 / 42 % | 1.0 / 1.9 / 8 % |
+| ... legs with the phone in a hand | 1.3 / 2.8 / 3.8 % | 1.1 / 2.2 / 3.2 % |
+| ... each ride's first leg (boarding, walking to a seat), mean | 1.9 % | 1.1 % |
+| ... each ride's last leg (getting up, walking to the door), mean | 3.3 % | 2.1 % |
+| wheels start, median / 90th percentile error, phone in a hand | 0.9 / 2.3 s | 0.7 / 2.0 s |
+| wheels start, phone resting | 0.8 / 1.4 s | 0.4 / 1.0 s |
+| wheels stop, phone in a hand | 0.7 / 2.0 s | 0.3 / 1.0 s |
+| stops missing, spurious (of 202) | 3, 3 | 0, 0 |
+
+The filter (what a phone could show at each second). The middle column is not something a
+phone can do: it is the filter handed the direction and the zero fitted to the whole
+recording, and is there to show what looking ahead was worth. The last finds them as it
+goes ([model/README.md](model/README.md), Layer 1, "The filter"):
+
+| | before | whole recording's direction and zero | found as it goes |
+|---|---|---|---|
+| leg distance error, mean / 90th percentile / worst | 2.3 / 5.1 / 34 % | 1.2 / 2.2 / 19 % | 1.8 / 4.0 / 26 % |
+| ... legs with the phone resting | 1.9 / 3.9 / 34 % | 1.0 / 1.9 / 9 % | 1.2 / 2.3 / 10 % |
+| ... legs with the phone in a hand | 3.7 / 7.1 / 34 % | 1.9 / 3.3 / 19 % | 4.0 / 9.9 / 26 % |
+| ... each ride's first leg, mean / median | 7.3 / 4.0 % | 2.2 / 1.0 % | 4.5 / 1.2 % |
+| ... each ride's last leg, mean | 3.1 % | 2.1 % | 2.5 % |
+| wheels start, median / 90th percentile error, phone resting | 1.6 / 3.8 s | 0.7 / 1.6 s | 0.6 / 1.2 s |
+| wheels start, phone in a hand | 9.0 / 17 s | 1.0 / 3.0 s | 2.5 / 16 s |
+| wheels stop, phone resting | 1.2 / 3.0 s | 0.8 / 2.6 s | 1.3 / 3.2 s |
+| wheels stop, phone in a hand | 1.5 / 3.0 s | 0.9 / 2.0 s | 1.1 / 3.0 s |
+| live localiser: median time to fix; rides never fixed | 391 s; 2 | 198 s; 0 | 195 s; 1 |
+| ... time lost; confidently wrong | 202 s; 164 s | 0; 0 | 0; 0 |
+
+So, found as it goes: with the phone lying still, most of what the whole recording's gave,
+and departures seen as early; with the phone in a hand, no better than before on distance,
+though the typical departure is seen 6 s sooner. It is a tenth of a second *later* than before
+to believe a resting train has stopped: the zero has drifted over the leg, and isn't pinned
+again until the doors open. The filter also reads the curves in the sideways acceleration
+(`model/README.md`, Curves): it turns the direction with them, and gives the station layer
+a yaw rate in any phone state. That is what brought its time to fix from 306 to about 200 s; the
+distances didn't move.
+
+(The wheel times in a hand are partly an earlier model's own, `model/README.md`,
+Evaluation; the distances are against the map.) Not done: the app's port.
+
 ## What doesn't work yet
 
 - **The model doesn't know about not being on the train.** Every recording starts before
@@ -79,7 +130,7 @@ against brute force.
 
 ```
 recording ──► features/frames ──► features/phone_state ──► features/motion ─┐
- (audio,        raw per-second      resting / held /         along-track     │
+ (audio,        raw per-second      resting / held /         horizontal      │
   accel,        measurements        handled (learned)        accel, yaw      ▼
   gyro)              │                                                   model/infer ──► model/stations
                      └── features/comb (learned: speed from spectral lines) ─►  mode, speed,     station,
@@ -119,15 +170,17 @@ Rebuilding the map (only if OpenStreetMap changed): `python -m maps.fetch_osm &&
   believed position, pressure against elevation). The station layer already carries the
   position needed to look those up; `maps/data/profile.csv` already has heading (elevation
   is not downloaded yet). Nothing else changes. Two things were deliberately *not* built
-  because a magnetometer makes them easy: a causal estimate of the phone's orientation
-  (`features/motion.py` uses whole resting stretches), and anything for curves with the
-  phone in a hand.
+  because a magnetometer makes them easy: anything for curves with the phone in a hand,
+  and a compass prior on which way the train is heading (the filter finds that from the
+  first departure, `model/along.py` `Live`; a heading would give the axis before it).
 - **Online, on the phone.** All per-second features need at most a few seconds of signal;
   the phone-state classifier is a forward filter; the HMM has 613 states and its forward
   step is one 613 × 613 matrix product per second (sparse: a state can reach about 50 others); the station layer updates once per stop.
-  `v_filt` in the results is exactly what a live filter would have reported. Not causal
-  yet: the orientation in `features/motion.py`, and the two-pass estimate of the
-  accelerometer's sign and offset in `model/infer.py` (both become running estimates).
+  `v_filt` in the results is what a live filter would have reported: the acceleration it
+  uses is read in a gyro frame that doesn't look ahead, along a direction and about a zero
+  that it finds as it goes (`model/along.py` `Live`). It runs a second forward step per
+  second (the same filter without the acceleration, which the tracker needs) and a few
+  thousand 2 × 2 Kalman updates.
 - **Labels can't leak into the test.** Speed labels use the map (each leg is scaled to its
   map distance), so the map distance of a *test* leg is never seen by the model that is
   tested on it: models are always fitted on other recordings.

@@ -45,7 +45,7 @@ Measurements, all conditionally independent given the state:
 | accelerometer line spectrum | speed | same, wheel-rotation partials; tables per phone state (borrowed from the other state if the training data had none) | phone resting or held |
 | rumble level | speed (0 = standing) | Gaussian around a learned curve, plus a flat floor for levels that fit nothing | always |
 | vibration levels (2 bands) | speed | same | phone resting (in a hand they measure the hand: on the held curves, fitted, a still hand read like a train at 30 m/s) |
-| along-track acceleration | the speed *change* over the second | Gaussian around sign × Δv + offset, with an outlier share; multiplies the transition | phone resting |
+| along-track acceleration | the speed *change* over the second | Gaussian around Δv, with an outlier share; its sd grows with how fast the phone is turning (0.05 m/s² still, + 0.15 per rad/s); multiplies the transition | always: phone resting, held or handled |
 
 The Gaussian level terms are raised to a power < 1 (1 ÷ the autocorrelation time of their
 residuals, learned): an HMM takes successive seconds as independent evidence, and a loud
@@ -71,10 +71,103 @@ Inference is exact: forward-backward for posteriors (`v`, `mode_p`), the forward
 for what a live filter would say (`v_filt`), Viterbi for one consistent sequence (stops are
 read off that). Distance is the running sum of posterior-mean speed.
 
-The along-track acceleration has two nuisance parameters per stretch of resting phone (which
-way the phone points, and a zero offset). `infer.py` runs once without it, regresses the
-measured acceleration on the inferred change of speed per stretch (the slope comes out at
-±0.9–1.0 on a ride with the phone resting), and runs again with it.
+The along-track acceleration (`along.py`) is read off the horizontal acceleration in the
+gyro frame (`features/README.md`): axes that don't turn with the phone, so it is there in a
+hand, in a pocket, and while the rider walks to a seat or to the door. Two things about it
+aren't known beforehand: which horizontal direction the train is heading in (it turns only
+as the track does and as the frame drifts), and the zero (gravity leaking sideways through
+the frame's tilt error; it wanders slowly, and steps when the phone is turned over).
+For the smoothed estimates, `infer.py` runs once without the acceleration, then twice more,
+each time first finding:
+
+- the direction: the horizontal acceleration regressed on the believed change of speed, in
+  a window of some minutes around each moment. The slope's length says how much of the
+  believed speed change shows (0.98–1.0 with the phone resting or in a hand); where it is
+  under 0.3 the acceleration isn't used;
+- the zero: what is left after the believed speed change, smoothed as a random walk (a
+  Kalman smoother) that may step by 0.05 m/s² per radian the phone was turned. Seconds in
+  which the phone is being turned say little about it: there the first pass is least
+  reliable, and a zero fitted to them takes a train's braking for tilt (as when a rider
+  gets up while the train brakes into a stop).
+
+Seconds whose believed speed change no train could make (the belief jumping before the
+first door chime) are left out of both: a few of them otherwise outweigh minutes of real
+speed changes and flatten the direction's fit for minutes around them.
+
+**The filter** can't use those: they are fitted to the whole recording. It gets its own
+forward pass, in which the direction and the zero are a belief kept up second by second
+(`along.Live`), read in the gyro frame that doesn't look ahead (`acc_live`):
+
+- the direction is one of 72, each with a probability. The acceleration shows at full size,
+  so only the angle is unknown, and a train pulling away from a stand can only speed up:
+  the first departure settles it, sign included. Until then the reading still says *how
+  much* the speed is changing, which is enough to see a departure;
+- the zero is a Gaussian (a Kalman filter), kept by tilting the vertical the readings are
+  taken across; it walks and steps as above;
+- each second the filter says how likely each speed change is from everything else; the
+  tracker returns how likely the reading is under each (the direction and the zero summed
+  out: the less is known of them, the less the reading says), and updates its belief.
+
+What the tracker may learn from took the most care; each rule is there because a ride went
+wrong without it:
+
+- **Not from the filter it feeds, alone.** A zero that has once taken a departure for tilt
+  reads "no speed change" from then on; the filter believes that over the motor tone, and
+  the standing train it then believes in confirms the zero. So a second filter runs
+  alongside without the acceleration, and a speed change counts by the product of what the
+  two give it. (The second alone is no good either: it can't tell a standing train from a
+  slow one, takes the end of every stop for braking still, and argues the direction away.)
+- **The zero is pinned where the train certainly stands**: while a door chime sounds, and
+  between the chimes if both filters have it standing. Not while it stands with the doors
+  shut: nothing else tells that from the first seconds of pulling away, and such seconds
+  count as nothing known.
+- **Loosely**: for the direction and the zero a reading counts as good to 0.15 m/s², not
+  0.05. With 0.05 the few hundredths of a cruise steer the direction about, and the braking
+  that follows reads as across the track.
+- **The direction is given up only when the filter's belief jumps** (it had been following
+  a platform's noise, not the train), and end for end a little every second, so that a
+  sign learnt wrong is put right by the next departure.
+
+**Curves.** A train at speed v turning at w rad/s accelerates sideways at v × w, and its
+direction turns at w in the gyro frame. Sideways it reads 0.3-0.7 m/s² somewhere on every
+ride, as much as a braking, and is above 0.1 for 9-20 % of the time a train moves; against
+a resting phone's gyro and labelled speeds it is 0.9 of v × w (r 0.93-0.96 on most rides,
+0.03 m/s² left over). The tracker uses it (`along.py`, Curves):
+
+- with the phone resting, the gyro has w itself: the direction is kept fixed in the phone's
+  own axes (turned as the phone's attitude in the frame turns), and v × w is taken out of
+  the reading before the zero sees it. Against the map's heading at the labelled position,
+  the direction of travel is then off by a median 1.8° (3.2° without; in curves 2.5°, from
+  4.9°; more than 20° off 5.5 % of the time, from 8.1 %);
+- otherwise the direction is turned by the sideways reading over the believed speed, above
+  10 m/s. This is worth little so far: median 4.0° from 5.3°, but more than 20° off 13 % of
+  the time, from 9 %. What is left of the zero across the track turns the direction just as
+  a curve does, and with a phone in a hand there is more of it;
+- the sideways reading over the speed is also a yaw rate that needs no resting phone
+  (`Result.yaw_cross`), which the station layer takes where the gyro's can't be used. In a
+  hand it is off by 7-8 mrad/s against the map (the gyro's, resting: 3) and shows half of
+  the curves' size, so it counts for less (`stations.YAW_CROSS_SD`).
+
+Taken out again, each for changing nothing or for the worse when removed one at a time: a
+term for the curves as noise across the track, a loosening of the zero at readings that fit
+nothing, and a separate case for standing with the doors shut. Kept, because a ride gets
+worse without each: the hand-held turning above, the end-for-end forgetting, the loosening
+of the direction at readings that fit nothing.
+
+On leg distances none of this shows (the tables' numbers move by 0.1 at most); the live
+localiser's median time to fix goes from 306 to 207 s, and P(path) from 0.892 to 0.905.
+The numbers below and in the top README are with it.
+
+Against the same filter given the whole recording's direction and zero (and against the
+acceleration read only where the phone lies still, before all this), in the top README's
+table. It is ahead of the second and behind the first, most on each ride's first leg (the
+phone is carried on and put down while the train pulls away, the zero isn't known, and no
+door chime has pinned it) and with the phone in a hand.
+
+Two recordings from before the app recorded iOS's motion data have no rotation rate with
+the bias taken out, and theirs is 6 mrad/s: the filter leaves the acceleration out until
+the phone has lain still for ten seconds (`features/frames.py` `live_ok`), which on the
+one that was in a hand throughout is most of the ride.
 
 ## Layer 2: which station (`stations.py`)
 
@@ -89,8 +182,8 @@ What a transition a → b is weighed by:
 | measurement | compared with | needs |
 |---|---|---|
 | the leg's distance from layer 1 | map distance a..b: the relative error a Gaussian core plus Laplace outliers, both centred on 0 (below) | nothing: always used |
-| yaw rate through the leg | speed × map curvature along a..b | phone resting |
-| compass heading of travel | the track's heading along a..b, for that direction (sd 30°: it settles north- or southbound and barely votes on position); each leg's heading may be off altogether (20 %) | iOS's attitude in the recording, phone resting |
+| yaw rate through the leg | speed × map curvature along a..b | the gyro's with the phone resting; else the sideways acceleration's (Layer 1, Curves), at half the weight |
+| compass heading of travel | the track's heading along a..b, for that direction (sd 30°: it settles north- or southbound and barely votes on position); each leg's heading may be off altogether (20 %) | iOS's attitude in the recording |
 | pressure altitude through the leg | the track's elevation along a..b, up to a free offset per leg (sd 3.5 m) | a barometer in the recording |
 
 The compass can drift: on one ride it turned 150° over the ride while iOS rated its
@@ -102,16 +195,12 @@ itself. **A recording without a sensor simply contributes nothing for it**: ride
 that have neither attitude nor barometer get exactly the beliefs they
 got before these terms existed (checked: layer 1 identical, layer 2 within 3 × 10⁻⁶).
 
-The travel heading comes from the phone's attitude and the along-track axis, and needs the
-sign of the along-track acceleration (which end of the axis faces forward); that still
-comes from layer 1's regression. Where the regression can't tell (a short or quiet
-stretch) and the recording has an attitude, the sign is taken from that stretch's heading
-agreeing with the others: a train doesn't turn round mid-ride. Its offset then comes from
-the median of (acceleration − sign × speed change) over the stretch, re-estimated once
-after a pass with that stretch's acceleration in. The failed regression's intercept would
-be about 0, because `a_long` averages to 0 over its stretch by construction. A train
-standing still reads minus the stretch's mean acceleration, up to 0.2 m/s² on a stretch
-that spans a departure.
+The travel heading is the direction layer 1 found for the train's acceleration (in the gyro
+frame), taken through the phone's attitude in that frame into iOS's compass frame
+(`features/motion.py` `compass()`). It needs no resting phone, so with the phone in a hand
+from the start the direction of travel is known on the first leg. Leave one out, against
+using the heading only where the phone rests: median time to fix 310 → 198 s; most rides
+that change fix one stop sooner, one a stop later.
 
 Not every stop layer 1 finds is a stop at a station: a hold at a signal, or other
 trains' noise on a platform taken for motion. Each stop may be false (prior 5 % each, so a
@@ -175,17 +264,16 @@ checked in. The leave-one-out fits are named after recordings, so they go to
 `data/phone-sensor-fusion/params/without-<id>.json` instead.
 
 Set by hand rather than learned (each is a named constant with its reason next to it): the
-escape probabilities, the mean length of a wait at a stop, the outlier shares and floors, the station layer's distance error, yaw,
+escape probabilities, the mean length of a wait at a stop, the outlier shares and floors, the
+acceleration's noise and its zero's wander (`along.py`), the station layer's distance error, yaw,
 heading and barometer sds and weights, the chime pseudo-count.
 
-Two things in the fitting are less clean than they look:
+One thing in the fitting is less clean than it looks:
 
 - The motor-tone tables are partly fitted to speed labels that were themselves traced from
   the motor tone (the 14 `tone` legs). Those tables will look better on such labels than
   they are. The cross-validated distances don't have this problem (the test ride's audio
   and labels are never seen), but it does mean the tables may be over-confident.
-- The acceleration noise sd can only be fitted against speed labels that didn't come from
-  the accelerometer: 400 s of data.
 
 ## Evaluation (`evaluate.py`, `schemas.py`, `../pipeline.py`)
 
@@ -195,7 +283,15 @@ and a leg runs from one labelled stop to the next.
 
 Per leg, once with the filter (each second's speed given the measurements up to it) and
 once smoothed (the whole ride): the **distance error**, speed summed from one labelled
-door opening to the next, against the map distance between the two stations.
+door opening to the next, against the map distance between the two stations; and the
+**start** and **stop errors**, when the model has the train pull away from the first stop
+and come to a stand at the second, against the labelled wheel times (filtered: by the
+filter's P(moving), so it includes how late the filter is; smoothed: on the most likely
+path; a filter that still has the train moving when the doors open is late stopping, by
+however long that lasts, and not early starting). Only where a wheel time is labelled, and those labels have their limits: with the
+phone lying still they were read off the accelerometer (±0.5 s), and on a ride in a hand
+throughout they are an earlier model's own, so there the errors say how far two models
+differ, not how wrong either is.
 
 Per ride:
 
@@ -233,8 +329,10 @@ Per ride:
 thresholds to `meta.json`; with `--ablate` every row again for each variant. The viewer
 (`../viewer/`) shows them.
 
-The layer-1 acceleration's per-stretch sign and offset come from the whole ride even for
-the filter (see Layer 1 above), so "filtered" is causal given those.
+"Filtered" uses nothing from after its second: the acceleration's direction and zero are
+the tracker's (Layer 1 above), and the live localiser's heading is the tracker's direction
+as known at that second. (Two small things still look ahead: the heading at a stop is taken
+up to 15 s past it, and the yaw rate's bias is its median over the resting stretch.)
 
 `ride_view.py` writes, from the same inference, what the viewer's ride page shows
 (`data/phone-sensor-fusion/rides/<id>/`). `model/plot.py` draws speed, mode and phone state

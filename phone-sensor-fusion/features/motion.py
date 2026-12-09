@@ -1,6 +1,12 @@
-"""Stage 3: what the IMU says about the train's motion, once we know the phone is resting.
+"""Stage 3: what the IMU says about the train's motion.
 
-Per stretch of resting phone (p_rest > 0.5 for at least MIN_STRETCH_S):
+In any phone state, `horizontal()`: the horizontal acceleration in the gyro frame
+(features/frames.py), two numbers per second. The train's acceleration is in it, along one
+direction that turns only as the track does; which direction, and the zero, are for the
+model to find (model/along.py).
+
+And once we know the phone is resting, `extract()`: per stretch of resting phone
+(p_rest > 0.5 for at least MIN_STRETCH_S):
 
   up        the vertical = minus the stretch's mean accelerometer reading
   a_long    horizontal acceleration along its principal axis over the stretch, m/s^2.
@@ -12,30 +18,69 @@ Per stretch of resting phone (p_rest > 0.5 for at least MIN_STRETCH_S):
             bias; most track is straight). Positive = turning left. Equals speed x track
             curvature, whichever way the phone lies.
   stretch   index of the stretch each frame belongs to (-1 = none)
-  axis_heading  (only if the recording has iOS's attitude, `att_q`) compass heading, degrees
-            true, of the + direction of that principal axis. The train travels along it one
-            way or the other; which way goes with the sign of a_long: if a_long rises when
-            the train speeds up, travel is along the - direction (iOS reads acceleration
-            with the opposite sign), so travel heading = axis_heading + 180.
 
-Outside such stretches a_long and yaw_rate are nan: a phone in a hand tells us nothing
-reliable about a 0.05 g acceleration.
+Outside such stretches a_long and yaw_rate are nan. The model takes the yaw rate from here
+(a hand's turning swamps the track's) and the acceleration from `horizontal()`; `a_long` is
+what it used before, kept for the scripts in exploration/ that compare against it.
 
-Not causal yet: `up` and the principal axis use the whole stretch. Online, both can be
-running estimates that settle after the first station-to-station cycle; with a
-magnetometer (heading) this gets much easier, so it isn't attempted now.
+Not causal: `up` and the principal axis use the whole stretch, and `horizontal()` takes
+the vertical from BASE_S of readings centred on each second. The model's smoothed estimates
+use these; its filter keeps its own vertical as it goes (model/along.py Live).
 """
 
 import numpy as np
 
-from common.dsp import quat_rotate
+from scipy.ndimage import uniform_filter1d
+
+from common.dsp import quat_conj, quat_rotate
 from maps.track import DECLINATION_DEG
 
 G = 9.80665
 MIN_STRETCH_S = 30
 EDGE_S = 2  # drop the first/last seconds of a stretch (being put down / picked up)
+# horizontal(): the vertical at each second is the mean reading over this long around it.
+# Long, so that the train's own acceleration (which averages out over a few legs) isn't
+# taken for gravity, as iOS's fusion takes most of it (exploration/README.md, 11); the gyro
+# frame drifts too little over it to matter, and what it does drift goes into the zero that
+# model/along.py follows.
+BASE_S = 600
 
 
+def horizontal(f: dict) -> dict:
+    """The horizontal acceleration through the recording, in the gyro frame:
+
+      h       [T, 2] m/s^2: the reading minus its mean over BASE_S around it, across the
+              vertical, on the basis below. iOS's sign: a train speeding up reads *against*
+              its direction of travel
+      e1, e2  [T, 3] that basis, unit vectors in the frame's axes. It is carried along as
+              the vertical drifts (each second's e1 is the last one's, made horizontal
+              again), so a direction given as (x, y) on it means the same from one second
+              to the next
+    """
+    acc = f["acc_frame"].astype(float)
+    base = uniform_filter1d(acc, BASE_S, axis=0, mode="nearest")
+    up = base / np.linalg.norm(base, axis=1, keepdims=True)
+    e1 = np.zeros_like(up)
+    e = np.cross(up[0], [1.0, 0.0, 0.0])
+    if np.linalg.norm(e) < 0.1:
+        e = np.cross(up[0], [0.0, 1.0, 0.0])
+    for t in range(len(up)):
+        e = e - (e @ up[t]) * up[t]
+        e /= np.linalg.norm(e)
+        e1[t] = e
+    e2 = np.cross(up, e1)
+    d = (acc - base) * G
+    return {"h": np.stack([(d * e1).sum(axis=1), (d * e2).sum(axis=1)], axis=1), "e1": e1, "e2": e2}
+
+
+def compass(att_q: np.ndarray, frame_q: np.ndarray, e1: np.ndarray, e2: np.ndarray, u: np.ndarray) -> np.ndarray:
+    """[T] compass heading, degrees true, of the directions u [T, 2] given on the basis e1,
+    e2 ([T, 3], in a gyro frame's axes: horizontal()'s, or model/along.py Live's): through
+    the phone's axes (frame_q: its attitude in that frame) into iOS's world axes (att_q: x
+    magnetic north, y west). Needs iOS's attitude in the recording."""
+    in_frame = u[:, :1] * e1 + u[:, 1:] * e2
+    world = quat_rotate(att_q.astype(float), quat_rotate(quat_conj(frame_q.astype(float)), in_frame))
+    return (np.degrees(np.arctan2(-world[:, 1], world[:, 0])) + DECLINATION_DEG) % 360
 def stretches(p_rest: np.ndarray) -> list[tuple[int, int]]:
     on = np.r_[False, p_rest > 0.5, False]
     edges = np.flatnonzero(on[1:] != on[:-1])
@@ -48,7 +93,6 @@ def extract(f: dict, p_rest: np.ndarray) -> dict:
     a_long = np.full(T, np.nan)
     yaw = np.full(T, np.nan)
     stretch = np.full(T, -1)
-    heading = np.full(T, np.nan)
     for i, (a, b) in enumerate(stretches(p_rest)):
         acc, gyr = f["acc_mean"][a:b].astype(float), f["gyro_mean"][a:b].astype(float)
         g = acc.mean(axis=0)
@@ -59,11 +103,5 @@ def extract(f: dict, p_rest: np.ndarray) -> dict:
         y = gyr @ up
         yaw[a:b] = y - np.median(y)
         stretch[a:b] = i
-        if "att_q" in f:
-            world = quat_rotate(f["att_q"][a:b].astype(float), vec[:, -1])  # x magnetic north, y west
-            heading[a:b] = (np.degrees(np.arctan2(-world[:, 1], world[:, 0])) + DECLINATION_DEG) % 360
     # rotation about `up` is counter-clockwise-positive seen from above: positive = left turn
-    out = {"a_long": a_long, "yaw_rate": yaw, "stretch": stretch}
-    if "att_q" in f:
-        out["axis_heading"] = heading
-    return out
+    return {"a_long": a_long, "yaw_rate": yaw, "stretch": stretch}

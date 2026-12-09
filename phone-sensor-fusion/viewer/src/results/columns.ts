@@ -43,6 +43,7 @@ export interface Column<R> {
 }
 
 const errTone = (x: number | null): Tone => (x == null ? undefined : Math.abs(x) > 0.1 ? "bad" : Math.abs(x) > 0.03 ? "warn" : undefined);
+const wheelTone = (x: number | null): Tone => (x == null ? undefined : Math.abs(x) > 10 ? "bad" : Math.abs(x) > 3 ? "warn" : undefined);
 const above = (warn: number, bad: number) => (x: number | null): Tone =>
   x == null ? undefined : x > bad ? "bad" : x > warn ? "warn" : undefined;
 const abs = (k: string) => (r: any) => (r[k] == null ? null : Math.abs(r[k]));
@@ -50,6 +51,7 @@ const abs = (k: string) => (r: any) => (r[k] == null ? null : Math.abs(r[k]));
 // what counts as a real change, per kind of metric
 const errDiff: Diff = {badness: Math.abs, eps: 0.005};  // half a percentage point of |error|
 const secDiff: Diff = {eps: 5};
+const wheelDiff: Diff = {badness: Math.abs, eps: 1};  // a second of |error| in a wheel start or stop
 const countDiff: Diff = {eps: 0.5};
 const pDiff: Diff = {badness: (x) => -x, eps: 0.01};  // a probability: higher is better
 
@@ -86,8 +88,16 @@ export const LEG_COLUMNS: Column<LegRow>[] = [
   {key: "duration_s", header: "Duration", group: LEG, format: f.duration},
   {key: "filt_dist_err", header: "Dist err", group: "Filtered", format: f.pctSigned, tone: errTone, diff: errDiff, summary: "abs",
     sortBy: abs("filt_dist_err")},
+  {key: "filt_depart_err_s", header: "Start err", group: "Filtered", format: f.secSigned, tone: wheelTone, diff: wheelDiff, summary: "abs",
+    sortBy: abs("filt_depart_err_s")},
+  {key: "filt_arrive_err_s", header: "Stop err", group: "Filtered", format: f.secSigned, tone: wheelTone, diff: wheelDiff, summary: "abs",
+    sortBy: abs("filt_arrive_err_s")},
   {key: "smooth_dist_err", header: "Dist err", group: "Smoothed", format: f.pctSigned, tone: errTone, diff: errDiff, summary: "abs",
     sortBy: abs("smooth_dist_err")},
+  {key: "smooth_depart_err_s", header: "Start err", group: "Smoothed", format: f.secSigned, tone: wheelTone, diff: wheelDiff, summary: "abs",
+    sortBy: abs("smooth_depart_err_s")},
+  {key: "smooth_arrive_err_s", header: "Stop err", group: "Smoothed", format: f.secSigned, tone: wheelTone, diff: wheelDiff, summary: "abs",
+    sortBy: abs("smooth_arrive_err_s")},
 ];
 
 export const RIDE_COLUMNS: Column<RideRow>[] = [

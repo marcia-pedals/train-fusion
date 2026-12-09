@@ -147,8 +147,13 @@ What the online version can't do like the offline pipeline, and does instead:
 - the heading at a stop is taken from the 15 s up to it (the pipeline also looks 15 s past
   it).
 
-The rest is the same computation. Without the acceleration and yaw (`-exact`, below) the
-app and the pipeline agree throughout.
+The rest is the same computation, except that the pipeline now reads the train's
+acceleration in any phone state, from the accelerometer turned into a frame that the gyro
+keeps still, with a direction and a zero that its filter finds as it goes
+(`phone-sensor-fusion/model/README.md`, Layer 1, "The filter": written to run online, one
+step a second), and takes the travel heading from it; the app still reads both only from a
+resting phone, as above, and hasn't been ported. Without the acceleration and yaw (`-exact`, below) the app and the pipeline agree
+throughout.
 
 ### The sample ride
 

@@ -44,6 +44,18 @@ legs = Table("legs", "One row per labelled leg (consecutive labelled stops) of e
     col("smooth_dist_err", "f64",
         "relative error of the leg's distance from the speeds smoothed over the whole ride, door opening to door "
         "opening, against the map: model / map - 1"),
+    col("filt_depart_err_s", "f64?",
+        "when the filter first has the train moving after the first stop's door opening (P(moving) above 0.5, each "
+        "second given only the measurements up to it), minus the labelled wheel start; null where that isn't labelled", "s"),
+    col("filt_arrive_err_s", "f64?",
+        "when the filter last has the train moving before the second stop's door opening, minus the labelled wheel "
+        "stop; null where that isn't labelled", "s"),
+    col("smooth_depart_err_s", "f64?",
+        "when the most likely path given the whole ride first has the train moving after the first stop's door "
+        "opening, minus the labelled wheel start; null where that isn't labelled", "s"),
+    col("smooth_arrive_err_s", "f64?",
+        "when the most likely path given the whole ride last has the train moving before the second stop's door "
+        "opening, minus the labelled wheel stop; null where that isn't labelled", "s"),
 ])
 
 rides = Table("rides", "One row per test ride.", _RIDE_KEY + [
