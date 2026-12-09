@@ -183,24 +183,28 @@ What a transition a → b is weighed by:
 |---|---|---|
 | the leg's distance from layer 1 | map distance a..b: the relative error a Gaussian core plus Laplace outliers, both centred on 0 (below) | nothing: always used |
 | yaw rate through the leg | speed × map curvature along a..b | the gyro's with the phone resting; else the sideways acceleration's (Layer 1, Curves), at half the weight |
-| compass heading of travel | the track's heading along a..b, for that direction (sd 30°: it settles north- or southbound and barely votes on position); each leg's heading may be off altogether (20 %) | iOS's attitude in the recording |
-| pressure altitude through the leg | the track's elevation along a..b, up to a free offset per leg (sd 3.5 m) | a barometer in the recording |
 
-The compass can drift: on one ride it turned 150° over the ride while iOS rated its
-calibration high throughout, and heading, trusted, put the train going the wrong way.
-Hence the chance that a leg's heading is off and says nothing.
+After the distance + yaw HMM runs, recordings with fused attitude get a **post-hoc compass
+update** (in any phone state, outside the HMM): at each stop, the train's travel direction is
+smoothed over the measurements since the first stop with a 60 s local regression window
+(`HEADING_AXIS_S`, resolving distinct departure and arrival bearings on curves, strictly
+causal in live mode) and turned into true compass degrees (`features/motion.py` `compass()`).
+Three layers guard against uncalibrated or drifting compasses on steel electric trains:
 
-Heading is also compared with the track's heading at each candidate station at the stop
-itself. **A recording without a sensor simply contributes nothing for it**: rides
-that have neither attitude nor barometer get exactly the beliefs they
-got before these terms existed (checked: layer 1 identical, layer 2 within 3 × 10⁻⁶).
+1. **Sensor accuracy gate** (`MIN_MAG_ACCURACY`): drop frames where magnetometer calibration
+   accuracy is below medium (`< 1`).
+2. **Gyro-frame drift gate** (`features/motion.py` `compass_drift()`, `HEADING_MAX_DRIFT` =
+   60° in a 5-minute sliding window): magnetic north rotated into the gyro frame stays fixed
+   through hand rotations and track curves; once its 5-minute span exceeds 60°, compass is
+   latched off for the rest of the ride.
+3. **Bounded single-shot Bayes update** (`HEADING_SD` = 30°, `HEADING_P_BAD` = 0.1): each
+   stop's belief over `(station, direction)` is updated once outside the HMM using the
+   geometric mean of the departure heading match (at the earlier station) and arrival heading
+   match (at the current station), capped by `HEADING_P_BAD` so distances and yaw override
+   even a static backwards compass.
 
-The travel heading is the direction layer 1 found for the train's acceleration (in the gyro
-frame), taken through the phone's attitude in that frame into iOS's compass frame
-(`features/motion.py` `compass()`). It needs no resting phone, so with the phone in a hand
-from the start the direction of travel is known on the first leg. Leave one out, against
-using the heading only where the phone rests: median time to fix 310 → 198 s; most rides
-that change fix one stop sooner, one a stop later.
+**A recording without fused attitude simply contributes nothing for it**: rides without
+device motion get the distance + yaw beliefs unchanged.
 
 Not every stop layer 1 finds is a stop at a station: a hold at a signal, or other
 trains' noise on a platform taken for motion. Each stop may be false (prior 5 % each, so a
@@ -208,21 +212,20 @@ run of them costs that per stop); the leg then runs on to the next one, and the 
 fall anywhere along it. A
 false stop splits a leg into two that fit no pair of stations, while the leg run on
 through it fits one; that is how it shows. Only the distances decide this: the span's
-total is what its distance gives it, and yaw, heading and barometer just share it out
-among station pairs. (With them voting too, a ride whose heading fits the track badly
-everywhere was best explained by calling most of its stops false.) The belief at each stop
+total is what its distance gives it, yaw only shares it out among station pairs, and compass
+heading stays outside the HMM altogether so it never votes on whether a stop was real or
+false. The belief at each stop
 is given that it was at a station; `p_real_filt` and `p_real` say how likely that was, from the
-stops so far and from all of them. With this prior and the compass one above both at 0,
-this is the layer as it was before.
+stops so far and from all of them.
 
 A leg's relative distance error d / map − 1 is π N(0, σ²) + (1 − π) Laplace(0, b) with
 π = 0.7, σ = 0.3 % and b = 4 % (`LEG_CORE`, `LEG_SD`, `LEG_OUTLIER_B`): a core of legs
 measured well and a few far off. A Gaussian alone is far too narrow in the tails. The
-shape is the one the viewer's leg errors page fits; the values are set by hand. Yaw, heading
-and the barometer only share out the core's weight: they compare the track with positions
+shape is the one the viewer's leg errors page fits; the values are set by hand. Yaw
+only shares out the core's weight: it compares the track with positions
 from the odometry stretched onto the leg, which a leg measured badly puts in the wrong
 places, so each pair's outlier weight is what the distance alone gives it. The heavy tails
-give every station pair some weight; yaw, heading and the barometer are only worked out for
+give every station pair some weight; yaw is only worked out for
 the pairs within `LEG_PRUNE` (20 nats) of the best by distance.
 
 A leg that fits no pair of stations for another reason (a wrong distance) doesn't wipe the
@@ -265,8 +268,8 @@ checked in. The leave-one-out fits are named after recordings, so they go to
 
 Set by hand rather than learned (each is a named constant with its reason next to it): the
 escape probabilities, the mean length of a wait at a stop, the outlier shares and floors, the
-acceleration's noise and its zero's wander (`along.py`), the station layer's distance error, yaw,
-heading and barometer sds and weights, the chime pseudo-count.
+acceleration's noise and its zero's wander (`along.py`), the station layer's distance error, yaw
+and heading sds, drift gate and weights, the chime pseudo-count.
 
 One thing in the fitting is less clean than it looks:
 

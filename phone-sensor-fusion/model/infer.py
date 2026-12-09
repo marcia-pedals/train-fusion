@@ -16,7 +16,7 @@ is just trusted less the more the phone is being turned (along.Along.sd).
 Everything in a pass is exact HMM inference (model/hmm.py). `v` and `mode_p` are smoothed
 over the whole recording; `path` is the Viterbi sequence.
 
-`v_filt` (and `alpha`, `gamma_upto`, `travel_heading_filt`) is what a phone could report at
+`v_filt` (and `alpha`, `gamma_upto`) is what a phone could report at
 that moment: one more forward pass in which the direction and the zero are not the whole
 recording's but a belief kept up second by second (along.Live), read in the gyro frame
 that doesn't look ahead (features/frames.py acc_live). The passes above are not used in it.
@@ -55,9 +55,6 @@ class Result:
     alpha: np.ndarray = None  # [T, N] filtered state posteriors
     along: along.Along = None  # the along-track acceleration as the last pass used it (None: not used)
     live: along.LiveTrace = None  # ... and as the online filter had it (None: not used)
-    travel_heading: np.ndarray = None  # [T] compass heading of travel, degrees true; nan where unknown
-    # (needs iOS's attitude in the recording, and the acceleration in use there: any phone state)
-    travel_heading_filt: np.ndarray = None  # the same as known at each second
     # [T] the train's yaw rate (rad/s, positive = turning left) as its sideways acceleration
     # over its speed has it, in any phone state (model/along.py, Curves); nan where the
     # direction isn't known or the speed is under along.CROSS_MIN_V
@@ -238,10 +235,7 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
             trans = _Trans(base, heard, factors, al.used)
             msgs = hmm.messages(log_b, trans, prior)
             gamma, loglik = msgs.gamma, msgs.loglik
-    travel, travel_filt = np.full(T, np.nan), np.full(T, np.nan)
     yaw_cross, yaw_cross_filt = np.full(T, np.nan), np.full(T, np.nan)
-    if al is not None and "att_q" in f:
-        travel[al.used] = motion.compass(f["att_q"], f["frame_q"], hz["e1"], hz["e2"], al.u)[:T][al.used]
     path = hmm.viterbi(log_b, trans, prior)
     v = gamma @ states.V
     if al is not None:
@@ -257,7 +251,7 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
         turn = along.turned(f["live_q"][:T])
         acc = f["acc_live"][:T].astype(float)
         D, K, N, N_ST = len(dv_u), base["K"], states.N, states.N_STOPPED
-        live = along.LiveTrace(np.ones((T, D)), np.zeros((T, 2)), np.zeros(T, bool), np.zeros((T, 2)), np.zeros((T, 3)), np.zeros((T, 3)))
+        live = along.LiveTrace(np.ones((T, D)), np.zeros((T, 2)), np.zeros(T, bool), np.zeros((T, 2)))
         lq = f["live_q"][:T].astype(float)
         dq = quat_mul(lq[1:], quat_conj(lq[:-1]))  # the phone's turn in the frame over each step
         rests = phone[:, phone_state.RESTING] > 0.5
@@ -307,7 +301,6 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
                 continue
             if tracker is None:
                 tracker = along.Live(dv_u / states.DT, acc[t], emissions.ACCEL_OUTLIER)
-            live.e1[t], live.e2[t] = tracker.e1, tracker.e2
             u_buf.fill(0.0)
             _sparsetools.csr_matvec(K * N, N, M_move.indptr, M_move.indices, M_move.data, al_t, u_buf)
             u_m = u_buf.reshape(K, N)
@@ -384,11 +377,9 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
         v_filt = alpha @ states.V
         ok = known_in & (v_filt > along.CROSS_MIN_V)
         yaw_cross_filt[ok] = -_across(live.y, u_in)[ok] / v_filt[ok]
-        if "att_q" in f:
-            travel_filt[live.known] = motion.compass(f["att_q"][:T], f["live_q"][:T], live.e1, live.e2, live.u)[live.known]
     alpha = msgs.alpha
     return Result(v=v, v_sd=np.sqrt(np.maximum(gamma @ states.V**2 - v**2, 0)), v_filt=alpha @ states.V,
                   mode_p=states.mode_probs(gamma), path_mode=states.MODE[path], path_v=states.V[path], path_regime=states.REGIME[path],
                   phone=phone, loglik=loglik, gamma=gamma, alpha=alpha, along=al, live=live,
-                  travel_heading=travel, travel_heading_filt=travel_filt, yaw_cross=yaw_cross, yaw_cross_filt=yaw_cross_filt,
+                  yaw_cross=yaw_cross, yaw_cross_filt=yaw_cross_filt,
                   msgs=msgs, log_b=log_b, trans=trans, tone_ll=parts.get("tone"), wheel_ll=parts.get("wheel"))

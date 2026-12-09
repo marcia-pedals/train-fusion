@@ -105,9 +105,6 @@ def app_features(rid, rows, tone_path):
     for key in ("open_chime", "close_chime", "rumble_db", "gyro_rms"):
         g[key] = np.array([r[key] for r in rows[:T]], np.float32)
     g["vib_db"] = np.array([[r["vib_low"], r["vib_high"]] for r in rows[:T]], np.float32)
-    if "baro_alt" in g:
-        app = np.array([r.get("baro_alt", np.nan) for r in rows[:T]])
-        g["baro_alt"] = np.where(np.isfinite(app), app, g["baro_alt"]).astype(g["baro_alt"].dtype)
     return g
 
 
@@ -143,9 +140,6 @@ def main(args):
             show(f"accel_spec[{b}]", [spec[k][i] - ref["accel_spec"][b][k] for k in ks], 1.5)
         for i, b in enumerate(("100", "250", "500")):
             show(f"accel_steady[{b}]", [steady[k][i] - ref["accel_steady"][b][k] for k in ks], 1.5)
-        if "baro_alt" in ref and "baro_alt" in rows[-1]:
-            # the app can't wait for the barometer's next sample (~1.3 s apart), so it holds the last one
-            show("baro_alt", np.array([r.get("baro_alt", np.nan) for r in rows[:T]]) - np.asarray(ref["baro_alt"])[:T], 0.5)
 
         settled = {r["settled"]["n"]: r["settled"] for r in rows if "settled" in r and r["settled"]["n"] < T}
         counted = {}  # the line on which each stop was first counted

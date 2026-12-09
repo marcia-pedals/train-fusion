@@ -81,6 +81,24 @@ def compass(att_q: np.ndarray, frame_q: np.ndarray, e1: np.ndarray, e2: np.ndarr
     in_frame = u[:, :1] * e1 + u[:, 1:] * e2
     world = quat_rotate(att_q.astype(float), quat_rotate(quat_conj(frame_q.astype(float)), in_frame))
     return (np.degrees(np.arctan2(-world[:, 1], world[:, 0])) + DECLINATION_DEG) % 360
+
+
+def compass_drift(att_q: np.ndarray, frame_q: np.ndarray) -> np.ndarray:
+    """[T] unwrapped yaw drift (degrees) of att_q's magnetic north in the gyro frame `frame_q`.
+    Both hand rotations and train curves cancel out: only compass drift minus gyro drift remains."""
+    q_att = np.asarray(att_q, float)
+    q_g = np.asarray(frame_q, float)
+    T = min(len(q_att), len(q_g))
+    if T == 0:
+        return np.zeros(0)
+    q_att, q_g = q_att[:T], q_g[:T]
+    north_g = quat_rotate(q_g, quat_rotate(quat_conj(q_att), np.tile([1.0, 0.0, 0.0], (T, 1))))
+    up_g = quat_rotate(q_g, quat_rotate(quat_conj(q_att), np.tile([0.0, 0.0, 1.0], (T, 1))))
+    s = (np.cross(north_g[:-1], north_g[1:]) * up_g[1:]).sum(axis=1)
+    c = (north_g[:-1] * north_g[1:]).sum(axis=1)
+    return np.r_[0.0, np.cumsum(np.degrees(np.arctan2(s, c)))]
+
+
 def stretches(p_rest: np.ndarray) -> list[tuple[int, int]]:
     on = np.r_[False, p_rest > 0.5, False]
     edges = np.flatnonzero(on[1:] != on[:-1])

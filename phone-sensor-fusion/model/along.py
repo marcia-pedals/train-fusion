@@ -205,8 +205,6 @@ class LiveTrace:
     u: np.ndarray  # [T, 2] the direction believed after step t, on the basis below
     known: np.ndarray  # [T] bool
     y: np.ndarray  # [T, 2] the reading of step t on that basis, m/s^2 (about the zero believed)
-    e1: np.ndarray  # [T, 3] the horizontal basis the reading of step t was taken on,
-    e2: np.ndarray  # in the live gyro frame's axes
 
 
 def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:

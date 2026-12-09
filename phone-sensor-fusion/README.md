@@ -5,9 +5,9 @@ riding on it: the microphone, accelerometer and gyroscope recorded by the
 [recorder app](../docs/recorder.md). No GPS, no network.
 
 Built from labelled rides on Caltrain's electric trains, with the phone either lying on a
-surface or held in a hand. Newer recordings also carry magnetometer, barometer and iOS's
-fused device-motion data; the station layer uses heading (from the fused attitude) and the
-barometer when a recording has them.
+surface or held in a hand. Newer recordings also carry magnetometer and fused
+device-motion data; the station layer uses compass heading (from the fused attitude) when a
+recording has it.
 
 ## The accelerometer, in any phone state
 

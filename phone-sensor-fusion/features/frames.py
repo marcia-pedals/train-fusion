@@ -24,9 +24,10 @@ Frame n covers recording time [n, n+1) s. Per recording, features/<id>.frames.np
 
 Only in recordings that have the sensor (absent otherwise, and everything downstream copes):
 
-  baro_alt [T]                 pressure altitude, m (standard atmosphere; the weather shifts it)
   att_q [T, 4]                 iOS's fused attitude as a quaternion (x, y, z, w) turning phone
                                axes into world axes: x magnetic north, y west, z up
+  mag_accuracy [T]             int8 magnetometer calibration accuracy at each second's middle
+                               (-1 uncalibrated, 0 low, 1 medium, 2 high)
 
     python -m features.frames [recording-id ...]   # (re)build: these, or every recording;
                                                    # with the viewer's audio spectrogram (spectrogram.py)
@@ -224,9 +225,6 @@ def extract(rec: Recording, x: np.ndarray | None = None) -> dict:
     out["acc_live"], out["live_q"], out["live_ok"] = acc_live.astype(np.float32), live_q.astype(np.float32), ok
     # optional sensors (newer recordings); absent keys = sensor not recorded
     centres = np.arange(T) + 0.5
-    if rec.has("baro"):
-        tb, p_kpa, _ = rec.baro
-        out["baro_alt"] = np.interp(centres, tb, 44330.0 * (1 - (p_kpa / 101.325) ** 0.1903)).astype(np.float32)
     if rec.has("device_motion"):
         dm = rec.device_motion
         i = np.clip(np.searchsorted(dm["t"], centres), 0, len(dm["t"]) - 1)  # the sample at each second's middle
@@ -237,6 +235,7 @@ def extract(rec: Recording, x: np.ndarray | None = None) -> dict:
         if down > quat_rotate(q * [-1, -1, -1, 1], dm["gravity"][i])[:, 2].mean():
             q = q * [-1, -1, -1, 1]
         out["att_q"] = q.astype(np.float32)
+        out["mag_accuracy"] = np.rint(dm["mag_accuracy"][i]).astype(np.int8)
     for k, v in out.items():
         assert k.endswith("_f") or len(v) == T, (k, v.shape, T)
     return out
@@ -268,7 +267,8 @@ def _needs(rid: str, recompute: bool) -> tuple[bool, bool]:
         stale = True
     else:
         with np.load(path(rid)) as z:
-            stale = NEWEST not in z.files
+            keys = set(z.files)
+        stale = NEWEST not in keys or ("att_q" in keys and "mag_accuracy" not in keys) or "baro_alt" in keys
     return stale, recompute or not spectrogram.current(rid)
 
 

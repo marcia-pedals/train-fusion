@@ -4,7 +4,7 @@ import numpy as np
 
 from labels.frames import MOVING, OPEN, OPEN_CHIME
 from maps import track as trackmod
-from model import stations
+from model import hmm, states, stations
 from model.infer import Result
 
 
@@ -73,7 +73,7 @@ def test_path_p_of_a_single_stop_is_its_most_likely_station():
     # every stop taken for real, one stop, nothing measured: the path is one station and
     # direction, so its probability is the smoothed belief's largest, 1 / (2 x stations)
     tr = trackmod.load()
-    meas = {"yaw": None, "heading": None, "baro": None}
+    meas = {"yaw": None, "yaw_sd": None, "heading": None}
     loc = stations._localise(tr, meas, (), np.array([5]), np.zeros(21), np.zeros(20), p_false=0.0)
     assert np.isclose(loc.path_p, loc.smooth[0].max())
     assert np.isclose(loc.path_p, 1 / (2 * len(tr.stations)))
@@ -86,3 +86,210 @@ def test_path_p_is_no_more_than_any_one_of_its_calls():
     calls = [loc.p_real[j] * loc.smooth[j, a, loc.path_dir] if a >= 0 else 1 - loc.p_real[j]
              for j, a in enumerate(loc.path)]
     assert 0 < loc.path_p <= min(calls) + 1e-9
+
+
+def _z_rot(deg: np.ndarray) -> np.ndarray:
+    """[T, 4] quaternion (x, y, z, w) for rotation by `deg` about +z."""
+    half = np.radians(deg) / 2
+    return np.column_stack([np.zeros_like(half), np.zeros_like(half), np.sin(half), np.cos(half)])
+
+
+def _imu_ride(stop_indices, false_at: dict | None = None):
+    """A synthetic ride with realistic acceleration/braking ramps and synthetic IMU
+    (acc_live, acc_frame, live_q, frame_q, att_q, gyro_rms, mag_accuracy)."""
+    false_at = false_at or {}
+    tr = trackmod.load()
+    dwell = [OPEN_CHIME] * 5 + [OPEN] * 25
+    v, mode, hdgs = [], [], []
+    for i, (a, b) in enumerate(zip(stop_indices, stop_indices[1:])):
+        dep_h = float(tr.heading_standing(1)[a])
+        arr_h = float(tr.heading_standing(1)[b])
+        v += [0.0] * len(dwell)
+        mode += dwell
+        hdgs += [dep_h] * len(dwell)
+        d_target = float(tr.leg_m(a, b))
+        ramp = np.linspace(0.5, 20.0, 25)
+        cruise_m = max(d_target - 2 * float(ramp.sum()), 20.0)
+        n_cruise = int(round(cruise_m / 20.0))
+        leg_v = np.r_[ramp, np.full(n_cruise, 20.0), ramp[::-1]]
+        v_grid = np.r_[0.0, states.V_MOVING]
+        snapped = v_grid[np.argmin(np.abs(v_grid[None, :] - leg_v[:, None]), axis=1)].tolist()
+        leg_mode = [MOVING] * len(snapped)
+        ang = np.degrees(np.unwrap(np.radians([dep_h, arr_h])))
+        leg_hdg = np.r_[np.full(len(ramp), ang[0]),
+                        np.linspace(ang[0], ang[1], n_cruise),
+                        np.full(len(ramp), ang[1])].tolist()
+        if i in false_at:
+            k = int(len(snapped) * false_at[i])
+            snapped[k:k] = [0.0] * stations.STAND_MIN_S
+            leg_mode[k:k] = [OPEN] * stations.STAND_MIN_S
+            leg_hdg[k:k] = [leg_hdg[k]] * stations.STAND_MIN_S
+        v += snapped
+        mode += leg_mode
+        hdgs += leg_hdg
+    end_h = float(tr.heading_standing(1)[stop_indices[-1]])
+    v += [0.0] * len(dwell)
+    mode += dwell
+    hdgs += [end_h] * len(dwell)
+
+    v = np.array(v, float)
+    mode = np.array(mode, int)
+    hdgs = np.array(hdgs, float) % 360
+    T = len(v)
+
+    st_idx = np.zeros(T, int)
+    for t in range(T):
+        if mode[t] == OPEN_CHIME:
+            st_idx[t] = states.idx(OPEN_CHIME)
+        elif mode[t] != MOVING:
+            st_idx[t] = states.idx(OPEN)
+        else:
+            vi = int(np.argmin(np.abs(states.V_MOVING - v[t])))
+            st_idx[t] = states.moving(states.COASTING, vi)
+    log_b = np.full((T, states.N), -60.0)
+    log_b[np.arange(T), st_idx] = 0.0
+    A = np.full((states.N, states.N), 1.0 / states.N)
+    prior = np.full(states.N, 1.0 / states.N)
+    msgs = hmm.messages(log_b, lambda _t: A, prior)
+    v_exact = msgs.gamma @ states.V
+
+    # Synthesize iOS-convention accelerometer in identity gyro/world frame (x = mag north, y = west, z = up)
+    dv = np.r_[np.diff(v_exact), 0.0]
+    a_frame = np.zeros(T)
+    a_frame[0] = dv[0]
+    for t in range(1, T):
+        a_frame[t] = 0.5 * (2.0 * dv[t - 1] - a_frame[t - 1]) + 0.5 * dv[t]
+    theta_mag = np.radians(hdgs - trackmod.DECLINATION_DEG)
+    G = 9.80665
+    acc = np.column_stack([-a_frame * np.cos(theta_mag) / G,
+                           a_frame * np.sin(theta_mag) / G,
+                           np.full(T, -1.0)])
+    ident_q = _z_rot(np.zeros(T))
+    f = {
+        "open_chime": (mode == OPEN_CHIME).astype(float),
+        "close_chime": np.zeros(T),
+        "acc_live": acc,
+        "acc_frame": acc.copy(),
+        "live_q": ident_q,
+        "frame_q": ident_q.copy(),
+        "att_q": ident_q.copy(),
+        "gyro_rms": np.full(T, -2.0),  # 0.01 rad/s (still phone)
+        "mag_accuracy": np.full(T, 2, np.int8),
+    }
+    res = Result(
+        v=v_exact, v_sd=np.zeros(T), v_filt=msgs.alpha @ states.V,
+        mode_p=states.mode_probs(msgs.gamma), path_mode=mode, path_v=v_exact,
+        path_regime=np.where(mode == MOVING, 1, -1), phone=np.zeros((T, 3)), loglik=msgs.loglik,
+        gamma=msgs.gamma, alpha=msgs.alpha,
+        msgs=msgs, log_b=log_b, trans=lambda _t: A,
+    )
+    return tr, res, f
+
+
+def test_mag_accuracy_gate_drops_low_accuracy_heading():
+    tr, res, f = _imu_ride([3, 4, 5])
+    T = len(res.v)
+    # Give a backwards (180-deg rotated) compass on a southbound ride, flagged mag_accuracy=0
+    f["att_q"] = _z_rot(np.full(T, 180.0))
+    f["mag_accuracy"] = np.zeros(T, np.int8)
+    loc_no = stations.localise(res, f, use=())
+    loc_yes = stations.localise(res, f, use=("heading",))
+    assert np.allclose(loc_yes.filt, loc_no.filt)
+
+
+def test_gyro_drift_gate_drops_heading_after_drift_only():
+    tr, res, f = _imu_ride([3, 4, 5, 6, 7])
+    T = len(res.v)
+    t_stop = stations.stops(res, f, causal=False)
+    t0 = int(t_stop[0])
+    # First: rotating phone + att_q together by 180 deg (a hand turn or curve) produces zero drift
+    turn = np.linspace(0.0, 180.0, T)
+    f["frame_q"] = _z_rot(turn)
+    f["att_q"] = _z_rot(turn)
+    h = stations._heading_meas(f, res.v, t_stop, causal=False)
+    assert h is not None and np.isfinite(h[t0:-1]).any()
+    valid_base = np.isfinite(h)
+    # Second: slow linear gyro bias over a long ride stays under 60 deg per 5-min window
+    if T > 600:
+        slow_gyro = np.linspace(0.0, 90.0, T)
+        f["att_q"] = _z_rot(turn + slow_gyro)
+        h_slow = stations._heading_meas(f, res.v, t_stop, causal=False)
+        assert h_slow is not None and (np.isfinite(h_slow) == valid_base).all()
+    # Third: att_q drifts by 90 deg abruptly halfway through -> dropped from then on
+    mid = T // 2
+    drift = np.where(np.arange(T) >= mid, 90.0, 0.0)
+    f["att_q"] = _z_rot(turn + drift)
+    h2 = stations._heading_meas(f, res.v, t_stop, causal=False)
+    assert h2 is not None
+    assert (np.isfinite(h2[:mid]) == valid_base[:mid]).all()
+    assert np.isnan(h2[mid:]).all()
+
+
+def test_heading_never_changes_p_real_on_a_false_stop():
+    stops = [3, 4, 5, 6, 7, 8]
+    tr, res, f = _imu_ride(stops, {2: 0.4})
+    loc_no = stations.localise(res, f, use=())
+    loc_yes = stations.localise(res, f, use=("heading",))
+    assert np.allclose(loc_yes.p_real, loc_no.p_real)
+    assert np.allclose(loc_yes.p_real_filt, loc_no.p_real_filt)
+
+
+def test_persistent_backwards_compass_is_overridden_by_distances():
+    stops = [3, 4, 5, 6, 7, 8]
+    tr, res, f = _imu_ride(stops)
+    T = len(res.v)
+    # Steady 180-deg backwards heading with high mag_accuracy and zero drift (only Layer 3 can catch it)
+    f["att_q"] = _z_rot(np.full(T, 180.0))
+    loc = stations.localise(res, f, use=("heading",))
+    assert list(loc.path) == stops
+    assert loc.path_dir == 0  # southbound, despite backwards compass
+    assert loc.path_p > 0.8
+
+
+def test_causal_smoothed_heading_recovers_curved_departure_and_arrival_on_first_leg():
+    # Station 0 -> Station 1 curves by ~47 deg southbound
+    tr, res, f = _imu_ride([0, 1])
+    loc = stations.localise(res, f, use=("heading",), causal=True)
+    assert len(loc.t_stop) == 2
+    t0, t1 = int(loc.t_stop[0]), int(loc.t_stop[1])
+    h1 = stations._heading_meas(f, res.v, loc.t_stop, causal=True, upto=t1 + 1)
+    assert h1 is not None and len(h1) == t1 + 1
+    dep_deg = stations._circ_mean_deg(h1[t0 + 25:t0 + 55])
+    arr_deg = stations._circ_mean_deg(h1[t1 - 30:t1 + 1])
+    true_dep = float(tr.heading_standing(1)[0])
+    true_arr = float(tr.heading_standing(1)[1])
+    assert dep_deg is not None and abs((dep_deg - true_dep + 180) % 360 - 180) < 10.0
+    assert arr_deg is not None and abs((arr_deg - true_arr + 180) % 360 - 180) < 10.0
+    # Southbound (dir 0) strongly beats northbound (dir 1) at Stop 1
+    assert loc.filt[1, :, 0].sum() > 0.85
+
+
+def test_causal_localise_is_strictly_invariant_to_future_frames():
+    tr, res, f = _imu_ride([3, 4, 5])
+    loc1 = stations.localise(res, f, use=("heading",), causal=True)
+    assert len(loc1.t_stop) == 3
+    cut = int(loc1.t_stop[1]) + 1
+    f_future = {k: v.copy() for k, v in f.items()}
+    # Violently corrupt IMU and compass after Stop 1
+    f_future["acc_live"][cut:] = 5.0
+    f_future["att_q"][cut:] = _z_rot(np.linspace(0.0, 720.0, len(res.v) - cut))
+    f_future["mag_accuracy"][cut:] = 0
+    loc2 = stations.localise(res, f_future, use=("heading",), causal=True)
+    assert np.allclose(loc1.filt[:2], loc2.filt[:2], rtol=0, atol=1e-12)
+    assert np.allclose(loc1.now_filt[:2], loc2.now_filt[:2], rtol=0, atol=1e-12)
+    assert np.allclose(loc1.p_real_filt[:2], loc2.p_real_filt[:2], rtol=0, atol=1e-12)
+
+
+def test_departure_heading_still_informs_stop_when_compass_drifts_mid_leg():
+    tr, res, f = _imu_ride([3, 4])
+    t_stop = stations.stops(res, f, causal=True)
+    mid = (int(t_stop[0]) + int(t_stop[1])) // 2
+    # Abrupt 90-deg compass drift halfway through Leg 1 trips the drift gate before arrival
+    T = len(res.v)
+    f["att_q"] = _z_rot(np.where(np.arange(T) >= mid, 90.0, 0.0))
+    loc_no = stations.localise(res, f, use=(), causal=True)
+    loc_yes = stations.localise(res, f, use=("heading",), causal=True)
+    t1 = int(t_stop[1])
+    h1 = stations._heading_meas(f, res.v, t_stop, causal=True, upto=t1 + 1)
+    assert h1 is not None and np.isnan(h1[t1 - 30:t1 + 1]).all()  # arrival window completely masked
+    assert loc_yes.filt[1, :, 0].sum() > 0.95 > loc_no.filt[1, :, 0].sum() + 0.15

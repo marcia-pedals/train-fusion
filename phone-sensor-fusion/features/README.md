@@ -5,7 +5,7 @@ what the previous ones produced:
 
 | stage | module | learned? | output per second |
 |---|---|---|---|
-| 1 | `frames.py` | no | door-chime presence (open, close); audio line spectrum; accelerometer line spectrum; rumble level; vibration levels; gyro RMS; mean acceleration and rotation; the acceleration in the gyro frame, and the phone's attitude in it (twice: for hindsight, and without looking ahead). If the recording has them: pressure altitude, iOS's attitude |
+| 1 | `frames.py` | no | door-chime presence (open, close); audio line spectrum; accelerometer line spectrum; rumble level; vibration levels; gyro RMS; mean acceleration and rotation; the acceleration in the gyro frame, and the phone's attitude in it (twice: for hindsight, and without looking ahead). If the recording has it: fused attitude and magnetometer accuracy |
 | 2 | `phone_state.py` | yes: 3-state HMM on gyro RMS | P(phone resting / held / handled) |
 | 3 | `motion.py` | no | the horizontal acceleration in the gyro frame, in any phone state (the model finds the train's along-track acceleration in it); the yaw rate, where the phone is resting |
 | – | `comb.py` | yes: which lines are ∝ speed, and likelihood-ratio tables | log-likelihood of each candidate speed, from a line spectrum with its steady lines taken out |
