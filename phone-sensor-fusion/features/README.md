@@ -73,13 +73,18 @@ errors add up. `python -m exploration.gyro_frame` measures this.
 
 There are two of them. `acc_frame` takes the gyro's bias out as its median over the
 recording's quietest seconds, which looks ahead; the smoothed estimates use it. `acc_live`
-doesn't look ahead, for the model's filter: it integrates iOS's own rotation rate, whose
-bias iOS removes as it goes (and remembers between sessions: it is within 1-2 mrad/s from
-the first second). Without one (two early recordings), the bias is the median over the
-still seconds so far, and the frame isn't used before there have been ten (`live_ok`): the
-bias is 6 mrad/s, which turns the frame by a degree every three seconds, and a phone
-carried onto a train isn't still for minutes. (The median over the quietest seconds *so
-far* is no substitute: while the phone is carried it is off by tens of mrad/s.)
+doesn't look ahead, for the model's filter: where the recording has OS-calibrated
+`device_motion["rot"]`, `live_gyro_rate()` tracks its implied gyro bias (`g - rot`) causally
+over pairs of consecutive quiet seconds (capping how fast the estimate moves and ignoring
+discrete jumps) and integrates raw `g` minus that tracked bias, falling back to `rot` until
+the first qualifying quiet second. Integrating raw `g` avoids both OS filter lag during sharp
+handling knocks and discrete OS recalibration plateaus that otherwise tilt the gyro frame,
+while still following slow thermal drift. Without `device_motion` (two early recordings), the
+bias is the median over the still seconds so far, and the frame isn't used before there have
+been ten (`live_ok`): the bias is 6 mrad/s, which turns the frame by a degree every three
+seconds, and a phone carried onto a train isn't still for minutes. (The median over the
+quietest seconds *so far* is no substitute: while the phone is carried it is off by tens of
+mrad/s.)
 
 **Motion** (`motion.py`). `horizontal()`: the acceleration in the gyro frame minus its mean
 over ten minutes (gravity), across the vertical: two numbers per second, in any phone

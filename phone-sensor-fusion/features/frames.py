@@ -45,14 +45,16 @@ bias is taken out first: its median over the recording's quietest seconds (GYRO_
 one thing here that looks ahead).
 
 The same again without looking ahead (`acc_live`, `live_q`: what a phone has at each
-moment, for the model's online filter): from iOS's own bias-corrected rotation rate where
-the recording has it (iOS keeps its estimate of the bias from one session to the next, so
-it is within 1-2 mrad/s of the whole recording's from the first second), otherwise with
-the bias taken from the still seconds so far (still_bias). The second is much the worse
-at first: the bias is 6 mrad/s, a phone carried onto a train isn't still for minutes, and
-until it is the frame turns by a degree every three seconds, which is 0.06 m/s^2 more of
-gravity leaking sideways every second. `live_ok` says from when the frame can be used:
-always with iOS's rate, otherwise once there have been GYRO_STILL_MIN still seconds.
+moment, for the model's online filter): where the recording has OS-calibrated
+`device_motion["rot"]`, we track its implied gyro bias (`g - rot`) causally on quiet
+seconds (`live_gyro_rate`) and integrate raw `g` minus that tracked bias — avoiding both
+OS smoothing/timestamp lag during sharp handling knocks and discrete OS recalibration
+plateaus, while still following slow thermal drift. Otherwise the bias is taken from the
+still seconds so far (`still_bias`), which is much the worse at first: the bias is 6 mrad/s,
+a phone carried onto a train isn't still for minutes, and until it is the frame turns by a
+degree every three seconds, which is 0.06 m/s^2 more of gravity leaking sideways every
+second. `live_ok` says from when the frame can be used: always with `device_motion`,
+otherwise once there have been GYRO_STILL_MIN still seconds.
 
 `load` builds what is missing the first time a recording is asked for (`build`).
 """
@@ -100,9 +102,13 @@ ACC_POOL_BINS = 2
 
 RUMBLE_BAND = (20.0, 70.0)  # below the pitch of voices
 NEWEST = "live_ok"  # a cache without this array was written by older code: rebuilt (_needs)
+FRAMES_VERSION = 2  # bump when an existing cached array's definition changes (_needs)
 GYRO_QUIET = 0.3  # the gyro's bias is its median over this share of the seconds, those it turned least in
 GYRO_STILL = 0.02  # still_bias: a second with less rotation than this (rad/s rms) shows the bias
 GYRO_STILL_MIN = 10  # ... and after this many of them the bias is known well enough to use the frame
+LIVE_QUIET_RMS = 0.05  # live_gyro_rate: rad/s rms of device_motion["rot"] below which a second is quiet
+LIVE_BIAS_JUMP = 4e-4  # ... ignore a step larger than this (rad/s): false OS recalibration plateau
+LIVE_BIAS_SLEW = 3e-6  # ... max change per quiet second (rad/s): follows thermal drift, damps noise
 VIB_BANDS = ((2.0, 10.0), (10.0, 45.0))
 
 
@@ -156,6 +162,48 @@ def still_bias(g: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     for t in range(1, n + 1):
         bias[t] = np.median(still_meds[:cnt[t - 1]], axis=0) if still[t - 1] else bias[t - 1]
     return np.repeat(bias, IMU_FS, axis=0)[:len(g)], np.r_[0, cnt]
+
+
+def live_gyro_rate(g: np.ndarray, rot: np.ndarray) -> np.ndarray:
+    """[min(len(g), len(rot)), 3] causal bias-corrected rotation rate (rad/s) from raw gyro
+    `g` and OS-calibrated `device_motion["rot"]`, both uniform at IMU_FS.
+
+    Integrates raw `g` minus a causally tracked estimate of the OS's implied bias (g - rot):
+      - Using raw `g` avoids OS smoothing/timestamp lag during sharp handling knocks and
+        discrete OS recalibration plateaus that otherwise tilt the gyro frame.
+      - Requiring two consecutive quiet seconds (RMS of `rot` < LIVE_QUIET_RMS) skips
+        post-handling filter tails and startup edge clamping at t = 0.
+      - Updates are capped at LIVE_BIAS_SLEW per quiet second and gated by LIVE_BIAS_JUMP,
+        following slow thermal drift while rejecting discrete OS bias steps.
+      - Falls back to `rot` until the first qualifying quiet second; updates take effect on
+        the following second so every sample depends strictly on completed past seconds.
+    """
+    n = min(len(g), len(rot))
+    ns = n // IMU_FS
+    out = rot[:n].copy()
+    if ns < 2:
+        return out
+    g_s = g[:ns * IMU_FS].reshape(ns, IMU_FS, 3)
+    r_s = rot[:ns * IMU_FS].reshape(ns, IMU_FS, 3)
+    b_os = g_s.mean(axis=1) - r_s.mean(axis=1)
+    q1 = np.sqrt((r_s**2).sum(axis=2).mean(axis=1)) < LIVE_QUIET_RMS
+    quiet = np.zeros(ns, bool)
+    quiet[1:] = q1[1:] & q1[:-1]
+
+    cur = None
+    for t in range(ns):
+        if cur is not None:
+            out[t * IMU_FS:(t + 1) * IMU_FS] = g_s[t] - cur
+        if quiet[t]:
+            if cur is None:
+                cur = b_os[t].copy()
+            else:
+                diff = b_os[t] - cur
+                if float(np.linalg.norm(diff)) <= LIVE_BIAS_JUMP:
+                    cur = cur + np.clip(diff, -LIVE_BIAS_SLEW, LIVE_BIAS_SLEW)
+    if cur is not None and ns * IMU_FS < n:
+        out[ns * IMU_FS:n] = g[ns * IMU_FS:n] - cur
+    return out
 
 
 def gyro_frame(a: np.ndarray, rate: np.ndarray, T: int) -> tuple[np.ndarray, np.ndarray]:
@@ -216,7 +264,8 @@ def extract(rec: Recording, x: np.ndarray | None = None) -> dict:
     acc_frame, frame_q = gyro_frame(a, g - whole_bias(g), T)
     out["acc_frame"], out["frame_q"] = acc_frame.astype(np.float32), frame_q.astype(np.float32)
     if rec.has("device_motion"):
-        live, ok = uniform_imu(rec.device_motion["t"], rec.device_motion["rot"]), np.ones(T, bool)
+        rot = uniform_imu(rec.device_motion["t"], rec.device_motion["rot"])
+        live, ok = live_gyro_rate(g, rot), np.ones(T, bool)
     else:
         bias, n_still = still_bias(g)
         live = g - bias
@@ -255,7 +304,7 @@ def build(rid: str, recompute: bool = False) -> None:
     rec = Recording(rid)
     x = aligned_audio(rec)
     if need_frames:
-        np.savez_compressed(path(rid), **extract(rec, x))
+        np.savez_compressed(path(rid), **extract(rec, x), _version=np.int32(FRAMES_VERSION))
     if need_spec:
         spectrogram.write(rid, x, FS)
 
@@ -268,7 +317,9 @@ def _needs(rid: str, recompute: bool) -> tuple[bool, bool]:
     else:
         with np.load(path(rid)) as z:
             keys = set(z.files)
-        stale = NEWEST not in keys or ("att_q" in keys and "mag_accuracy" not in keys) or "baro_alt" in keys
+            ver = int(z["_version"]) if "_version" in keys else 0
+        stale = (ver != FRAMES_VERSION or NEWEST not in keys
+                 or ("att_q" in keys and "mag_accuracy" not in keys) or "baro_alt" in keys)
     return stale, recompute or not spectrogram.current(rid)
 
 
@@ -296,7 +347,7 @@ def load(rid: str, check: bool = True) -> dict:
     if check:
         build(rid)
     with np.load(path(rid)) as z:
-        return dict(z)
+        return {k: z[k] for k in z.files if k != "_version"}
 
 
 def main():

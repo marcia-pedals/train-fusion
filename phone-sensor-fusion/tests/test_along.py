@@ -124,6 +124,66 @@ def test_still_bias_is_the_gyros_reading_while_the_phone_has_been_still():
     assert n_still[-1] == T - start
 
 
+def test_live_gyro_rate_rejects_os_bias_plateau_and_handling_lag():
+    """A discrete OS calibration step (0.7 mrad/s plateau) is ignored, while raw gyro
+    still tracks a sharp handling knock where OS rot lags."""
+    T = 200
+    n = T * FS
+    true_bias = np.array([0.0012, -0.0005, -0.0003])
+    # Phone sits quiet, then gets a sharp handling knock at t=30..32, then sits quiet during a 120 s OS bias step.
+    true_rate = np.zeros((n, 3))
+    t_knock = np.arange(2 * FS) / FS
+    true_rate[30 * FS:32 * FS, 0] = 2.0 * np.sin(np.pi * t_knock)
+    g = true_rate + true_bias
+
+    # OS rot lags raw gyro by 1 sample (10 ms) and loses amplitude on the knock, then suffers a +0.7 mrad/s plateau.
+    rot = np.vstack([true_rate[:1], true_rate[:-1]]) * 0.95
+    rot[50 * FS:170 * FS, 1] -= 0.0007  # implies OS bias jumped +0.7 mrad/s
+
+    out = frames.live_gyro_rate(g, rot)
+    # Before the second quiet second completes (t < 2), falls back to rot
+    assert np.allclose(out[:2 * FS], rot[:2 * FS])
+    # During the knock, raw gyro is integrated without OS lag/attenuation
+    assert np.abs(out[30 * FS:32 * FS] - true_rate[30 * FS:32 * FS]).max() < 1e-6
+    # During the 120 s OS bias plateau, the tracked bias ignores the 0.7 mrad/s step
+    assert np.abs(out[50 * FS:170 * FS] - true_rate[50 * FS:170 * FS]).max() < 1e-6
+
+
+def test_live_gyro_rate_tracks_slow_thermal_drift():
+    """Slow monotonic thermal drift (~1 mrad/s over 30 min) is tracked cleanly."""
+    T = 1800
+    n = T * FS
+    t = np.arange(n) / FS
+    drift = np.stack([0.001 * (t / T), -0.0006 * (t / T), np.zeros(n)], axis=1)
+    true_bias = np.array([-0.003, 0.0005, -0.005]) + drift
+    g = true_bias.copy()
+    rot = np.zeros((n, 3))  # OS accurately removes the drifting bias when quiet
+    out = frames.live_gyro_rate(g, rot)
+    # After initialisation, residual rate error stays tiny (< 5e-5 rad/s) across the entire drift
+    assert np.abs(out[10 * FS:]).max() < 5e-5
+
+
+def test_live_gyro_rate_skips_post_motion_transient_and_is_causal():
+    """Requires two consecutive quiet seconds (skipping a 1 s post-handling filter tail)
+    and is strictly prefix-invariant down to individual samples."""
+    T = 40
+    n = T * FS
+    true_bias = np.array([-0.003, 0.0002, -0.0048])
+    true_rate = np.zeros((n, 3))
+    true_rate[:15 * FS, 0] = 1.0  # moving for first 15 s
+    g = true_rate + true_bias
+    rot = true_rate.copy()
+    # Second 15 (the very first quiet second right after motion) has a 0.8 mrad/s OS filter tail
+    rot[15 * FS:16 * FS, 1] -= 0.0008
+
+    full = frames.live_gyro_rate(g, rot)
+    # Initialises on second 16 (second consecutive quiet second), so t >= 17 uses the clean bias
+    assert np.abs(full[17 * FS:]).max() < 1e-9
+    # Strict sample-level causality: truncating future samples never changes earlier outputs
+    for k in (150, 1550, 1650, 1750, 2500):
+        assert np.array_equal(frames.live_gyro_rate(g[:k], rot[:k]), full[:k])
+
+
 def _stops_and_starts(rng, tilt=(0.02, -0.03), heading=2.3):
     """A train that stands, pulls away, cruises and brakes to a stand, twice over: its
     speed change per second [T] and what a phone lying in it reads (g, [T + 1, 3]) in a
