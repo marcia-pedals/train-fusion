@@ -122,10 +122,11 @@ names each stop after the most likely explanation of them all. Between stops the
 the last real stop's station plus the distance since.
 
 `ios/TrainRecorder/Inference/` is a Swift re-implementation: `Features.swift` (per-second
-measurements, with Accelerate for the FFTs), `Engine.swift` (phone state, along-track
-acceleration, the HMM's forward step, stops, the smoothing at each stop, and the station
-layer), `Drivers.swift`
-(live and replay). The fitted model and the track come from `model.json` in the bundle,
+measurements, with Accelerate for the FFTs), `Along.swift` (the along-track acceleration's
+tracker), `Engine.swift` (phone state, the HMM's forward step, stops, the smoothing at each
+stop), `Heading.swift` (the compass heading of travel), `Stations.swift` (the station
+layer), `Drivers.swift` (live and replay) and `ReplaySources.swift` (a recording's files as
+a replay's input, and the dump of a replay). The fitted model and the track come from `model.json` in the bundle,
 written by `just ios-model`. Nothing else is shared with the Python code, on purpose (see
 AGENTS.md).
 
@@ -135,25 +136,17 @@ the backward pass over the ride so far and the station layer over every stop so 
 growing as the ride goes on. The filter's beliefs since the first stop are kept for that,
 about 18 MB an hour.
 
-What the online version can't do like the offline pipeline, and does instead:
+The model is the pipeline's, step for step: the train's acceleration is read in any phone
+state, from the accelerometer turned into a frame that the gyro keeps still, with a
+direction and a zero that the tracker finds as it goes; the yaw rate comes from the sideways
+acceleration that goes with it; and at each stop the compass heading of travel over the
+ride so far is set against the track's (`phone-sensor-fusion/model/README.md`). There is no
+barometer in it (the app still records one).
 
-- the along-track axis of a resting phone, gravity and the gyro's yaw bias are re-estimated
-  every second from the stretch so far;
-- which way to read the acceleration, and its zero, come from a station stop inside the
-  stretch when there has been one (zero = the level while the doors are open; the train
-  braked into the stop and pulls away from it), otherwise from how the acceleration goes
-  with the filter's own speed changes; until one of those is clear the accelerometer isn't
-  used;
-- the heading at a stop is taken from the 15 s up to it (the pipeline also looks 15 s past
-  it).
-
-The rest is the same computation, except that the pipeline now reads the train's
-acceleration in any phone state, from the accelerometer turned into a frame that the gyro
-keeps still, with a direction and a zero that its filter finds as it goes
-(`phone-sensor-fusion/model/README.md`, Layer 1, "The filter": written to run online, one
-step a second), and takes the travel heading from it; the app still reads both only from a
-resting phone, as above, and hasn't been ported. Without the acceleration and yaw (`-exact`, below) the app and the pipeline agree
-throughout.
+One thing the online version can't have as the offline pipeline does: the gyro's yaw rate
+while the phone rests is about the resting stretch's vertical and less its median, which
+the pipeline takes over the whole stretch and the app over the stretch so far. Without it
+(`-causal`, below) the app and the pipeline agree throughout, but for rounding.
 
 ### The sample ride
 
@@ -165,32 +158,46 @@ stop's dwell are hard-coded (made up); the rest comes from simple models and noi
 train runs as fast as the speed limits allow, with an electric train's acceleration and
 braking; the limits are the line's 79 mph, curves (from the map's curvature, at the
 sideways acceleration a canted curve allows) and 25 mph leaving 4th & King. Positions,
-heading, curvature and elevation come from the map in `model.json`, and from those the
-door chimes, motor tone and rumble, wheel lines and vibration, yaw and pressure of a
-phone lying flat. Same seed every time, so it replays the same.
+heading and curvature come from the map in `model.json`, and from those the
+door chimes, motor tone and rumble, wheel lines and vibration, and the accelerometer, gyro
+and attitude of a phone lying flat. Same seed every time, so it replays the same.
 
 On the phone it's just a `meta.json` with `"sample": true` (and the stops, for History).
 It can be played back and deleted like any ride (it isn't put back), and never shared.
 Each launch rewrites its meta.json (keeping its date), so its stops follow the generator.
 
-### Trying it in the simulator
+### Checking it against the pipeline
 
 ```sh
 just ios-model            # in the nix shell: model.json + reference features
+bin/ios-replay-cli        # on the Mac, no Xcode: the inference as a command-line program
 just ios                  # generate the Xcode project
 bin/ios-sim-replay        # outside the nix shell: build, load the recordings, replay, compare
 ```
 
-`bin/ios-sim-replay` copies the recordings into the simulator's copy of the app, replays
-each flat out (launch arguments `-autoreplay <id> -replayspeed max -dump`), and runs
+Both scripts replay every recording in the shared data directory flat out and run
 `python -m app.compare` on the dumps: feature-by-feature agreement with the Python
-pipeline; the app's beliefs (filtered speed, stops, the station layer at each stop, the
-stations of all of them at the end) against the pipeline's online model; then the app's
-online speed, leg distances and stations against the labels and the map.
-`bin/ios-sim-replay --exact` replays without the acceleration and yaw (`-exact`), which the
-app estimates its own way, and compares with the pipeline run the same way, also on the
-app's own features (which the dump includes): there the two should agree but for rounding,
-which checks the port of the model apart from the port of the features. To watch instead, open the app in the simulator and press a recording's replay button in History.
+pipeline; the app's beliefs (filtered speed, the acceleration's direction, stops, the
+station layer at each stop, the stations of all of them at the end) against the pipeline's
+online model; then, for labelled recordings, the app's online speed, leg distances and
+stations against the labels and the map.
+
+- `bin/ios-replay-cli` builds `Inference/` (all but `Drivers.swift`) with `ios/replay-cli/main.swift`
+  for the Mac and runs that: the same feature extraction, engine and replay input as the
+  app, without the app around them. `bin/ios-replay-cli sample` runs the sample ride.
+- `bin/ios-sim-replay` builds the app, copies the recordings into the simulator's copy of
+  it and replays each there (launch arguments `-autoreplay <id> -replayspeed max -dump`).
+
+With `--causal` both replay without the gyro's yaw rate (`-causal`) and compare with the
+pipeline run the same way, also on the app's own features (which the dump includes): there
+the two should agree but for rounding, which checks the port of the model apart from the
+port of the features. `--exact` does the same without acceleration, yaw and heading at
+all. To watch instead, open the app in the simulator and press a recording's replay button
+in History.
+
+A replay puts the audio on the recording's clock as the pipeline does: by
+`audio_timing.csv.gz`, with silence where capture stopped, and with the encoder's delay
+where the recording states one.
 
 The model isn't on the phone-loading path yet: `model.json` is simply built into the app,
 and replay only sees recordings that are in the app's own Documents folder.

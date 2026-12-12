@@ -52,7 +52,7 @@ ios:
     cd ios && xcodegen && open TrainRecorder.xcodeproj
 
 # write the fitted model where the app bundles it (ios/TrainRecorder/model.json), and the
-# reference features that bin/ios-sim-replay compares the app against
+# reference features that bin/ios-replay-cli and bin/ios-sim-replay compare the app against
 ios-model:
     cd phone-sensor-fusion && python -m app.export
 

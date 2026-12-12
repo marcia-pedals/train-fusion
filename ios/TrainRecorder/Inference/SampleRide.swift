@@ -19,7 +19,8 @@ import simd
 ///    in a phone lying flat at an angle to the track, wheel-rotation lines and vibration
 ///    that grow with speed;
 ///  - gyro: the train's turning (speed x the track's curvature) plus noise and bias;
-///  - attitude: the track's heading; barometer: the track's elevation.
+///  - iOS's device motion: the same turning without the bias, and an attitude that
+///    points along the track's heading, the compass calibrated.
 /// Same seed, same ride: replaying it from the start gives the same data.
 final class SampleRide: ReplaySource {
     /// Which station, and how long the train stands there (s; the last one: until the
@@ -56,6 +57,7 @@ final class SampleRide: ReplaySource {
     private static let gridStep = 0.1  // s, of the precomputed motion
 
     let duration: Double
+    let deviceMotion = true
     /// The stops: station and when (s into the sample) the doors open and close.
     let stops: [(station: String, opened: Double, closed: Double)]
 
@@ -69,7 +71,6 @@ final class SampleRide: ReplaySource {
     private var rumbleFilter = Biquad.bandpass(f0: 40, q: 0.9, fs: 16000)
     private var tonePhase = [0.0, 0.0]
     private var wheelPhase = [0.0, 0.0, 0.0, 0.0]
-    private var baroDrift = 0.0
     private let rumbleGain: Double  // output rms of the rumble filter for unit white noise
 
     init(model: Model) {
@@ -119,7 +120,6 @@ final class SampleRide: ReplaySource {
         rumbleFilter = Biquad.bandpass(f0: 40, q: 0.9, fs: 16000)
         tonePhase = [0, 0]
         wheelPhase = [0, 0, 0, 0]
-        baroDrift = 0
     }
 
     /// The speed limit at map position x (m): the line's, a curve's (the sharpest within
@@ -289,19 +289,14 @@ final class SampleRide: ReplaySource {
             var acc = -force / 9.81
             acc += SIMD3(0.002 * rng.gaussian(), 0.002 * rng.gaussian(), bump)
             f.addAccel(t, acc)
-            let yaw = m.v * curvature
-            f.addGyro(t, yaw * up + gyroBias + SIMD3(rng.gaussian(), rng.gaussian(), rng.gaussian()) * 0.0049)
-            if k % 10 == 0 {
-                // phone -> world (x magnetic north, y west, z up): the phone's x axis points
-                // the train's heading turned by the phone's angle, less the declination
-                let heading = onTrack(track.heading_south, m.s, track.step) + Self.phoneYaw - declination
-                f.addAttitude(t, simd_quatd(angle: -heading * .pi / 180, axis: up), gravity: SIMD3(0, 0, -1))
-            }
-            if k == 37 {
-                baroDrift += 0.02 * rng.gaussian()
-                let alt = onTrack(track.elevation, m.s, track.elev_step) + 4 + baroDrift + 0.15 * rng.gaussian()
-                f.addBaro(t, kPa: 101.325 * pow(1 - alt / 44330, 1 / 0.1903))
-            }
+            let turning = m.v * curvature * up + SIMD3(rng.gaussian(), rng.gaussian(), rng.gaussian()) * 0.0049
+            f.addGyro(t, turning + gyroBias)
+            // phone -> world (x magnetic north, y west, z up): the train's forward, in the
+            // phone's axes, points along the track's heading, east of magnetic north by
+            // that less the declination
+            let heading = (onTrack(track.heading_south, m.s, track.step) - declination) * .pi / 180 + phi
+            f.addDeviceMotion(t, attitude: Quat(0, 0, -sin(heading / 2), cos(heading / 2)), rotationRate: turning,
+                              gravity: SIMD3(0, 0, -1), magAccuracy: 2)
         }
     }
 

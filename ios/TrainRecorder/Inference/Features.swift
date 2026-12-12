@@ -14,11 +14,17 @@ struct Frame {
     var gyroRms: Float = 0  // log10 rad/s
     var accMean = SIMD3<Double>()  // g
     var gyroMean = SIMD3<Double>()  // rad/s
-    var baroAlt: Double?  // pressure altitude, m
-    var attitude: simd_quatd?  // phone axes -> world (x magnetic north, y west, z up)
+    // the gyro frame: axes that don't turn with the phone (the accelerometer's readings
+    // turned back by the rotation measured since the start), without looking ahead
+    var accLive = SIMD3<Double>()  // mean specific force in it, g
+    var liveQ = Quat(0, 0, 0, 1)  // the phone's attitude in it at the second's middle
+    var liveOK = true  // whether that frame can be used yet
+    var attitude: Quat?  // iOS's: phone axes -> world (x magnetic north, y west, z up), at the second's middle
+    var magAccuracy: Int?  // the magnetometer's calibration then: -1 uncalibrated, 0 low, 1 medium, 2 high
 }
 
 /// Turns the sensor streams into `Frame`s. Feed it samples in time order per stream.
+/// Numbers the pipeline keeps as float32 are rounded to that here too.
 /// A second comes out in two parts: almost everything as soon as the second is over
 /// (`makePromptFrame`), and the accelerometer line spectrum about 3 s later
 /// (`makeAccelSpec`), because its 5 s window is centred on the second.
@@ -26,6 +32,11 @@ struct Frame {
 final class FeatureExtractor {
     private let d: Model.DSP
     private let fs: Int
+    /// Whether iOS's device motion is fed (`addDeviceMotion`): its rotation rate, with the
+    /// gyro's bias already out, is then what the gyro frame is integrated from, and seconds
+    /// wait for it. Without, the bias is taken from the still seconds so far.
+    let deviceMotion: Bool
+    private let gyroStill: Double, gyroStillMin: Int
 
     // audio, 16 kHz, sample k at recording time k / fs
     private var decimator: Decimator
@@ -68,6 +79,10 @@ final class FeatureExtractor {
 
     private var accel = Resampler()
     private var gyro = Resampler()
+    private var rot = Resampler()  // iOS's bias-corrected rotation rate
+    private var frameQ = Quat(0, 0, 0, 1)  // the phone's attitude in the gyro frame, at the next sample to integrate
+    private var stillMedians: [[Double]] = [[], [], []]  // per axis, sorted: the gyro's median in each still second so far
+    private var stillBias = SIMD3<Double>()
     private var mag: [Float] = []  // |accel|, aligned with accel.out
     private var firstMag: Float?
     private var vib: [SOSFilter]
@@ -75,17 +90,19 @@ final class FeatureExtractor {
     private let accelSpec: SegmentSpectrum
     private var accDb: [Float], accMed: [Float], accSeg: [Float]
 
-    private var baro: [(t: Double, alt: Double)] = []
-    private var attitude: [(t: Double, q: simd_quatd)] = []
+    private var attitude: [(t: Double, q: Quat, accuracy: Int)] = []
     private var attitudeFlip: Bool?  // whether iOS's quaternion has to be inverted to be phone -> world
     private var flipVotes = (keep: 0.0, flip: 0.0, n: 0)
 
     private(set) var nextPrompt = 0  // the next second whose prompt part is due
     private(set) var nextLate = 0  // the next second whose accelerometer spectrum is due
 
-    init(model: Model) {
+    init(model: Model, deviceMotion: Bool = true) {
         d = model.dsp
         fs = d.fs
+        self.deviceMotion = deviceMotion
+        gyroStill = model.motion["GYRO_STILL"]!
+        gyroStillMin = Int(model.motion["GYRO_STILL_MIN"]!)
         decimator = Decimator(taps: d.decimate_taps)
         rumble = SOSFilter(d.rumble_sos)
         vib = d.vib_sos.map(SOSFilter.init)
@@ -161,20 +178,20 @@ final class FeatureExtractor {
 
     func addGyro(_ t: Double, _ v: SIMD3<Double>) { gyro.add(t, v) }
 
-    func addBaro(_ t: Double, kPa: Double) {
-        baro.append((t, 44330.0 * (1 - pow(kPa / 101.325, 0.1903))))
-    }
-
-    /// iOS's attitude quaternion and gravity (phone axes) from one device-motion sample.
-    func addAttitude(_ t: Double, _ q: simd_quatd, gravity: SIMD3<Double>) {
+    /// One sample of iOS's device motion: its attitude quaternion (x, y, z, w), its
+    /// rotation rate with the gyro's bias out (rad/s), gravity (phone axes) and the
+    /// magnetometer's calibration accuracy.
+    func addDeviceMotion(_ t: Double, attitude q: Quat, rotationRate: SIMD3<Double>, gravity: SIMD3<Double>, magAccuracy: Int) {
+        let q = q / simd_length(q)
         if attitudeFlip == nil {
             // whichever sense of the quaternion sends gravity straight down is phone -> world
-            flipVotes.keep += simd_act(q, gravity).z
-            flipVotes.flip += simd_act(q.inverse, gravity).z
+            flipVotes.keep += quatRotate(q, gravity).z
+            flipVotes.flip += quatRotate(quatConj(q), gravity).z
             flipVotes.n += 1
             if flipVotes.n >= 100 { attitudeFlip = flipVotes.keep > flipVotes.flip }
         }
-        attitude.append((t, q))
+        attitude.append((t, q, magAccuracy))
+        rot.add(t, rotationRate)
     }
 
     // MARK: producing
@@ -184,6 +201,7 @@ final class FeatureExtractor {
         let n = nextPrompt
         return a16Base + a16.count >= (n + 1) * fs + d.chime.nwin
             && accel.count >= 100 * (n + 1) && gyro.count >= 100 * (n + 1)
+            && (!deviceMotion || rot.count >= 100 * (n + 1))
     }
 
     /// Everything but the accelerometer line spectrum (`accelSpec` is left empty).
@@ -197,31 +215,49 @@ final class FeatureExtractor {
         f.rumbleDb = Float(10 * log10(rumbleSum[n] / Double(fs) + 1e-16))
         for b in 0..<2 { f.vibDb[b] = Float(10 * log10(vibSum[b][n] / 100 + 1e-16)) }
 
+        // the gyro frame (features/frames.py, gyro_frame): each accelerometer sample turned
+        // back by the rotation integrated up to it
+        f.liveOK = deviceMotion || stillMedians[0].count >= gyroStillMin
         var sumSq = 0.0
         for k in (100 * n)..<(100 * n + 100) {
             f.accMean += accel[k]
             f.gyroMean += gyro[k]
             sumSq += simd_length_squared(gyro[k])
+            if k == 100 * n + 50 { f.liveQ = single(frameQ) }
+            f.accLive += quatRotate(frameQ, accel[k])
+            let ang = (deviceMotion ? rot[k] : gyro[k] - stillBias) / 100
+            let th = simd_length(ang)
+            let half = th > 1e-12 ? sin(th / 2) / th : 0.5
+            let q = quatMul(frameQ, Quat(half * ang.x, half * ang.y, half * ang.z, cos(th / 2)))
+            frameQ = q / simd_length(q)
         }
-        f.accMean /= 100
-        f.gyroMean /= 100
+        f.accMean = single(f.accMean / 100)
+        f.gyroMean = single(f.gyroMean / 100)
+        f.accLive = single(f.accLive / 100)
         f.gyroRms = Float(0.5 * log10(sumSq / 100 + 1e-12))
-
-        // barometer and attitude at the second's middle (the barometer's next sample may
-        // not be in yet: then its latest value stands)
-        let centre = Double(n) + 0.5
-        if !baro.isEmpty {
-            while baro.count >= 2, baro[1].t <= centre { baro.removeFirst() }
-            if baro.count >= 2, baro[0].t <= centre {
-                let (a, b) = (baro[0], baro[1])
-                f.baroAlt = a.alt + (b.alt - a.alt) * (centre - a.t) / (b.t - a.t)
-            } else {
-                f.baroAlt = baro[0].alt
+        if !deviceMotion, (sumSq / 100).squareRoot() < gyroStill {
+            // a still second shows the gyro's bias: from the next second on it is the median
+            // over the still seconds so far (features/frames.py, still_bias)
+            for axis in 0..<3 {
+                var x = ((100 * n)..<(100 * n + 100)).map { gyro[$0][axis] }
+                x.sort()
+                let m = (x[49] + x[50]) / 2
+                let at = stillMedians[axis].firstIndex { $0 > m } ?? stillMedians[axis].count
+                stillMedians[axis].insert(m, at: at)
+                let c = stillMedians[axis].count
+                stillBias[axis] = c % 2 == 1 ? stillMedians[axis][c / 2] : (stillMedians[axis][c / 2 - 1] + stillMedians[axis][c / 2]) / 2
             }
         }
+
+        // iOS's attitude at the second's middle: the first sample from then on
+        let centre = Double(n) + 0.5
+        if attitudeFlip == nil, flipVotes.n > 0 { attitudeFlip = flipVotes.keep > flipVotes.flip }
         if let flip = attitudeFlip {
             while attitude.count >= 2, attitude[0].t < centre { attitude.removeFirst() }
-            if let a = attitude.first, abs(a.t - centre) < 0.5 { f.attitude = flip ? a.q.inverse : a.q }
+            if let a = attitude.first {
+                f.attitude = single(flip ? quatConj(a.q) : a.q)
+                f.magAccuracy = a.accuracy
+            }
         }
 
         nextPrompt += 1
@@ -229,6 +265,7 @@ final class FeatureExtractor {
         let keepAudio = nextPrompt * fs - d.chime.nwin - a16Base
         if keepAudio > fs { a16.removeFirst(keepAudio); a16Base += keepAudio }
         if 100 * nextPrompt - gyro.base > 500 { gyro.trim(before: 100 * nextPrompt) }
+        if 100 * nextPrompt - rot.base > 500 { rot.trim(before: 100 * nextPrompt) }
         return f
     }
 

@@ -14,7 +14,7 @@ struct Model: Decodable {
     }
     struct Comb: Decodable { let partials: [Partial]; let z_edges: [Double] }
     struct Level: Decodable { let mu: [Double]; let sd: Double; let weight: Double }
-    struct Accel: Decodable { let sd: Double; let outlier: Double; let sd_outlier: Double }
+    struct Accel: Decodable { let outlier: Double; let sd_outlier: Double }
     struct Phone: Decodable { let mean: [Double]; let sd: [Double]; let `switch`: Double }
     struct Bins: Decodable { let `in`: [Int]; let side: [Int] }
     struct ChimeDSP: Decodable {
@@ -45,7 +45,6 @@ struct Model: Decodable {
         let section: String; let track: String
         let station_s: [Double]  // where a train stands at each station
         let step: Double; let curvature: [Double]; let heading_south: [Double]
-        let elev_step: Double; let elevation: [Double]
     }
     struct Track: Decodable {
         let stations: [String]  // north to south
@@ -61,11 +60,14 @@ struct Model: Decodable {
     let v: [Double]  // speed of every state
     let mode: [Int]  // mode of every state (0 moving, 1...5 the stop cycle)
     let prior: [Double]
-    /// [from, to, probability, probability without the re-anchor]: the second is for a step
-    /// into a second where no door-open chime is heard.
+    /// [from, to, probability], without the re-anchor: into a second where a door-open
+    /// chime is heard, every state also goes straight to that chime's state with
+    /// probability `p_reanchor` (and everything else is scaled by 1 - p_reanchor).
     let transitions: [[Double]]
+    let p_reanchor: Double
     let open_chime_state: Int
     let close_chime_state: Int
+    let open_state: Int  // doors open
     let chime: [String: Chime]
     let chime_edges: [Double]
     let tone: Comb
@@ -75,6 +77,8 @@ struct Model: Decodable {
     let level_outlier: Double
     let level_floor: Double
     let accel: Accel
+    let along: [String: Double]  // model/along.py's constants
+    let motion: [String: Double]  // features/motion.py's and frames.py's
     let phone: Phone
     let dsp: DSP
     let track: Track
@@ -138,8 +142,8 @@ struct Belief: Sendable {
     var legs: [Double] = []  // m, distance into each stop after the first, as measured when it was counted
     var pReal: Double?  // how likely the latest stop was at a station, given the stops so far
     var stations: [Station] = []  // where the train last stopped at a station, most probable first; empty before the first stop
-    var accelInUse = false  // along-track acceleration is being trusted right now
-    var accelReading: Double?  // m/s^2 along the track as the accelerometer has it (sign and zero applied), when in use
+    var accelInUse = false  // the direction the train accelerates in is known right now
+    var accelReading: Double?  // m/s^2 along the track as the accelerometer has it (direction and zero applied), when in use
     /// How strongly the motor tone / the wheel-rotation lines back the believed speed: log
     /// likelihood there relative to the average over speeds, averaged over the last few
     /// seconds. nil = that measurement isn't being read (wheel lines: phone being handled).

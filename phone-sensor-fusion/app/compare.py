@@ -1,23 +1,32 @@
 """Check the app's Swift port against this pipeline, from a replay dump.
 
 In the simulator (bin/ios-sim-replay, docs/recorder.md) the app replays a recording with
-    -autoreplay <id> -replayspeed max -dump [-exact]
-and writes Documents/replay_dump/<id>.jsonl. Then:
+    -autoreplay <id> -replayspeed max -dump [-causal | -exact]
+and writes Documents/replay_dump/<id>.jsonl; on the Mac, bin/ios-replay-cli runs the same
+engine as a command-line program and writes the same. Then:
 
-    python -m app.compare [--exact] <path to the .jsonl> [...]
+    python -m app.compare [--causal | --exact] <path to the .jsonl> [...]
 
 Prints, per recording:
   - how closely each per-second feature matches (features/frames.py, and the line spectra
     with their steady lines out, features/comb.py);
   - how closely the app's beliefs match this pipeline's online model (app/export.py): the
-    filtered speed and P(moving) each second, the stops, and at each stop where the station
-    layer puts the last real stop and how likely this one was real; at the end, the most
-    likely explanation of all the stops. With --exact (the app run with -exact), against
-    the pipeline without the along-track acceleration and yaw: these should agree but for
-    the features' rounding. Without, against the full pipeline, whose acceleration (and
-    with it the heading) and yaw the app estimates its own way online: close, not equal;
-  - the app's speed against the labels, and the station it names at each stop against the
-    labelled one, and its leg distances against the map.
+    filtered speed and P(moving) each second, what the acceleration's tracker believes
+    (model/along.py Live), the stops, and at each stop where the station layer puts the
+    last real stop and how likely this one was real; at the end, the most likely
+    explanation of all the stops. Against the pipeline run the same way:
+      (nothing)  as it is. One thing the app can't have as the pipeline does: the gyro's
+                 yaw rate over a resting stretch is about the stretch's vertical and less
+                 its median, which the pipeline takes over the whole stretch and the app
+                 over the stretch so far. Close, not equal;
+      --causal   (the app run with -causal) both without that yaw rate: these should
+                 agree but for the features' rounding;
+      --exact    (-exact) both without the along-track acceleration, yaw and heading: likewise.
+    With --causal and --exact also against the pipeline run on the app's own features
+    (which the dump includes), where only the model's rounding is left: this checks the
+    port of the model apart from the port of the features;
+  - for a labelled recording, the app's speed against the labels, and the station it names
+    at each stop against the labelled one, and its leg distances against the map.
 """
 
 import json
@@ -53,6 +62,18 @@ def compare_beliefs(rows, settled, counted, mine, scale):
     ks = np.array(sorted(settled))
     show("filtered speed (m/s)", [settled[k]["v"] - mine["v"][k] for k in ks], 0.1 * scale)
     show("filtered P(moving)", [settled[k]["moving"] - mine["mode"][k][0] for k in ks], 0.01 * scale)
+    if "u" in mine:  # the acceleration's tracker after each step: its direction, whether known, the yaw rate it gave
+        tracked = {r["tracked"]["n"]: r["tracked"] for r in rows if "tracked" in r and r["tracked"]["n"] < len(mine["u"])}
+        kt = np.array(sorted(tracked))
+        if len(kt):
+            known = np.array([tracked[k]["known"] for k in kt]) & np.array(mine["known"], bool)[kt]
+            ua, up = np.array([tracked[k]["u"] for k in kt[known]]).reshape(-1, 2), np.array(mine["u"])[kt[known]].reshape(-1, 2)
+            show("direction (deg), known", np.degrees(np.arctan2(ua[:, 0] * up[:, 1] - ua[:, 1] * up[:, 0], (ua * up).sum(axis=1))), 1.0 * scale)
+            differ = int(sum(tracked[k]["known"] != bool(mine["known"][k]) for k in kt))
+            print(f"   direction known: app {sum(tracked[k]['known'] for k in kt)} s, pipeline {int(np.sum(np.array(mine['known'])[kt]))} s, "
+                  f"differing in {differ} s")
+            both = [k for k in kt if tracked[k]["yaw_cross"] is not None and mine["yaw_cross"][k] is not None]
+            show("yaw from sideways (mrad/s)", [1e3 * (tracked[k]["yaw_cross"] - mine["yaw_cross"][k]) for k in both], 0.5 * scale)
     log = rows[-1]["stop_log"]
     at = [s["at"] for s in log]
     theirs = [t for t in mine["stops"] if t <= ks.max()]  # (the app never settles its last 3 s)
@@ -102,16 +123,17 @@ def app_features(rid, rows, tone_path):
     g["tone_spec"] = tone[:T]
     g["accel_spec"] = g["accel_spec"].astype(np.float32)  # (the cache keeps spectra as float16; the app's are float32)
     g["accel_spec"][:min(len(acc), T)] = acc[:T]  # (the app's last 3 s never get theirs: the pipeline's stand in)
-    for key in ("open_chime", "close_chime", "rumble_db", "gyro_rms"):
+    for key in ("open_chime", "close_chime", "rumble_db", "gyro_rms", "acc_mean", "acc_live", "live_q"):
         g[key] = np.array([r[key] for r in rows[:T]], np.float32)
     g["vib_db"] = np.array([[r["vib_low"], r["vib_high"]] for r in rows[:T]], np.float32)
     return g
 
 
 def main(args):
-    exact = "--exact" in args
+    variant = "exact" if "--exact" in args else "causal" if "--causal" in args else "full"
+    how = {"full": "as it is", "causal": "without the gyro's yaw rate", "exact": "without acceleration, yaw and heading"}[variant]
     params = json.loads((paths.PARAMS / "all.json").read_text())
-    for path in [a for a in args if a != "--exact"]:
+    for path in [a for a in args if not a.startswith("--")]:
         rid = Path(path).stem
         rows = [json.loads(l) for l in Path(path).read_text().splitlines() if l.strip()]
         ref = json.loads(paths.derived("app", f"{rid}.ref.json").read_text())
@@ -128,6 +150,10 @@ def main(args):
                          ("gyro_rms", 0.01)):
             show(key, col(key) - np.asarray(ref[key], float)[:T], tol)
         show("acc_mean (x)", col("acc_mean", 0) - np.array(ref["acc_mean"])[:T, 0], 0.002)
+        # the gyro frame: the acceleration in it (g), and the phone's attitude in it (degrees between the two)
+        show("acc_live", np.linalg.norm(np.array([r["acc_live"] for r in rows[:T]]) - np.array(ref["acc_live"])[:T], axis=1), 0.002)
+        qa, qp = np.array([r["live_q"] for r in rows[:T]]), np.array(ref["live_q"])[:T]
+        show("live_q (deg)", np.degrees(2 * np.arcsin(np.minimum(np.linalg.norm(qa - qp, axis=1), np.linalg.norm(qa + qp, axis=1)).clip(0, 2) / 2)), 0.05)
         for i, b in enumerate(("150", "300", "475", "700")):
             show(f"tone_spec[{b}]", col("tone_spec", i) - np.asarray(ref["tone_spec"][b])[:T], 1.5)
         for i, b in enumerate(("150", "300", "475", "700")):
@@ -146,21 +172,24 @@ def main(args):
         for r in rows:
             if r["stops"] > len(counted):
                 counted[r["stops"] - 1] = r
-        print(f" beliefs, against the pipeline {'without acceleration and yaw' if exact else 'as it is'}")
-        compare_beliefs(rows, settled, counted, ref["exact" if exact else "full"], 1 if exact else 10)
+        print(f" beliefs, against the pipeline {how}")
+        compare_beliefs(rows, settled, counted, ref[variant], 10 if variant == "full" else 1)
         tone_path = Path(path).with_suffix(".tone.f32")
-        if exact and tone_path.exists():
-            print(" beliefs, against the pipeline without acceleration and yaw, run on the app's own features")
-            compare_beliefs(rows, settled, counted, export.beliefs(params, app_features(rid, rows, tone_path), True), 0.1)
+        if variant != "full" and tone_path.exists():
+            print(f" beliefs, against the pipeline {how}, run on the app's own features")
+            compare_beliefs(rows, settled, counted, export.beliefs(params, app_features(rid, rows, tone_path), variant), 0.1)
         legs, at = rows[-1]["legs"], [s["at"] for s in rows[-1]["stop_log"]]
 
         # against the labels and the map
+        if rid not in paths.labelled_ids():
+            print(" not labelled: nothing to score against")
+            continue
         print(" against the labels")
         lab = frame_labels(rid)
         v = col("v")
         m = lab.confident[:T] & np.isfinite(lab.v[:T])
         print(f"   online speed: RMSE {np.sqrt(np.mean((v[m] - lab.v[:T][m]) ** 2)):.2f} m/s over {m.sum()} s; "
-              f"accelerometer in use {np.mean(['a_long' in r for r in rows]):.0%} of the time")
+              f"the acceleration's direction known {np.mean(['a_long' in r for r in rows]):.0%} of the time")
         stops = load.stops(rid)
 
         def labelled(t):

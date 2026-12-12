@@ -417,9 +417,7 @@ private struct SensorRow: View {
                         number: String(format: "%.0f %%", b.phoneP[phone] * 100))]
 
         let idle = b.stops > 0 ? "stopped" : "waiting"
-        if phone != 0 {
-            out.append(Item(id: "Acceleration", icon: "spring", color: .gray, state: "phone moving"))
-        } else if let a = b.accelReading {
+        if let a = b.accelReading {
             out.append(Item(id: "Acceleration", icon: "spring", color: .green, state: "in use",
                             number: String(format: "%+.2f m/s²", a)))
         } else {

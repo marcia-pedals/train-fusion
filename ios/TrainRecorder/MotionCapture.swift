@@ -129,7 +129,8 @@ final class MotionCapture {
             let (r, g, a, m) = (d.rotationRate, d.gravity, d.userAcceleration, d.magneticField)
             fused.add(timestamp: d.timestamp, q.x, q.y, q.z, q.w, r.x, r.y, r.z, g.x, g.y, g.z, a.x, a.y, a.z,
                       m.field.x, m.field.y, m.field.z, Double(m.accuracy.rawValue), d.heading)
-            inference?.attitude(d.timestamp, simd_quatd(ix: q.x, iy: q.y, iz: q.z, r: q.w), gravity: SIMD3(g.x, g.y, g.z))
+            inference?.deviceMotion(d.timestamp, attitude: Quat(q.x, q.y, q.z, q.w), rotationRate: SIMD3(r.x, r.y, r.z),
+                                    gravity: SIMD3(g.x, g.y, g.z), magAccuracy: Int(m.accuracy.rawValue))
         }
         // About one sample a second. Asks for "Motion & Fitness" access the first time;
         // if that's refused, baro.csv.gz stays empty.
@@ -137,7 +138,6 @@ final class MotionCapture {
             Self.altimeter.startRelativeAltitudeUpdates(to: baro.queue) { [baro] data, _ in
                 guard let d = data else { return }
                 baro.add(timestamp: d.timestamp, d.pressure.doubleValue, d.relativeAltitude.doubleValue)
-                inference?.baro(d.timestamp, kPa: d.pressure.doubleValue)
             }
         }
     }

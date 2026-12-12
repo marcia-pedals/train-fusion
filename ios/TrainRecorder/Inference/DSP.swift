@@ -149,12 +149,16 @@ enum Filters {
     }
 }
 
-/// 48 kHz -> 16 kHz: low-pass FIR, keep every third sample; fed in pieces.
+/// 48 kHz -> 16 kHz: low-pass FIR, keep every third sample; fed in pieces. The filter is
+/// centred: output sample n is the input around sample 3n (silence before the start).
 struct Decimator {
     private let taps: [Float]
-    private var pending: [Float] = []
+    private var pending: [Float]
 
-    init(taps: [Float]) { self.taps = taps }
+    init(taps: [Float]) {
+        self.taps = taps
+        pending = [Float](repeating: 0, count: (taps.count - 1) / 2)
+    }
 
     mutating func process(_ x: UnsafeBufferPointer<Float>, into out: inout [Float]) {
         pending.append(contentsOf: x)

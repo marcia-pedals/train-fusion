@@ -1,0 +1,38 @@
+#!/bin/sh
+# Check the app's online inference on the Mac, without Xcode or a simulator: build
+# ios/TrainRecorder/Inference/ as a command-line program (ios/replay-cli), replay recordings
+# from the shared data directory (~/data/train-fusion/recordings/raw) through it flat out,
+# and compare what it computed with the Python pipeline (app/compare.py).
+#
+#   bin/ios-replay-cli                      # every recording
+#   bin/ios-replay-cli <recording id> ...   # some; "sample": the app's made-up sample ride
+#   bin/ios-replay-cli --causal [...]       # without the gyro's yaw rate, against the pipeline the same
+#   bin/ios-replay-cli --exact [...]        # without acceleration, yaw and heading, likewise
+#
+# This is the same engine and feature extraction as in the app, fed by the same replay
+# code; what it doesn't cover is the app around them (bin/ios-sim-replay does, and needs
+# Xcode). Needs `cd phone-sensor-fusion && python -m app.export` first (model.json and the
+# reference features). The Swift compiler is Xcode's if there is one, else nixpkgs'.
+set -e
+cd "$(dirname "$0")/.."
+REC=${TRAIN_FUSION_SHARED:-$HOME/data/train-fusion}/recordings/raw
+OUT=data/phone-sensor-fusion/app/replay-cli
+MODE=
+case "$1" in --exact|--causal) MODE=$1; shift;; esac
+
+SRC=$(ls ios/TrainRecorder/Inference/*.swift | grep -v -e Drivers.swift -e GzipCSV.swift)
+mkdir -p "$OUT"
+BIN=$PWD/$OUT/replay-cli
+if /usr/bin/xcrun -f swiftc >/dev/null 2>&1; then
+  /usr/bin/xcrun swiftc -O -o "$BIN" $SRC ios/replay-cli/main.swift
+else
+  SWIFT=$(nix build --inputs-from . nixpkgs#swift --no-link --print-out-paths | grep -v -e '-man$' | tail -1)
+  SDK=$(nix develop -c sh -c 'echo $SDKROOT')
+  "$SWIFT/bin/swiftc" -O -target arm64-apple-macosx14.0 -sdk "$SDK" -L "$SWIFT/lib" -o "$BIN" $SRC ios/replay-cli/main.swift 2>&1 \
+    | grep -v -e "nix-wrapped compiler" -e "overriding '-mmacos-version-min" >&2 || true
+fi
+[ $# -gt 0 ] || set -- $(cd "$REC" && ls)
+rm -f "$OUT"/*.jsonl "$OUT"/*.f32
+"$BIN" ios/TrainRecorder/model.json "$REC" "$OUT" ${MODE:+-${MODE#--}} "$@"
+DUMPS=$(for r in "$@"; do [ "$r" = sample ] || echo "$PWD/$OUT/$r.jsonl"; done)
+[ -z "$DUMPS" ] || bin/psf-dev python -m app.compare $MODE $DUMPS 2>&1 | grep -v "^warning"

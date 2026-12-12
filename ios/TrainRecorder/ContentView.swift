@@ -132,8 +132,8 @@ struct ContentView: View {
     }
 
     /// For testing from the command line (the simulator):
-    ///   -autoreplay <recording id> [-replayspeed <x> | max] [-dump] [-exact] [-replayskips n,n,p] [-expandsensors]
-    /// (exact: the model without what the app estimates its own way, Replay.run)
+    ///   -autoreplay <recording id> [-replayspeed <x> | max] [-dump] [-causal | -exact] [-replayskips n,n,p] [-expandsensors]
+    /// (causal: without the gyro's yaw rate; exact: without acceleration, yaw and heading: Replay.run)
     /// (skips: next / previous stop, one every two seconds, to exercise the controls)
     private func autoReplay() {
         let args = ProcessInfo.processInfo.arguments
@@ -253,7 +253,7 @@ private struct TrackScreen: View {
                              text: "Microphone access is off, so rides can't be recorded.")
         } else if recorder.motionDenied, !motionWarningDismissed {
             PermissionBanner(symbol: "barometer",
-                             text: "Motion & Fitness access is off, so there's no barometer. Recording works, but placing the train on the line is less sure.",
+                             text: "Motion & Fitness access is off, so recordings have no barometer. Everything else works.",
                              onDismiss: { motionWarningDismissed = true })
         }
     }

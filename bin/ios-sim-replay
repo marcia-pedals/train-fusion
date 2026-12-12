@@ -5,11 +5,14 @@
 # through the model as fast as it goes, and compare what the app computed with the Python
 # pipeline (features) and with the labels and the map (speed, leg distances, stations).
 #
-#   bin/ios-sim-replay                      # every labelled recording
+#   bin/ios-sim-replay                      # every recording
 #   bin/ios-sim-replay <recording id> ...   # some
-#   bin/ios-sim-replay --exact [...]        # the app without what it estimates its own way
-#                                           # (acceleration, yaw), against the pipeline the same:
-#                                           # should agree throughout (app/compare.py)
+#   bin/ios-sim-replay --causal [...]       # without the gyro's yaw rate, against the pipeline
+#                                           # the same: should agree throughout (app/compare.py)
+#   bin/ios-sim-replay --exact [...]        # without acceleration, yaw and heading, likewise
+#
+# bin/ios-replay-cli runs the same comparison on the Mac, with no Xcode or simulator: the
+# app's inference as a command-line program.
 #
 # Needs Xcode and, once, `just ios` (generates the Xcode project) and
 # `cd phone-sensor-fusion && python -m app.export` (model.json and the reference features).
@@ -20,8 +23,8 @@ cd "$(dirname "$0")/.."
 REC=${TRAIN_FUSION_SHARED:-$HOME/data/train-fusion}/recordings
 BID=io.github.marcia-pedals.TrainFusion
 DEV=${IOS_SIM_DEVICE:-"iPhone 17"}
-EXACT=
-if [ "$1" = "--exact" ]; then EXACT=1; shift; fi
+MODE=
+case "$1" in --exact|--causal) MODE=$1; shift;; esac
 
 xcodebuild -project ios/TrainRecorder.xcodeproj -scheme TrainRecorder -configuration Release \
   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build \
@@ -32,16 +35,16 @@ xcrun simctl terminate "$DEV" $BID 2>/dev/null || true
 xcrun simctl install "$DEV" ios/build/Build/Products/Release-iphonesimulator/TrainRecorder.app
 C=$(xcrun simctl get_app_container "$DEV" $BID data)
 mkdir -p "$C/Documents/recordings"
-[ $# -gt 0 ] || set -- $(cd "$REC/labels" && ls -d */ | tr -d /)
+[ $# -gt 0 ] || set -- $(cd "$REC/raw" && ls)
 rm -rf "$C/Documents/replay_dump"
 for r in "$@"; do
   [ -d "$C/Documents/recordings/$r" ] || cp -R "$REC/raw/$r" "$C/Documents/recordings/"
-  xcrun simctl launch "$DEV" $BID -autoreplay "$r" -replayspeed max -dump ${EXACT:+-exact} >/dev/null
+  xcrun simctl launch "$DEV" $BID -autoreplay "$r" -replayspeed max -dump ${MODE:+-${MODE#--}} >/dev/null
   f="$C/Documents/replay_dump/$r.jsonl"; prev=-1
   while :; do  # done when the dump stops growing
     sleep 3; n=$(wc -l < "$f" 2>/dev/null || echo 0)
-    [ "$n" = "$prev" ] && [ "$n" -gt 100 ] && break; prev=$n
+    [ "$n" = "$prev" ] && [ "$n" -gt 5 ] && break; prev=$n
   done
   xcrun simctl terminate "$DEV" $BID
 done
-bin/psf-dev python -m app.compare ${EXACT:+--exact} "$C"/Documents/replay_dump/*.jsonl 2>&1 | grep -v "^warning"
+bin/psf-dev python -m app.compare $MODE "$C"/Documents/replay_dump/*.jsonl 2>&1 | grep -v "^warning"
