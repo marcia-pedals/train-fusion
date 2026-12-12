@@ -144,6 +144,7 @@ struct Belief: Sendable {
     var stations: [Station] = []  // where the train last stopped at a station, most probable first; empty before the first stop
     var accelInUse = false  // the direction the train accelerates in is known right now
     var accelReading: Double?  // m/s^2 along the track as the accelerometer has it (direction and zero applied), when in use
+    var accelDial: AccelDial?  // what the acceleration's tracker believes, once it runs
     /// How strongly the motor tone / the wheel-rotation lines back the believed speed: log
     /// likelihood there relative to the average over speeds, averaged over the last few
     /// seconds. nil = that measurement isn't being read (wheel lines: phone being handled).

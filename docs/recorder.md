@@ -125,8 +125,9 @@ the last real stop's station plus the distance since.
 measurements, with Accelerate for the FFTs), `Along.swift` (the along-track acceleration's
 tracker), `Engine.swift` (phone state, the HMM's forward step, stops, the smoothing at each
 stop), `Heading.swift` (the compass heading of travel), `Stations.swift` (the station
-layer), `Drivers.swift` (live and replay) and `ReplaySources.swift` (a recording's files as
-a replay's input, and the dump of a replay). The fitted model and the track come from `model.json` in the bundle,
+layer), `LiveDial.swift` (the acceleration dial between beliefs), `Drivers.swift` (live and
+replay) and `ReplaySources.swift` (a recording's files as a replay's input, and the dump of
+a replay). The fitted model and the track come from `model.json` in the bundle,
 written by `just ios-model`. Nothing else is shared with the Python code, on purpose (see
 AGENTS.md).
 
@@ -147,6 +148,29 @@ One thing the online version can't have as the offline pipeline does: the gyro's
 while the phone rests is about the resting stretch's vertical and less its median, which
 the pipeline takes over the whole stretch and the app over the stretch so far. Without it
 (`-causal`, below) the app and the pipeline agree throughout, but for rounding.
+
+### The acceleration dial
+
+Under the sensors' lines (tap the row of icons) is a dial of what the acceleration's tracker
+believes, drawn as if the screen were a window onto the floor: a direction on it is that
+direction in the train, however the phone is turned (for a phone held upright, the top of
+the dial is away from whoever holds it).
+
+- The rim: how likely each direction is the train's front. An even glow: nothing known;
+  two opposite arcs: the axis, but not which end is the front; one arc: known.
+- The line: the train's axis, dashed until the front is known.
+- The patch at the centre: where zero acceleration may be (two standard deviations). It
+  shrinks as the tracker learns how the phone is tilted.
+- Two vectors from the centre with a dot at each head: the acceleration now, along the
+  train's axis and across it. Speeding up, the first points at the front. The rings are at
+  0.5 and 1 m/s².
+
+The belief changes once a second. Between beliefs `LiveDial` follows the phone's turning
+(the rotation rate, tied to the gyro frame at each belief) and reads each accelerometer
+sample on the latest belief's frame, smoothed over 0.3 s; the dial is drawn 30 times a
+second. So the vectors are not what the model used (that is the belief's own reading, over
+two seconds and with the curve's part handled). A replay does the same from the recording's
+samples, shown over the time each second is given. Each sample costs a few multiplications.
 
 ### The sample ride
 

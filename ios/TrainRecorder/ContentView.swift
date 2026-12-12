@@ -184,11 +184,11 @@ private struct TrackScreen: View {
                     VStack(spacing: 12) {
                         if replay.recording != nil {
                             BeliefView(belief: replay.store.belief, start: replay.recording?.started,
-                                       message: replay.store.message, waiting: "Loading the recording…")
+                                       message: replay.store.message, waiting: "Loading the recording…", dial: replay.store.dial)
                         } else {
                             trainRow
                             BeliefView(belief: recorder.inference.belief, start: recorder.startedAt,
-                                       message: recorder.inference.message, waiting: "Listening…")
+                                       message: recorder.inference.message, waiting: "Listening…", dial: recorder.inference.dial)
                             if let problem = recorder.live.audio.error {
                                 Text(problem).font(.footnote).foregroundStyle(.red)
                             }

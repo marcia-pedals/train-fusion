@@ -1,4 +1,5 @@
 import SwiftUI
+import simd
 
 /// What the model believes, for someone glancing at their phone on a train: what the
 /// train is doing, where it is, where it has stopped, and how good the measurements
@@ -11,6 +12,7 @@ struct BeliefView: View {
     let start: Date?  // when the recording started, to show door times as clock times
     let message: String?
     let waiting: String
+    var dial: LiveDial?  // the acceleration dial between beliefs
 
     var body: some View {
         let b = belief ?? Belief()
@@ -19,7 +21,7 @@ struct BeliefView: View {
             StatusCard(belief: b, waiting: belief == nil ? waiting : nil)
             PlaceCard(belief: b)
             StopsCard(belief: b, start: start)
-            SensorRow(belief: b)
+            SensorRow(belief: b, live: dial)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -360,10 +362,104 @@ private struct StopsCard: View {
     }
 }
 
+/// What the acceleration's tracker believes (AccelDial), drawn as if the screen were a
+/// window onto the floor: every direction on it is that direction in the train, however the
+/// phone is turned.
+///  - the rim: how likely each direction is the train's front. An even glow: nothing
+///    known; two opposite arcs: the axis, but not which end is the front; one arc: known;
+///  - the line: the train's axis, dashed until its front is known;
+///  - the patch at the centre: where zero acceleration may be (two standard deviations);
+///  - the two vectors from the centre, a dot at each one's head: the acceleration now,
+///    along the train's axis and across it (one vector, while there is no axis).
+/// The belief changes once a second; between beliefs the dial follows the phone's turning
+/// and the accelerometer (LiveDial), drawn 30 times a second.
+private struct AccelDialView: View {
+    let dial: AccelDial
+    let live: LiveDial?
+
+    private static let full = 1.5  // m/s^2 at the rim
+
+    private func draw(_ g: inout GraphicsContext, _ size: CGSize, _ belief: [Double], _ on: AccelDial.Screen, _ reading: SIMD2<Double>) {
+        let c = CGPoint(x: size.width / 2, y: size.height / 2), R = min(size.width, size.height) / 2
+        let inner = R * 0.86, k = inner / Self.full
+        func at(_ r: SIMD2<Double>, _ scale: Double) -> CGPoint { CGPoint(x: c.x + r.x * scale, y: c.y - r.y * scale) }
+        func point(_ r: SIMD2<Double>) -> CGPoint {
+            let length = simd_length(r)
+            return at(length > Self.full ? r * (Self.full / length) : r, k)
+        }
+        let disc = Path(ellipseIn: CGRect(x: c.x - inner, y: c.y - inner, width: 2 * inner, height: 2 * inner))
+        g.fill(disc, with: .color(Color(.systemBackground)))
+        for ring in [0.5, 1.0] {
+            g.stroke(Path(ellipseIn: CGRect(x: c.x - ring * k, y: c.y - ring * k, width: 2 * ring * k, height: 2 * ring * k)),
+                     with: .color(.secondary.opacity(0.25)), lineWidth: 0.5)
+        }
+        // the rim: one arc per direction
+        let n = belief.count
+        for (i, p) in belief.enumerated() {
+            let mid = -(on.first + on.sense * 2 * Double.pi * Double(i) / Double(n)), half = Double.pi / Double(n) * 1.03
+            var arc = Path()
+            arc.addArc(center: c, radius: (R + inner) / 2 + 1, startAngle: .radians(mid - half), endAngle: .radians(mid + half), clockwise: false)
+            g.stroke(arc, with: .color(.blue.opacity(min(1, 0.1 + p * Double(n) / 8))), lineWidth: R - inner - 2)
+        }
+        // the train's axis
+        let axis = on.forward ?? on.axis
+        if let axis {
+            var line = Path()
+            line.move(to: at(-axis, inner)); line.addLine(to: at(axis, inner))
+            g.stroke(line, with: .color(.blue.opacity(0.45)), style: StrokeStyle(lineWidth: 1, dash: on.forward == nil ? [3, 3] : []))
+        }
+        // where zero may be: two standard deviations, inside the disc
+        let (a, b, d) = (on.zero.x, on.zero.y, on.zero.z)
+        let l11 = max(a, 0).squareRoot(), l21 = l11 > 0 ? b / l11 : 0, l22 = max(d - l21 * l21, 0).squareRoot()
+        var patch = Path()
+        for i in 0..<48 {
+            let ang = 2 * Double.pi * Double(i) / 48
+            let to = at(2 * SIMD2(l11 * cos(ang), l21 * cos(ang) + l22 * sin(ang)), k)
+            if i == 0 { patch.move(to: to) } else { patch.addLine(to: to) }
+        }
+        patch.closeSubpath()
+        g.drawLayer { layer in
+            layer.clip(to: disc)
+            layer.fill(patch, with: .color(.orange.opacity(0.25)))
+            layer.stroke(patch, with: .color(.orange.opacity(0.7)), lineWidth: 1)
+        }
+        // the reading: along the axis and across it
+        func vector(_ r: SIMD2<Double>, _ color: Color) {
+            var line = Path()
+            line.move(to: c); line.addLine(to: point(r))
+            g.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+            let head = point(r)
+            g.fill(Path(ellipseIn: CGRect(x: head.x - 3.5, y: head.y - 3.5, width: 7, height: 7)), with: .color(color))
+        }
+        if let axis {
+            let across = SIMD2(-axis.y, axis.x)
+            vector(simd_dot(reading, across) * across, .teal)
+            vector(simd_dot(reading, axis) * axis, .primary)
+        } else {
+            vector(reading, .primary)
+        }
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
+            // between beliefs: the phone's attitude and the reading as they are now
+            let now = live?.shown(at: Clock.uptime())
+            let d = now?.dial ?? dial
+            let on = d.screen(attitude: now?.attitude ?? d.attitude)
+            let reading = on.m * (now?.reading ?? d.reading)
+            Canvas { g, size in draw(&g, size, d.belief, on, reading) }
+        }
+        .frame(width: 132, height: 132)
+        .frame(maxWidth: .infinity)
+        .accessibilityHidden(true)
+    }
+}
+
 /// How good each source of information is right now, as three coloured icons; tap for a
 /// line of explanation each. Green good, yellow fair, red missing, grey not in play.
 private struct SensorRow: View {
     let belief: Belief
+    let live: LiveDial?
     @State private var expanded = ProcessInfo.processInfo.arguments.contains("-expandsensors")  // (the flag: for screenshots)
 
     private struct Item: Identifiable {
@@ -474,6 +570,10 @@ private struct SensorRow: View {
                                 Text(number).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
                             }
                         }
+                    }
+                    if let dial = belief.accelDial {
+                        Divider().padding(.vertical, 2)
+                        AccelDialView(dial: dial, live: live)
                     }
                 }
             }

@@ -216,6 +216,7 @@ final class InferenceEngine {
         b.phoneP = phone
         b.accelInUse = now.tracker?.u.known ?? false
         b.accelReading = b.accelInUse ? reading : nil
+        b.accelDial = now.tracker?.dial(attitude: frame.liveQ, time: Double(frame.second) + 0.5)  // (liveQ: at the second's middle)
         b.stops = stopTimes.count
         b.legs = legs
         b.distanceSinceStop = since + ahead

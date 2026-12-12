@@ -9,14 +9,21 @@ import simd
 final class InferenceStore {
     private(set) var belief: Belief?
     var message: String?
+    /// The acceleration dial between beliefs: fed by whatever feeds the engine.
+    nonisolated let dial = LiveDial()
 
     func publish(_ beliefs: [Belief]) {
-        if let last = beliefs.last { belief = last }
+        if let last = beliefs.last {
+            belief = last
+            dial.believe(last.accelDial)
+        }
     }
 
-    func reset() {
+    /// dial: false when whoever feeds the dial has started it over already (a replay).
+    func reset(dial: Bool = true) {
         belief = nil
         message = nil
+        if dial { self.dial.reset() }
     }
 }
 
@@ -30,6 +37,7 @@ enum SharedModel {
 /// model for whatever seconds are complete, and publishes the newest belief.
 final class LiveInference: @unchecked Sendable {
     private let store: InferenceStore
+    private let dial: LiveDial
     private let t0: Double
     private let queue = DispatchQueue(label: "inference", qos: .utility)
     private let lock = NSLock()
@@ -45,6 +53,7 @@ final class LiveInference: @unchecked Sendable {
     @MainActor
     init(store: InferenceStore, startedUptime: Double) {
         self.store = store
+        dial = store.dial
         t0 = startedUptime
         store.reset()
         switch SharedModel.result {
@@ -78,6 +87,7 @@ final class LiveInference: @unchecked Sendable {
     }
 
     func accel(_ t: Double, _ x: Double, _ y: Double, _ z: Double) {
+        dial.addAccel(t - t0, SIMD3(x, y, z))
         lock.lock(); accel.append((t - t0, SIMD3(x, y, z))); lock.unlock()
     }
 
@@ -88,6 +98,7 @@ final class LiveInference: @unchecked Sendable {
     /// One sample of iOS's device motion: attitude (x, y, z, w), rotation rate with the
     /// gyro's bias out, gravity, and the magnetometer's calibration accuracy.
     func deviceMotion(_ t: Double, attitude: Quat, rotationRate: SIMD3<Double>, gravity: SIMD3<Double>, magAccuracy: Int) {
+        dial.addRate(t - t0, rotationRate)
         lock.lock(); fused.append((t - t0, attitude, rotationRate, gravity, magAccuracy)); lock.unlock()
     }
 
@@ -170,13 +181,13 @@ final class ReplayPlayer {
         control.paused = false
         control.speed = speed > 0 ? speed : nil
         _ = control.takeCommand()
-        let control = control
+        let (control, dial) = (control, store.dial)
         task = Task.detached(priority: .utility) { [weak self] in
             do {
-                try await Replay.run(recording, control: control, dump: dump) { update in
+                try await Replay.run(recording, control: control, dump: dump, dial: dial) { update in
                     await MainActor.run {
                         guard let self, self.recording?.id == recording.id else { return }
-                        if update.restarted { self.store.reset() }
+                        if update.restarted { self.store.reset(dial: false) }
                         self.store.publish(update.beliefs)
                         self.position = update.second
                         self.atEnd = update.atEnd
@@ -230,7 +241,7 @@ enum Replay {
     /// Runs until cancelled: plays to the end at the control's speed, obeys its commands,
     /// and at the end waits for more. The model only runs forwards, so going back means
     /// starting over and running flat out to the place (a whole ride takes a few seconds).
-    static func run(_ recording: Recording, control: ReplayControl, dump: Bool,
+    static func run(_ recording: Recording, control: ReplayControl, dump: Bool, dial: LiveDial? = nil,
                     report: (Update) async -> Void) async throws {
         let model = try SharedModel.result.get()
         let source: ReplaySource = try isSample(recording.url) ? SampleRide(model: model) : FileSource(recording.url)
@@ -245,6 +256,10 @@ enum Replay {
         func makeEngine() -> InferenceEngine {
             let engine = InferenceEngine(model: model, options: options, deviceMotion: source.deviceMotion)
             out?.attach(engine)
+            if let dial {
+                engine.features.onAccel = { dial.addAccel($0, $1) }
+                engine.features.onRotationRate = { dial.addRate($0, $1) }
+            }
             return engine
         }
 
@@ -258,6 +273,7 @@ enum Replay {
 
         func restart() {
             engine = makeEngine()
+            dial?.reset()
             source.rewind()
             (second, stops) = (0, 0)
             unsent.removeAll()
@@ -289,6 +305,8 @@ enum Replay {
             }
             let tick = Clock.uptime()
             source.feed(second, into: engine.features)
+            // the dial shows this second's samples over the time the second is given
+            dial?.play(from: Double(second), until: Double(second + 1), at: tick, speed: target == nil ? control.speed : nil)
             second += 1
 
             while let b = engine.processNext() {

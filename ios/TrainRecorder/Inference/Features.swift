@@ -96,6 +96,11 @@ final class FeatureExtractor {
     private let accelSpec: SegmentSpectrum
     private var accDb: [Float], accMed: [Float], accSeg: [Float]
 
+    /// Called with each accelerometer and rotation-rate sample as it is fed (for a
+    /// replay's LiveDial; a recording in progress gives it its samples as they are measured).
+    var onAccel: ((Double, SIMD3<Double>) -> Void)?
+    var onRotationRate: ((Double, SIMD3<Double>) -> Void)?
+
     private var attitude: [(t: Double, q: Quat, accuracy: Int)] = []
     private var attitudeFlip: Bool?  // whether iOS's quaternion has to be inverted to be phone -> world
     private var flipVotes = (keep: 0.0, flip: 0.0, n: 0)
@@ -170,6 +175,7 @@ final class FeatureExtractor {
     }
 
     func addAccel(_ t: Double, _ v: SIMD3<Double>) {
+        onAccel?(t, v)
         let before = accel.out.count
         accel.add(t, v)
         for i in before..<accel.out.count {
@@ -200,6 +206,7 @@ final class FeatureExtractor {
             if flipVotes.n >= 100 { attitudeFlip = flipVotes.keep > flipVotes.flip }
         }
         attitude.append((t, q, magAccuracy))
+        onRotationRate?(t, rotationRate)
         rot.add(t, rotationRate)
     }
 

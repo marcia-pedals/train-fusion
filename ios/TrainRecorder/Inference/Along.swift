@@ -31,6 +31,72 @@ func turnBetween(_ a: Quat, _ b: Quat) -> Double {
     2 * acos(min(max(abs(simd_dot(a, b)), 0), 1))
 }
 
+/// What the tracker believes, for showing. It is in the gyro frame, on the tracker's own
+/// horizontal basis; `screen` turns it onto the phone's screen for an attitude of the
+/// phone, so that the dial can follow the phone between beliefs (LiveDial).
+struct AccelDial: Sendable {
+    /// P(the reading for a train speeding up is at the angle `turned + 2 pi k / count` on
+    /// the basis), per k.
+    var belief: [Double]
+    var turned: Double
+    /// The basis, and the reading's direction at rest (down), in the gyro frame.
+    var e1: SIMD3<Double>, e2: SIMD3<Double>, down: SIMD3<Double>
+    /// g in m/s^2: a reading r (g, gyro frame) is (g r . e1, g r . e2) on the basis.
+    var g: Double
+    /// The reading the model last took, m/s^2 on the basis, about the zero believed.
+    var reading: SIMD2<Double>
+    /// How well the zero is known: its covariance on the basis (xx, xy, yy), (m/s^2)^2.
+    var zero: SIMD3<Double>
+    /// On the basis, the reading's direction for a train speeding up: either end of the
+    /// axis once that is known; the end that is forward's once that is.
+    var axis: SIMD2<Double>?
+    var forward: SIMD2<Double>?
+    /// The phone's attitude in the gyro frame when this was believed, and when that was
+    /// (seconds into the recording).
+    var attitude: Quat
+    var time: Double
+
+    /// The dial as if the screen were a window onto the floor: 2-vectors are horizontal
+    /// ones, x to the right of the screen and y to its top, so a direction drawn on the
+    /// screen points the way it points in the train, however the phone is turned.
+    struct Screen {
+        /// Direction k of the belief is at the angle `first + sense * 2 pi k / count`,
+        /// anticlockwise from x: the train's front, if k is right.
+        var first: Double, sense: Double
+        var zero: SIMD3<Double>
+        var axis: SIMD2<Double>?, forward: SIMD2<Double>?
+        /// From the basis to the screen: a reading there is this acceleration here.
+        var m: simd_double2x2
+    }
+
+    /// attitude: the phone's in the gyro frame.
+    func screen(attitude q: Quat) -> Screen {
+        // The screen's two directions, in the gyro frame, with the phone laid flat by the
+        // smallest turn that does it (so the top of a phone on its side stays where it
+        // points, and the top of one held upright goes away from whoever holds it).
+        let out3 = quatRotate(q, SIMD3(0, 0, 1)), axis3 = simd_cross(out3, -down), near = 1 + simd_dot(out3, -down)
+        func flat(_ v: SIMD3<Double>) -> SIMD3<Double> {
+            guard near > 0.05 else { return v }  // (face down: as it is)
+            let t = simd_cross(axis3, v)
+            return v + t + simd_cross(axis3, t) / near
+        }
+        var top = flat(quatRotate(q, SIMD3(0, 1, 0)))
+        top -= simd_dot(top, down) * down
+        top = simd_length(top) > 1e-3 ? top / simd_length(top) : e1
+        let right = -simd_cross(top, down)
+        // the phone reads the negative of the train's acceleration, so (x, y) on (e1, e2) is
+        // the acceleration -(x e1 + y e2)
+        let m = simd_double2x2(columns: (-SIMD2(simd_dot(e1, right), simd_dot(e1, top)),
+                                         -SIMD2(simd_dot(e2, right), simd_dot(e2, top))))
+        let p = simd_double2x2(columns: (SIMD2(zero.x, zero.y), SIMD2(zero.y, zero.z)))
+        let z = m * p * m.transpose
+        let step = 2 * Double.pi / Double(max(belief.count, 1))
+        let d0 = m * SIMD2(cos(turned), sin(turned)), d1 = m * SIMD2(cos(turned + step), sin(turned + step))
+        return Screen(first: atan2(d0.y, d0.x), sense: d0.x * d1.y - d0.y * d1.x > 0 ? 1 : -1,
+                      zero: SIMD3(z[0, 0], z[1, 0], z[1, 1]), axis: axis.map { m * $0 }, forward: forward.map { m * $0 }, m: m)
+    }
+}
+
 /// The train's along-track acceleration out of the phone's horizontal acceleration in the
 /// gyro frame, whatever the phone is doing: model/along.py's `Live`, step for step.
 ///
@@ -111,6 +177,25 @@ struct AlongLive {
     var u: (u: SIMD2<Double>, known: Bool) {
         let m = mean, r = simd_length(m)
         return (-m / max(r, 1e-9), r > c["KNOWN"]!)
+    }
+
+    /// The belief for showing (AccelDial). attitude: the phone's in the gyro frame at
+    /// `time`, seconds into the recording.
+    func dial(attitude: Quat, time: Double) -> AccelDial {
+        var out = AccelDial(belief: p, turned: turned, e1: e1, e2: e2, down: up, g: g, reading: y,
+                            zero: SIMD3(P[0, 0], P[1, 0], P[1, 1]), attitude: attitude, time: time)
+        if axis > c["KNOWN"]! {
+            var (a, b) = (0.0, 0.0)
+            for k in 0..<dirs {
+                a += p[k] * (n0[k] * n0[k] - n1[k] * n1[k])
+                b += p[k] * 2 * n0[k] * n1[k]
+            }
+            let half = atan2(b, a) / 2
+            out.axis = SIMD2(cos(half), sin(half))
+        }
+        let mu = mean, r = simd_length(mu)
+        if r > c["KNOWN"]! { out.forward = mu / r }
+        return out
     }
 
     /// How well the axis is known, whichever end is the front: the resultant length of
