@@ -32,11 +32,12 @@ struct Frame {
 final class FeatureExtractor {
     private let d: Model.DSP
     private let fs: Int
-    /// Whether iOS's device motion is fed (`addDeviceMotion`): its rotation rate, with the
-    /// gyro's bias already out, is then what the gyro frame is integrated from, and seconds
-    /// wait for it. Without, the bias is taken from the still seconds so far.
+    /// Whether iOS's device motion is fed (`addDeviceMotion`): the gyro frame is then
+    /// integrated from the gyro less the bias that iOS's rotation rate shows (`liveBias`),
+    /// and seconds wait for it. Without, the bias is taken from the still seconds so far.
     let deviceMotion: Bool
     private let gyroStill: Double, gyroStillMin: Int
+    private let liveQuietRms: Double, liveBiasJump: Double, liveBiasSlew: Double
 
     // audio, 16 kHz, sample k at recording time k / fs
     private var decimator: Decimator
@@ -80,6 +81,11 @@ final class FeatureExtractor {
     private var accel = Resampler()
     private var gyro = Resampler()
     private var rot = Resampler()  // iOS's bias-corrected rotation rate
+    // The gyro's bias as iOS has it (the gyro less iOS's rate), followed over quiet seconds:
+    // the frame integrates the gyro less this (features/frames.py, live_gyro_rate), and
+    // iOS's rate until there is one.
+    private var liveBias: SIMD3<Double>?
+    private var lastQuiet = false  // whether the second before was quiet by iOS's rate
     private var frameQ = Quat(0, 0, 0, 1)  // the phone's attitude in the gyro frame, at the next sample to integrate
     private var stillMedians: [[Double]] = [[], [], []]  // per axis, sorted: the gyro's median in each still second so far
     private var stillBias = SIMD3<Double>()
@@ -102,6 +108,9 @@ final class FeatureExtractor {
         fs = d.fs
         self.deviceMotion = deviceMotion
         gyroStill = model.motion["GYRO_STILL"]!
+        liveQuietRms = model.motion["LIVE_QUIET_RMS"]!
+        liveBiasJump = model.motion["LIVE_BIAS_JUMP"]!
+        liveBiasSlew = model.motion["LIVE_BIAS_SLEW"]!
         gyroStillMin = Int(model.motion["GYRO_STILL_MIN"]!)
         decimator = Decimator(taps: d.decimate_taps)
         rumble = SOSFilter(d.rumble_sos)
@@ -219,13 +228,19 @@ final class FeatureExtractor {
         // back by the rotation integrated up to it
         f.liveOK = deviceMotion || stillMedians[0].count >= gyroStillMin
         var sumSq = 0.0
+        var (gyroSum, rotSum, rotSq) = (SIMD3<Double>(), SIMD3<Double>(), 0.0)
         for k in (100 * n)..<(100 * n + 100) {
             f.accMean += accel[k]
             f.gyroMean += gyro[k]
             sumSq += simd_length_squared(gyro[k])
             if k == 100 * n + 50 { f.liveQ = single(frameQ) }
             f.accLive += quatRotate(frameQ, accel[k])
-            let ang = (deviceMotion ? rot[k] : gyro[k] - stillBias) / 100
+            if deviceMotion {
+                gyroSum += gyro[k]
+                rotSum += rot[k]
+                rotSq += simd_length_squared(rot[k])
+            }
+            let ang = (deviceMotion ? liveBias.map { gyro[k] - $0 } ?? rot[k] : gyro[k] - stillBias) / 100
             let th = simd_length(ang)
             let half = th > 1e-12 ? sin(th / 2) / th : 0.5
             let q = quatMul(frameQ, Quat(half * ang.x, half * ang.y, half * ang.z, cos(th / 2)))
@@ -235,6 +250,23 @@ final class FeatureExtractor {
         f.gyroMean = single(f.gyroMean / 100)
         f.accLive = single(f.accLive / 100)
         f.gyroRms = Float(0.5 * log10(sumSq / 100 + 1e-12))
+        if deviceMotion {
+            // from the next second on: after two quiet seconds running the bias moves towards
+            // what this second shows, a little at most, and not at all if that is a jump
+            let quiet = (rotSq / 100).squareRoot() < liveQuietRms
+            if quiet, lastQuiet {
+                let shown = (gyroSum - rotSum) / 100
+                if let bias = liveBias {
+                    let diff = shown - bias
+                    if simd_length(diff) <= liveBiasJump {
+                        liveBias = bias + simd_clamp(diff, SIMD3(repeating: -liveBiasSlew), SIMD3(repeating: liveBiasSlew))
+                    }
+                } else {
+                    liveBias = shown
+                }
+            }
+            lastQuiet = quiet
+        }
         if !deviceMotion, (sumSq / 100).squareRoot() < gyroStill {
             // a still second shows the gyro's bias: from the next second on it is the median
             // over the still seconds so far (features/frames.py, still_bias)
