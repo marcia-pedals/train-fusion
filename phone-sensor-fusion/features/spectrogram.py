@@ -47,10 +47,24 @@ def shape(rid: str) -> dict:
 
 def write(rid: str, x: np.ndarray, fs: int) -> None:
     """x: the recording's audio, sample k at recording time k / fs (frames.aligned_audio)."""
-    fq, db = spectrogram_db(x, fs, NWIN, fs // FPS)
+    hop = fs // FPS
+    n_frames = max(0, (len(x) - NWIN) // hop + 1)
+    fq = np.fft.rfftfreq(NWIN, 1.0 / fs)
     keep = fq <= FMAX
-    db = db[keep] - np.median(db[keep], axis=1, keepdims=True)
-    spec = np.round(255 * np.clip((db - DB[0]) / (DB[1] - DB[0]), 0, 1)).astype(np.uint8).T
+    db = np.empty((int(keep.sum()), n_frames), dtype=np.float32)
+    chunk = 600  # 60 s at 10 fps
+    for i0 in range(0, n_frames, chunk):
+        i1 = min(i0 + chunk, n_frames)
+        seg = x[i0 * hop:(i1 - 1) * hop + NWIN]
+        fq, chunk_db = spectrogram_db(seg, fs, NWIN, hop)
+        db[:, i0:i1] = chunk_db[keep]
+    db -= np.median(db, axis=1, keepdims=True)
+    db -= np.float32(DB[0])
+    db /= np.float32(DB[1] - DB[0])
+    np.clip(db, 0.0, 1.0, out=db)
+    db *= np.float32(255.0)
+    np.round(db, out=db)
+    spec = db.astype(np.uint8).T
     p = path(rid)
     spec.tofile(p)
     p.with_suffix(".json").write_text(json.dumps(

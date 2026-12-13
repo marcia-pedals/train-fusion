@@ -136,7 +136,7 @@ def main() -> None:
         if ids not in cache:
             F = []
             for rid in ids:
-                f = feat_frames.load(rid, check=False)
+                f = feat_frames.load(rid, check=False, exclude=("tone_spec", "accel_spec"))
                 comb.preload_steady(f, rid)
                 F.append(f)
             L = [frame_labels(rid) for rid in ids]

@@ -7,10 +7,11 @@ import os
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 
-# Environment variables that cap the threads of numpy's BLAS (and OpenMP code): set for the
-# workers, before they import numpy, so that N workers use N cores and not N times as many.
+# Environment variables that cap the threads of numpy's BLAS, OpenMP, and Polars: set for the
+# workers, before they import them, so that N workers use N cores (and N allocator arenas) and
+# not N times as many.
 _ONE_THREAD = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
-               "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS")
+               "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS", "POLARS_MAX_THREADS")
 
 
 def default_jobs() -> int:

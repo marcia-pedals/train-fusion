@@ -43,7 +43,7 @@ import numpy as np
 
 from common import paths
 from common.recording import Recording
-from features import phone_state, spectrogram
+from features import frames, phone_state, spectrogram
 from labels import load
 from labels.frames import CLOSE_CHIME, MOVING, OPEN_CHIME, UNKNOWN, FrameLabels, MODE_NAMES
 from maps import track as trackmod
@@ -199,9 +199,11 @@ def export(rid: str, p: dict, res: Result, f: dict, lab: FrameLabels, stops: lis
     rec = Recording(rid)
     T = len(res.v)
 
-    acc = np.round(255 * np.clip(f["accel_spec"].astype(float) / ACC_DB_MAX, 0, 1)).astype(np.uint8)
+    acc_shape = (T, len(f["accel_f"]))
     acc_path = shared / "accel.bin"
-    if not acc_path.exists() or acc_path.stat().st_size != acc.size:
+    if not acc_path.exists() or acc_path.stat().st_size != acc_shape[0] * acc_shape[1]:
+        raw_acc = f["accel_spec"] if "accel_spec" in f else frames.load_array(rid, "accel_spec")
+        acc = np.round(255 * np.clip(raw_acc.astype(float) / ACC_DB_MAX, 0, 1)).astype(np.uint8)
         acc.tofile(acc_path)
     _peak_scaled(states.speed_probs(res.alpha)).tofile(out / "speed_filt.bin")
     _peak_scaled(states.speed_probs(res.gamma)).tofile(out / "speed_smooth.bin")
@@ -217,7 +219,7 @@ def export(rid: str, p: dict, res: Result, f: dict, lab: FrameLabels, stops: lis
         "id": rid, "T": T,
         "audio": {"file": seg["file"], "t0": float(rec.audio_t0)},
         "spec": spectrogram.shape(rid),
-        "accel": {"file": "accel.bin", "fps": 1, "bins": int(acc.shape[1]), "frames": int(acc.shape[0]),
+        "accel": {"file": "accel.bin", "fps": 1, "bins": int(acc_shape[1]), "frames": int(acc_shape[0]),
                   "fmax": float(f["accel_f"][-1])},
         "speed_post": {"filt": "speed_filt.bin", "smooth": "speed_smooth.bin", "bins": states.N_V + 1,
                        "dv": states.DV},

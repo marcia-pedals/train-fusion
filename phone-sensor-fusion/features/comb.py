@@ -46,37 +46,42 @@ LLR_CLIP = (-2.0, 5.0)
 MIN_FRAMES = 200  # fewer labelled frames than this: no feature
 
 
-def _sample(spec, f, freq):
-    """spec[t, bin nearest freq[t]]; nan where freq is outside the spectrum."""
+def _sample_rows(spec, rows, f, freq):
+    """spec[rows[t], bin nearest freq[t]]; nan where freq is outside the spectrum."""
     df = f[1] - f[0]
     idx = np.round(freq / df).astype(int)
     ok = (idx >= 1) & (idx < len(f))
     out = np.full(len(freq), np.nan)
-    out[ok] = spec[np.flatnonzero(ok), idx[ok]]
+    r_idx = np.flatnonzero(ok) if rows is None else rows[ok]
+    out[ok] = spec[r_idx, idx[ok]]
     return out
 
 
-def ratio_spectrum(spec, f, v, ratios):
-    """Mean line prominence at f = ratio * v over the frames given."""
+def _ratio_accum(spec, rows, f, v, ratios, tot, cnt):
+    if len(v) == 0:
+        return
     spec = np.ascontiguousarray(spec)
     flat = spec.ravel()
-    n, F = spec.shape
-    row_off = np.arange(n, dtype=np.intp) * F
+    F = spec.shape[1]
+    row_off = (np.arange(spec.shape[0], dtype=np.intp) if rows is None else np.asarray(rows, dtype=np.intp)) * F
     v_df = v / (f[1] - f[0])
-    has_nan = bool(np.isnan(spec).any())
-    out = np.empty(len(ratios), dtype=float)
     chunk = 32
     for i in range(0, len(ratios), chunk):
         r = ratios[i:i + chunk]
         idx = np.rint(r[:, None] * v_df[None, :]).astype(np.intp)
         ok = (idx >= 1) & (idx < F)
-        vals = flat[row_off[None, :] + np.where(ok, idx, 0)]
-        if has_nan:
-            ok &= np.isfinite(vals)
-        cnt = ok.sum(axis=1)
-        tot = np.where(ok, vals, 0.0).sum(axis=1, dtype=np.float64)
-        out[i:i + chunk] = np.where(cnt > 0, tot / np.maximum(cnt, 1), np.nan)
-    return out
+        vals = flat[row_off[None, :] + np.where(ok, idx, 0)].astype(np.float32, copy=False)
+        ok &= np.isfinite(vals)
+        cnt[i:i + chunk] += ok.sum(axis=1)
+        tot[i:i + chunk] += np.where(ok, vals, np.float32(0.0)).sum(axis=1, dtype=np.float64)
+
+
+def ratio_spectrum(spec, f, v, ratios):
+    """Mean line prominence at f = ratio * v over the frames given."""
+    tot = np.zeros(len(ratios), dtype=np.float64)
+    cnt = np.zeros(len(ratios), dtype=np.int64)
+    _ratio_accum(spec, None, f, v, ratios, tot, cnt)
+    return np.where(cnt > 0, tot / np.maximum(cnt, 1), np.nan)
 
 
 def _centroid(ratios, rs, i, rel_width=0.025):
@@ -102,24 +107,59 @@ def _isotonic(y, w):
     return np.concatenate([np.full(n, m) for m, _, n in blocks])
 
 
-def _fit_table_detail(spec: np.ndarray, f: np.ndarray, v: np.ndarray, r: float) -> tuple[list, dict]:
+def _prepare_items(specs, vs, masks) -> tuple[list, int]:
+    """Per-recording (spec, row indices, speeds, speed-band indices) for masked frames with v >= MIN_V."""
+    items = []
+    n_total = 0
+    for s, x, m in zip(specs, vs, masks):
+        rows = np.flatnonzero(m & (x >= MIN_V))
+        if len(rows):
+            vi = np.asarray(x[rows], dtype=np.float64)
+            items.append((s, rows, vi, np.digitize(vi, V_EDGES)))
+            n_total += len(rows)
+    return items, n_total
+
+
+def _ratio_spectrum_items(items: list, f: np.ndarray, ratios: np.ndarray,
+                          min_v: float) -> tuple[np.ndarray, int]:
+    """Stream ratio_spectrum over `items` for frames with `v >= min_v` without copying spectra."""
+    tot = np.zeros(len(ratios), dtype=np.float64)
+    cnt = np.zeros(len(ratios), dtype=np.int64)
+    n_used = 0
+    for s, rows, vi, _ in items:
+        sel = vi >= min_v
+        n_sel = int(sel.sum())
+        if n_sel:
+            n_used += n_sel
+            _ratio_accum(s, rows[sel], f, vi[sel], ratios, tot, cnt)
+    return np.where(cnt > 0, tot / np.maximum(cnt, 1), np.nan), n_used
+
+
+def _fit_table_detail(items: list, f: np.ndarray, r: float) -> tuple[list, dict]:
     """Fit one isotonic LLR lookup table for ratio `r`, returning (llr_table, diagnostics)."""
-    vb = np.digitize(v, V_EDGES)
     nz, nv = len(Z_EDGES) + 1, len(V_EDGES) + 1
-    z = _sample(spec, f, r * v)
-    ok = np.isfinite(z)
-    on = np.bincount(vb[ok] * nz + np.digitize(z[ok], Z_EDGES), minlength=nv * nz).reshape(nv, nz).astype(float)
-    off = np.zeros((nv, nz))
-    z_on_sum = np.bincount(vb[ok], weights=z[ok], minlength=nv)
-    z_on_cnt = np.bincount(vb[ok], minlength=nv)
+    on = np.zeros((nv, nz), dtype=float)
+    off = np.zeros((nv, nz), dtype=float)
+    n_ok = 0
+    z_on_sum = np.zeros(nv)
+    z_on_cnt = np.zeros(nv)
     z_off_sum = np.zeros(nv)
     z_off_cnt = np.zeros(nv)
-    for d in DETUNE:
-        zd = _sample(spec, f, r * v * d)
-        okd = np.isfinite(zd)
-        off += np.bincount(vb[okd] * nz + np.digitize(zd[okd], Z_EDGES), minlength=nv * nz).reshape(nv, nz)
-        z_off_sum += np.bincount(vb[okd], weights=zd[okd], minlength=nv)
-        z_off_cnt += np.bincount(vb[okd], minlength=nv)
+    for s, rows, vi, vbi in items:
+        z = _sample_rows(s, rows, f, r * vi)
+        ok = np.isfinite(z)
+        if ok.any():
+            n_ok += int(ok.sum())
+            on += np.bincount(vbi[ok] * nz + np.digitize(z[ok], Z_EDGES), minlength=nv * nz).reshape(nv, nz)
+            z_on_sum += np.bincount(vbi[ok], weights=z[ok], minlength=nv)
+            z_on_cnt += np.bincount(vbi[ok], minlength=nv)
+        for d in DETUNE:
+            zd = _sample_rows(s, rows, f, r * vi * d)
+            okd = np.isfinite(zd)
+            if okd.any():
+                off += np.bincount(vbi[okd] * nz + np.digitize(zd[okd], Z_EDGES), minlength=nv * nz).reshape(nv, nz)
+                z_off_sum += np.bincount(vbi[okd], weights=zd[okd], minlength=nv)
+                z_off_cnt += np.bincount(vbi[okd], minlength=nv)
     p_on = (on + SMOOTH) / (on + SMOOTH).sum(axis=1, keepdims=True)
     p_off = (off + SMOOTH) / (off + SMOOTH).sum(axis=1, keepdims=True)
     raw = np.log(p_on / p_off)
@@ -135,7 +175,7 @@ def _fit_table_detail(spec: np.ndarray, f: np.ndarray, v: np.ndarray, r: float) 
     llr_clipped = np.clip(llr, *LLR_CLIP)
     table = llr_clipped.round(3).tolist()
     detail = {
-        "n_frames": int(ok.sum()),
+        "n_frames": int(n_ok),
         "band_counts": band_cnt.astype(int).tolist(),
         "llr": table,
         "raw_llr": np.round(raw, 3).tolist(),
@@ -149,9 +189,9 @@ def _fit_table_detail(spec: np.ndarray, f: np.ndarray, v: np.ndarray, r: float) 
     return table, detail
 
 
-def _fit_table(spec: np.ndarray, f: np.ndarray, v: np.ndarray, r: float) -> list:
+def _fit_table(items: list, f: np.ndarray, r: float) -> list:
     """Fit one isotonic LLR lookup table for ratio `r`."""
-    return _fit_table_detail(spec, f, v, r)[0]
+    return _fit_table_detail(items, f, r)[0]
 
 
 def _find_wheel_collision(chosen: list[float]) -> tuple[int, float] | None:
@@ -192,14 +232,13 @@ def _isotonic_2d(y: np.ndarray, w: np.ndarray, n_iter: int = 30) -> np.ndarray:
     return x
 
 
-def _locate_wheelbase(spec: np.ndarray, f: np.ndarray, v: np.ndarray, ratios: np.ndarray,
+def _locate_wheelbase(items: list, f: np.ndarray, ratios: np.ndarray,
                       r_wheel: float) -> tuple[float, np.ndarray] | None:
     """Locate the bogie wheelbase peak (~1.055 * r_wheel) from high-speed frames (v >= WB_LOC_MIN_V)
     without splitting recordings. Returns (r_wb, rs_hi) or None if too few high-speed frames."""
-    hi = v >= WB_LOC_MIN_V
-    if hi.sum() < 100:
+    rs_hi, n_hi = _ratio_spectrum_items(items, f, ratios, WB_LOC_MIN_V)
+    if n_hi < 100:
         return None
-    rs_hi = ratio_spectrum(spec[hi], f, v[hi], ratios)
     band = (ratios >= r_wheel * 1.03) & (ratios <= r_wheel * 1.09)
     if not band.any() or not np.isfinite(rs_hi[band]).any():
         return None
@@ -207,39 +246,45 @@ def _locate_wheelbase(spec: np.ndarray, f: np.ndarray, v: np.ndarray, ratios: np
     return _centroid(ratios, rs_hi, pk, rel_width=WB_LOC_REL_WIDTH), rs_hi
 
 
-def _fit_joint_table_detail(spec: np.ndarray, f: np.ndarray, v: np.ndarray, r1: float, r2: float,
+def _fit_joint_table_detail(items: list, f: np.ndarray, r1: float, r2: float,
                             z_edges: np.ndarray = Z2_EDGES) -> tuple[list, dict]:
     """Fit a joint 2-D [nv, nz, nz] isotonic LLR table over (z1, z2) for a pair of nearby
     ratios (r1, r2) on all frames. Sampling detuned null pairs at the same factor `d` captures
     bin overlap automatically at low speed (preventing double-counting) while rewarding both
     peaks appearing simultaneously at high speed."""
-    vb = np.digitize(v, V_EDGES)
     nz, nv = len(z_edges) + 1, len(V_EDGES) + 1
-    z1 = _sample(spec, f, r1 * v)
-    z2 = _sample(spec, f, r2 * v)
-    ok = np.isfinite(z1) & np.isfinite(z2)
-    b1 = np.digitize(z1[ok], z_edges)
-    b2 = np.digitize(z2[ok], z_edges)
-    on = np.bincount(vb[ok] * (nz * nz) + b1 * nz + b2, minlength=nv * nz * nz).reshape(nv, nz, nz).astype(float)
-
-    z1_on_sum = np.bincount(vb[ok], weights=z1[ok], minlength=nv)
-    z2_on_sum = np.bincount(vb[ok], weights=z2[ok], minlength=nv)
-    z_on_cnt = np.bincount(vb[ok], minlength=nv)
-
+    on = np.zeros((nv, nz, nz), dtype=float)
     off = np.zeros((nv, nz, nz), dtype=float)
+    n_ok = 0
+    z1_on_sum = np.zeros(nv)
+    z2_on_sum = np.zeros(nv)
+    z_on_cnt = np.zeros(nv)
     z1_off_sum = np.zeros(nv)
     z2_off_sum = np.zeros(nv)
     z_off_cnt = np.zeros(nv)
-    for d in DETUNE:
-        z1d = _sample(spec, f, r1 * v * d)
-        z2d = _sample(spec, f, r2 * v * d)
-        okd = np.isfinite(z1d) & np.isfinite(z2d)
-        b1d = np.digitize(z1d[okd], z_edges)
-        b2d = np.digitize(z2d[okd], z_edges)
-        off += np.bincount(vb[okd] * (nz * nz) + b1d * nz + b2d, minlength=nv * nz * nz).reshape(nv, nz, nz)
-        z1_off_sum += np.bincount(vb[okd], weights=z1d[okd], minlength=nv)
-        z2_off_sum += np.bincount(vb[okd], weights=z2d[okd], minlength=nv)
-        z_off_cnt += np.bincount(vb[okd], minlength=nv)
+    for s, rows, vi, vbi in items:
+        z1 = _sample_rows(s, rows, f, r1 * vi)
+        z2 = _sample_rows(s, rows, f, r2 * vi)
+        ok = np.isfinite(z1) & np.isfinite(z2)
+        if ok.any():
+            n_ok += int(ok.sum())
+            b1 = np.digitize(z1[ok], z_edges)
+            b2 = np.digitize(z2[ok], z_edges)
+            on += np.bincount(vbi[ok] * (nz * nz) + b1 * nz + b2, minlength=nv * nz * nz).reshape(nv, nz, nz)
+            z1_on_sum += np.bincount(vbi[ok], weights=z1[ok], minlength=nv)
+            z2_on_sum += np.bincount(vbi[ok], weights=z2[ok], minlength=nv)
+            z_on_cnt += np.bincount(vbi[ok], minlength=nv)
+        for d in DETUNE:
+            z1d = _sample_rows(s, rows, f, r1 * vi * d)
+            z2d = _sample_rows(s, rows, f, r2 * vi * d)
+            okd = np.isfinite(z1d) & np.isfinite(z2d)
+            if okd.any():
+                b1d = np.digitize(z1d[okd], z_edges)
+                b2d = np.digitize(z2d[okd], z_edges)
+                off += np.bincount(vbi[okd] * (nz * nz) + b1d * nz + b2d, minlength=nv * nz * nz).reshape(nv, nz, nz)
+                z1_off_sum += np.bincount(vbi[okd], weights=z1d[okd], minlength=nv)
+                z2_off_sum += np.bincount(vbi[okd], weights=z2d[okd], minlength=nv)
+                z_off_cnt += np.bincount(vbi[okd], minlength=nv)
 
     p_on = (on + SMOOTH_2D) / (on + SMOOTH_2D).sum(axis=(1, 2), keepdims=True)
     p_off = (off + SMOOTH_2D) / (off + SMOOTH_2D).sum(axis=(1, 2), keepdims=True)
@@ -258,7 +303,7 @@ def _fit_joint_table_detail(spec: np.ndarray, f: np.ndarray, v: np.ndarray, r1: 
     table = llr.round(3).tolist()
     detail = {
         "z_edges": z_edges.tolist(),
-        "n_frames": int(ok.sum()),
+        "n_frames": int(n_ok),
         "band_counts": band_cnt.astype(int).tolist(),
         "llr": table,
         "raw_llr": np.round(raw, 3).tolist(),
@@ -274,9 +319,9 @@ def _fit_joint_table_detail(spec: np.ndarray, f: np.ndarray, v: np.ndarray, r1: 
     return table, detail
 
 
-def _fit_joint_table(spec: np.ndarray, f: np.ndarray, v: np.ndarray, r1: float, r2: float) -> list:
+def _fit_joint_table(items: list, f: np.ndarray, r1: float, r2: float) -> list:
     """Fit one joint 2-D isotonic LLR lookup table for pair `(r1, r2)`."""
-    return _fit_joint_table_detail(spec, f, v, r1, r2)[0]
+    return _fit_joint_table_detail(items, f, r1, r2)[0]
 
 
 def fit(specs, f, vs, masks, ratio_range, ratio_step, *,
@@ -289,23 +334,17 @@ def fit(specs, f, vs, masks, ratio_range, ratio_step, *,
     near 0.365 Hz per m/s is replaced by a joint 2-D isotonic LLR table over the true 1x wheel
     harmonic (`r_2x / 2`, ~0.350) and the bogie wheelbase line (~0.369, located at high speed
     without splitting recordings)."""
-    spec = np.concatenate([s[m] for s, m in zip(specs, masks)])
-    if spec.dtype != np.float32:
-        spec = spec.astype(np.float32)
-    v = np.concatenate([x[m] for x, m in zip(vs, masks)])
-    keep = v >= MIN_V
-    spec, v = spec[keep], v[keep]
-    if len(v) < MIN_FRAMES:
+    items, n_total = _prepare_items(specs, vs, masks)
+    if n_total < MIN_FRAMES:
         return None
     ratios = np.arange(ratio_range[0], ratio_range[1], ratio_step)
-    fast = v >= PEAK_MIN_V
-    rs = ratio_spectrum(spec[fast], f, v[fast], ratios)
+    rs, _ = _ratio_spectrum_items(items, f, ratios, PEAK_MIN_V)
     peaks, props = signal.find_peaks(rs, prominence=peak_prominence)
     order = np.argsort(-props["prominences"])[:max_partials]
     chosen = sorted(_centroid(ratios, rs, peaks[i]) for i in order)
 
     collision = _find_wheel_collision(chosen) if joint_wheel_1x else None
-    wb_loc = _locate_wheelbase(spec, f, v, ratios, collision[1]) if collision is not None else None
+    wb_loc = _locate_wheelbase(items, f, ratios, collision[1]) if collision is not None else None
 
     out_ratios, tables, joints = [], [], []
     for i, r in enumerate(chosen):
@@ -316,12 +355,12 @@ def fit(specs, f, vs, masks, ratio_range, ratio_step, *,
                 "r1": float(r_w),
                 "r2": float(r_wb),
                 "z_edges": Z2_EDGES.tolist(),
-                "llr": _fit_joint_table(spec, f, v, r_w, r_wb),
+                "llr": _fit_joint_table(items, f, r_w, r_wb),
             })
         else:
             out_ratios.append(r)
-            tables.append(_fit_table(spec, f, v, r))
-    out = {"ratios": out_ratios, "llr": tables, "n_frames": int(len(v)),
+            tables.append(_fit_table(items, f, r))
+    out = {"ratios": out_ratios, "llr": tables, "n_frames": int(n_total),
            "ratio_spectrum_peaks": [(float(ratios[p]), float(rs[p])) for p in peaks]}
     if joints:
         out["joints"] = joints
@@ -335,17 +374,11 @@ def fit_diagnostics(specs, f, vs, masks, ratio_range, ratio_step, *,
     """Same fit as `fit()`, returning full ratio spectrum, peak list, joint 2-D tables,
     on/off prominence distributions, raw vs isotonic LLR, and per-band evidence for the
     viewer's #/combs page (model/comb_view.py)."""
-    spec = np.concatenate([s[m] for s, m in zip(specs, masks)])
-    if spec.dtype != np.float32:
-        spec = spec.astype(np.float32)
-    v = np.concatenate([x[m] for x, m in zip(vs, masks)])
-    keep = v >= MIN_V
-    spec, v = spec[keep], v[keep]
-    if len(v) < MIN_FRAMES:
+    items, n_total = _prepare_items(specs, vs, masks)
+    if n_total < MIN_FRAMES:
         return None
     ratios = np.arange(ratio_range[0], ratio_range[1], ratio_step)
-    fast = v >= PEAK_MIN_V
-    rs = ratio_spectrum(spec[fast], f, v[fast], ratios)
+    rs, n_fast = _ratio_spectrum_items(items, f, ratios, PEAK_MIN_V)
     peaks, props = signal.find_peaks(rs, prominence=peak_prominence)
     order = np.argsort(-props["prominences"])[:max_partials]
     selected_set = set(order.tolist())
@@ -366,7 +399,7 @@ def fit_diagnostics(specs, f, vs, masks, ratio_range, ratio_step, *,
     chosen = [d["centroid"] for d in chosen_peaks]
 
     collision = _find_wheel_collision(chosen) if joint_wheel_1x else None
-    wb_loc = _locate_wheelbase(spec, f, v, ratios, collision[1]) if collision is not None else None
+    wb_loc = _locate_wheelbase(items, f, ratios, collision[1]) if collision is not None else None
 
     partials, joints = [], []
     for i, pk in enumerate(chosen_peaks):
@@ -374,7 +407,7 @@ def fit_diagnostics(specs, f, vs, masks, ratio_range, ratio_step, *,
         if wb_loc is not None and i == collision[0]:
             r_w = collision[1]
             r_wb, rs_hi = wb_loc
-            _, det = _fit_joint_table_detail(spec, f, v, r_w, r_wb)
+            _, det = _fit_joint_table_detail(items, f, r_w, r_wb)
             j1 = int(np.argmin(np.abs(ratios - r_w)))
             j2 = int(np.argmin(np.abs(ratios - r_wb)))
             joints.append({
@@ -393,7 +426,7 @@ def fit_diagnostics(specs, f, vs, masks, ratio_range, ratio_step, *,
                 **det,
             })
         else:
-            _, det = _fit_table_detail(spec, f, v, r)
+            _, det = _fit_table_detail(items, f, r)
             partials.append({
                 "index": len(partials),
                 "ratio": round(float(r), 5),
@@ -411,8 +444,8 @@ def fit_diagnostics(specs, f, vs, masks, ratio_range, ratio_step, *,
             "max_partials": int(max_partials),
             "joint_wheel_1x": bool(joint_wheel_1x),
         },
-        "n_frames": int(len(v)),
-        "n_fast_frames": int(fast.sum()),
+        "n_frames": int(n_total),
+        "n_fast_frames": int(n_fast),
         "ratios_grid": np.round(ratios, 5).tolist(),
         "ratio_spectrum": [None if np.isnan(x) else round(float(x), 3) for x in rs],
         "detected_peaks": [{**d, "centroid": round(float(d["centroid"]), 5)} for d in detected_peaks],
@@ -517,12 +550,16 @@ def subtract_background(spec: np.ndarray, window: int, gap: int, stat: str) -> n
             win = np.lib.stride_tricks.sliding_window_view(e, window, axis=0)[:T - full_start]
             pos = (q / 100.0) * (window - 1)
             k0, k1 = int(np.floor(pos)), int(np.ceil(pos))
-            if k0 == k1:
-                bg[full_start:] = np.partition(win, k0, axis=-1)[..., k0]
-            else:
-                frac = np.float32(pos - k0)
-                part = np.partition(win, (k0, k1), axis=-1)
-                bg[full_start:] = (np.float32(1.0) - frac) * part[..., k0] + frac * part[..., k1]
+            frac = np.float32(pos - k0)
+            chunk = 256
+            for start in range(0, T - full_start, chunk):
+                w_c = win[start:start + chunk]
+                dst = bg[full_start + start:full_start + start + len(w_c)]
+                if k0 == k1:
+                    dst[:] = np.partition(w_c, k0, axis=-1)[..., k0]
+                else:
+                    part = np.partition(w_c, (k0, k1), axis=-1)
+                    dst[:] = (np.float32(1.0) - frac) * part[..., k0] + frac * part[..., k1]
     return (10 * np.log10(1 + np.maximum(e - bg, 0))).astype(spec.dtype)
 
 
@@ -530,28 +567,35 @@ _steady = {}  # id(spec) -> (weakref to spec, steady_removed of it as float32); 
 _BG_JSON = json.dumps({k: list(v) for k, v in BACKGROUND.items()}, sort_keys=True)
 
 
-def steady_path(rid: str):
-    return paths.derived("features", f"{rid}.steady.npz")
+def steady_path(rid: str, key: str):
+    return paths.derived("features", f"{rid}.steady.{key}.npy")
+
+
+def _steady_meta_path(rid: str):
+    return paths.derived("features", f"{rid}.steady.json")
 
 
 def _steady_current(rid: str) -> bool:
     from features import frames
-    sp, fp = steady_path(rid), frames.path(rid)
-    if not sp.exists() or not fp.exists() or sp.stat().st_mtime < fp.stat().st_mtime:
+    mp, fp = _steady_meta_path(rid), frames.path(rid)
+    if not mp.exists() or not fp.exists() or mp.stat().st_mtime < fp.stat().st_mtime:
         return False
-    with np.load(sp) as z:
-        return "settings" in z.files and str(z["settings"]) == _BG_JSON
+    if not all(steady_path(rid, k).exists() for k in BACKGROUND):
+        return False
+    return mp.read_text() == _BG_JSON
 
 
 def build_steady(rid: str, recompute: bool = False) -> None:
-    """Cache steady-removed tone_spec and accel_spec for `rid` (uncompressed, keyed by
-    BACKGROUND and newer than frames.npz) so CV workers don't recompute them per process."""
+    """Cache steady-removed tone_spec and accel_spec for `rid` as plain .npy files (keyed by
+    BACKGROUND and newer than frames.npz) so CV workers can mmap them read-only and share one
+    physical copy in page cache."""
     if not recompute and _steady_current(rid):
         return
     from features import frames
     f = frames.load(rid, check=False)
-    out = {k: subtract_background(f[k], *params) for k, params in BACKGROUND.items()}
-    np.savez(steady_path(rid), settings=np.array(_BG_JSON), **out)
+    for k, params in BACKGROUND.items():
+        np.save(steady_path(rid, k), subtract_background(f[k], *params))
+    _steady_meta_path(rid).write_text(_BG_JSON)
 
 
 def build_steady_all(ids, recompute: bool = False, jobs: int = 1) -> None:
@@ -568,13 +612,10 @@ def build_steady_all(ids, recompute: bool = False, jobs: int = 1) -> None:
 
 
 def preload_steady(f: dict, rid: str) -> None:
-    """Attach a recording's cached steady-removed spectra to `f` (as float32, avoiding
-    repeated float16 -> float32 casts in comb.fit and comb.apply)."""
-    with np.load(steady_path(rid)) as z:
-        for k in BACKGROUND:
-            arr = z[k].astype(np.float32)
-            arr.flags.writeable = False
-            f[f"_steady_{k}"] = arr
+    """Attach a recording's cached steady-removed spectra to `f` as read-only memory maps,
+    sharing one physical copy across every worker process."""
+    for k in BACKGROUND:
+        f[f"_steady_{k}"] = np.load(steady_path(rid, k), mmap_mode="r")
 
 
 def steady_removed(f: dict, key: str) -> np.ndarray:

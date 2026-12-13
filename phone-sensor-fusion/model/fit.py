@@ -316,14 +316,11 @@ def regime_labels(split: dict):
     return label
 
 
-def kernel_weights(x: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """([len(grid), len(x)] kernel weight of each observation at each grid speed, [len(grid)]
-    the kernel sd): per speed the narrowest Gaussian (from DYN_H_MIN up, at most DYN_H_MAX)
-    that holds DYN_N_EFF seconds of data, the nearest-neighbour bandwidth rule. Where data
-    is dense, a table describes its own speed; where it is sparse, it pools as widely as it
-    must for its probabilities to be about as well determined everywhere."""
+def _kernel_weights_unique(x: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """([len(grid), len(ux)] kernel weight per unique observation, [len(x)] inverse index,
+    [len(grid)] kernel sd): compact representation of kernel_weights()."""
     if not len(x):
-        return np.zeros((len(grid), 0)), np.full(len(grid), DYN_H_MAX)
+        return np.zeros((len(grid), 0)), np.zeros(0, dtype=int), np.full(len(grid), DYN_H_MAX)
     ux, inv_idx, counts = np.unique(x, return_inverse=True, return_counts=True)
     du2 = -0.5 * (grid[:, None] - ux[None, :]) ** 2
     lo = np.zeros(len(grid), dtype=int)
@@ -336,6 +333,16 @@ def kernel_weights(x: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.ndar
         lo = np.where(ok, lo, np.minimum(mid + 1, len(DYN_H_GRID) - 1))
     h = DYN_H_GRID[hi]
     w_u = np.exp(du2 / (h[:, None] ** 2))
+    return w_u, inv_idx, h
+
+
+def kernel_weights(x: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """([len(grid), len(x)] kernel weight of each observation at each grid speed, [len(grid)]
+    the kernel sd): per speed the narrowest Gaussian (from DYN_H_MIN up, at most DYN_H_MAX)
+    that holds DYN_N_EFF seconds of data, the nearest-neighbour bandwidth rule. Where data
+    is dense, a table describes its own speed; where it is sparse, it pools as widely as it
+    must for its probabilities to be about as well determined everywhere."""
+    w_u, inv_idx, h = _kernel_weights_unique(x, grid)
     return w_u[:, inv_idx], h
 
 
@@ -347,8 +354,14 @@ def _switch_table(x: np.ndarray, y: np.ndarray, grid: np.ndarray) -> tuple[np.nd
     Returns ([len(grid), N_R] probabilities, [len(grid)] kernel sd)."""
     pooled = np.bincount(y, minlength=states.N_R) + 0.5
     pooled = pooled / pooled.sum()
-    w, h = kernel_weights(x, grid)
-    counts = w @ np.eye(states.N_R)[y] if len(y) else np.zeros((len(grid), states.N_R))
+    w_u, inv_idx, h = _kernel_weights_unique(x, grid)
+    if len(y):
+        # Aggregate counts per (unique speed, next regime) before multiplying by w_u
+        n_u = w_u.shape[1]
+        u_counts = np.bincount(inv_idx * states.N_R + y, minlength=n_u * states.N_R).reshape(n_u, states.N_R)
+        counts = w_u @ u_counts
+    else:
+        counts = np.zeros((len(grid), states.N_R))
     return (counts + DYN_PRIOR * pooled) / (counts.sum(axis=1, keepdims=True) + DYN_PRIOR), h
 
 
@@ -372,34 +385,51 @@ def centred_steps(obs: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.nda
     the same centre."""
     M, DV = DYN_MAX_STEP, states.DV
     x, a = obs[:, 0], obs[:, 2]
-    w, h = kernel_weights(x, grid)
-    d = x[None, :] - grid[:, None]
-    s0, s1, s2 = w.sum(1), (w * d).sum(1), (w * d * d).sum(1)
-    t0, t1 = w @ a, (w * d) @ a
+    w_u, inv_idx, h = _kernel_weights_unique(x, grid)
+    n_grid = len(grid)
+    s0 = np.empty(n_grid)
+    s1 = np.empty(n_grid)
+    s2 = np.empty(n_grid)
+    t0 = np.empty(n_grid)
+    t1 = np.empty(n_grid)
+    chunk = 16
+    for g0 in range(0, n_grid, chunk):
+        g1 = min(g0 + chunk, n_grid)
+        w = w_u[g0:g1][:, inv_idx]
+        d = x[None, :] - grid[g0:g1, None]
+        wd = w * d
+        s0[g0:g1] = w.sum(1)
+        s1[g0:g1] = wd.sum(1)
+        s2[g0:g1] = (wd * d).sum(1)
+        t0[g0:g1] = w @ a
+        t1[g0:g1] = wd @ a
     det = s0 * s2 - s1**2
     flat = det <= 1e-9 * np.maximum(s0 * s2, 1e-300)
     centre = np.where(flat, t0 / np.maximum(s0, 1e-300), (s2 * t0 - s1 * t1) / np.where(flat, 1.0, det))
     xs = np.sort(x)
-    lo, hi = xs[min(CLAMP_N, len(xs) - 1)], xs[max(len(xs) - 1 - CLAMP_N, 0)]
-    centre = np.interp(np.clip(grid, lo, hi), grid, centre)
+    lo_x, hi_x = xs[min(CLAMP_N, len(xs) - 1)], xs[max(len(xs) - 1 - CLAMP_N, 0)]
+    centre = np.interp(np.clip(grid, lo_x, hi_x), grid, centre)
     e = a - np.interp(x, grid, centre)
 
     K = 2 * M + 1
-    pos = np.clip((centre[:, None] + e[None, :]) / DV + M, 0, 2 * M)
-    lo = np.minimum(np.floor(pos).astype(int), 2 * M - 1)
-    frac = pos - lo
-    idx = (np.arange(len(grid))[:, None] * K + lo).ravel()
-    f_flat = frac.ravel()
-    omf_flat = 1.0 - f_flat
-    n_bins = len(grid) * K
-
-    def binned(weights_flat: np.ndarray | None) -> np.ndarray:
-        w0 = omf_flat if weights_flat is None else weights_flat * omf_flat
-        w1 = f_flat if weights_flat is None else weights_flat * f_flat
-        return (np.bincount(idx, w0, minlength=n_bins) + np.bincount(idx + 1, w1, minlength=n_bins)).reshape(len(grid), K)
-
-    counts = binned(w.ravel())
-    prior = binned(None) / len(x) + 1e-4
+    counts = np.empty((n_grid, K))
+    prior = np.empty((n_grid, K))
+    for g0 in range(0, n_grid, chunk):
+        g1 = min(g0 + chunk, n_grid)
+        nr = g1 - g0
+        pos = np.clip((centre[g0:g1, None] + e[None, :]) / DV + M, 0, 2 * M)
+        lo = np.minimum(np.floor(pos).astype(int), 2 * M - 1)
+        frac = pos - lo
+        idx = (np.arange(nr)[:, None] * K + lo).ravel()
+        f_flat = frac.ravel()
+        omf_flat = 1.0 - f_flat
+        n_bins = nr * K
+        w_flat = w_u[g0:g1][:, inv_idx].ravel()
+        counts[g0:g1] = (np.bincount(idx, w_flat * omf_flat, minlength=n_bins)
+                         + np.bincount(idx + 1, w_flat * f_flat, minlength=n_bins)).reshape(nr, K)
+        prior[g0:g1] = (np.bincount(idx, omf_flat, minlength=n_bins)
+                        + np.bincount(idx + 1, f_flat, minlength=n_bins)).reshape(nr, K)
+    prior = prior / len(x) + 1e-4
     prior /= prior.sum(axis=1, keepdims=True)
     return (counts + DYN_PRIOR * prior) / (counts.sum(axis=1, keepdims=True) + DYN_PRIOR), h
 

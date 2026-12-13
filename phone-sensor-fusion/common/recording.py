@@ -122,16 +122,36 @@ class Recording:
         zeros, so nothing after it shifts.
         """
         segs = self.meta["audio"]["segments"]
+        runs = self._audio_runs
         t_first = self.audio_t0
-        decoded = [self._decode(seg["file"], sample_rate) for seg in segs]
-        pieces = []  # (first output sample, samples)
-        for i, f0, f1, t in self._audio_runs:
+        if len(runs) == 1:
+            i, f0, f1, _ = runs[0]
+            dec = self._decode(segs[i]["file"], sample_rate)
             r = sample_rate / segs[i]["sample_rate"]
-            x = decoded[i][int(round(f0 * r)):None if f1 is None else int(round(f1 * r))]
-            pieces.append((int(round((t - t_first) * sample_rate)), x))
-        out = np.zeros(max(k + len(x) for k, x in pieces), np.float32)
-        for k, x in pieces:
-            out[k:k + len(x)] = x
+            s0 = int(round(f0 * r))
+            s1 = None if f1 is None else int(round(f1 * r))
+            if s0 == 0 and s1 is None:
+                return t_first, dec
+            return t_first, dec[s0:s1].copy()
+        by_seg: dict[int, list[tuple[int, int | None, int]]] = {}
+        for i, f0, f1, t in runs:
+            by_seg.setdefault(i, []).append((f0, f1, int(round((t - t_first) * sample_rate))))
+        out = np.zeros(0, np.float32)
+        for i in sorted(by_seg):
+            dec = self._decode(segs[i]["file"], sample_rate)
+            r = sample_rate / segs[i]["sample_rate"]
+            seg_pieces = [
+                (k, dec[int(round(f0 * r)):None if f1 is None else int(round(f1 * r))])
+                for f0, f1, k in by_seg[i]
+            ]
+            seg_end = max(k + len(x) for k, x in seg_pieces)
+            if seg_end > len(out):
+                grown = np.zeros(seg_end, np.float32)
+                grown[:len(out)] = out
+                out = grown
+            for k, x in seg_pieces:
+                out[k:k + len(x)] = x
+            del dec, seg_pieces
         return t_first, out
 
     def _decode(self, file: str, sample_rate: int) -> np.ndarray:

@@ -435,3 +435,56 @@ def test_trans_ar1_matches_dense_forward_backward_smooth_upto_and_viterbi():
     v_fast = hmm.viterbi(log_b, trans, prior)
     v_ref = hmm.viterbi(log_b, lambda t: trans(t).toarray(), prior)
     assert np.array_equal(v_fast, v_ref)
+
+
+def test_chunked_band_db_matches_direct():
+    from scipy import signal
+    from features.frames import band_db, per_second
+
+    rng = np.random.default_rng(21)
+    fs, band = 200, (10.0, 45.0)
+    sos = signal.butter(4, band, btype="band", fs=fs, output="sos")
+    for n, T in ((150 * fs, 150), (145 * fs + 73, 150)):
+        x = rng.normal(size=n).astype(np.float32)
+        ref = 10 * np.log10(per_second(signal.sosfilt(sos, x) ** 2, fs, T) + 1e-16)
+        got = band_db(x, fs, band, T, chunk_s=40)
+        assert np.allclose(got, ref, atol=1e-12)
+
+
+def test_chunked_subtract_background_matches_reference():
+    rng = np.random.default_rng(22)
+    T, F = 600, 16
+    spec = rng.uniform(0.0, 20.0, (T, F)).astype(np.float16)
+    window, gap, stat = comb.BACKGROUND["tone_spec"]
+    got = comb.subtract_background(spec, window, gap, stat)
+    e = np.maximum(10 ** (spec.astype(np.float32) / 10) - 1, 0)
+    hi = np.maximum(np.arange(T) - gap + 1, 0)
+    lo = np.maximum(hi - window, 0)
+    bg = np.zeros_like(e)
+    for t in range(gap, T):
+        bg[t] = np.percentile(e[lo[t]:hi[t]], 80.0, axis=0)
+    ref = (10 * np.log10(1 + np.maximum(e - bg, 0))).astype(np.float16)
+    assert np.allclose(got, ref, atol=2e-2, rtol=1e-3)
+
+
+def test_streaming_comb_fit_matches_single_recording():
+    rng = np.random.default_rng(23)
+    f = np.arange(0, 600, 2.0)
+    n1, n2, n3 = 180, 150, 40
+    v1 = rng.uniform(1.0, 25.0, n1)
+    v2 = rng.uniform(1.0, 25.0, n2)
+    v3 = np.zeros(n3)
+    specs = []
+    for v in (v1, v2, v3):
+        s = rng.uniform(0.0, 3.0, (len(v), len(f))).astype(np.float16)
+        idx = np.clip(np.round(15.0 * v / 2.0).astype(int), 1, len(f) - 1)
+        s[np.arange(len(v)), idx] = 18.0
+        specs.append(s)
+    masks = [np.ones(n1, bool), np.ones(n2, bool), np.zeros(n3, bool)]
+    p_stream = comb.fit(specs, f, [v1, v2, v3], masks, (10.0, 22.0), 0.2)
+    p_single = comb.fit([np.concatenate(specs[:2]).astype(np.float32)], f,
+                        [np.concatenate([v1, v2])], [np.ones(n1 + n2, bool)], (10.0, 22.0), 0.2)
+    assert p_stream is not None and p_single is not None
+    assert p_stream["n_frames"] == p_single["n_frames"]
+    assert np.allclose(p_stream["ratios"], p_single["ratios"], atol=1e-9)
+    assert p_stream["llr"] == p_single["llr"]

@@ -9,8 +9,9 @@
     python -m pipeline --jobs N        # N recordings / folds at once (default: one per core; 1: no workers)
 
 Missing features are built N recordings at a time, then the folds run N at a time, in worker
-processes (common/parallel.py). Each fold's worker loads every labelled recording's features
-and labels once, so memory grows with --jobs. Each worker's numpy is held to one thread so the
+processes (common/parallel.py). Each fold's worker loads the lightweight per-frame features
+and labels, while the steady-removed spectra are memory-mapped read-only so every worker
+shares one physical copy. Each worker's numpy and Polars are held to one thread so the
 workers don't fight over the cores. The output (printed lines, tables, files) is the same as
 a serial run's, in the same order.
 
@@ -112,7 +113,9 @@ def _init_worker(ids):
     global _F, _L
     _F = {}
     for rid in ids:
-        f = frames.load(rid, check=False)
+        # Raw tone_spec/accel_spec are unused once steady-removed spectra are mmap'd
+        # (ride_view loads accel_spec on demand only when writing accel.bin).
+        f = frames.load(rid, check=False, exclude=("tone_spec", "accel_spec"))
         comb.preload_steady(f, rid)
         _F[rid] = f
     _L = {rid: frame_labels(rid) for rid in ids}
@@ -176,7 +179,7 @@ def main():
     L = {rid: frame_labels(rid) for rid in ids}
 
     if args.final:
-        F = {rid: frames.load(rid, check=False) for rid in ids}
+        F = {rid: frames.load(rid, check=False, exclude=("tone_spec", "accel_spec")) for rid in ids}
         for rid, f in F.items():
             comb.preload_steady(f, rid)
         p = fit.fit([F[i] for i in ids], [L[i] for i in ids])
@@ -194,7 +197,7 @@ def main():
     else:
         F_all = []
         for rid in ids:
-            f = frames.load(rid, check=False)
+            f = frames.load(rid, check=False, exclude=("tone_spec", "accel_spec"))
             comb.preload_steady(f, rid)
             F_all.append(f)
         comb_view.export(F_all, [L[i] for i in ids], run)

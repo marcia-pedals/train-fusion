@@ -119,7 +119,9 @@ def aligned_audio(rec: Recording) -> np.ndarray:
     t_first, x = rec.audio(FS)
     x = np.asarray(x)
     shift = int(round(t_first * FS))
-    return np.r_[np.zeros(shift, np.float32), x] if shift >= 0 else x[-shift:]
+    if shift > 0:
+        return np.r_[np.zeros(shift, np.float32), x]
+    return x[-shift:] if shift < 0 else x
 
 
 def uniform_imu(t, x):
@@ -137,10 +139,29 @@ def per_second(values, per_s, T, how=np.mean):
     return how(v.reshape(T, per_s, *v.shape[1:]), axis=1)
 
 
-def band_db(x, fs, band, T):
+def band_db(x, fs, band, T, chunk_s: int = 60):
     sos = signal.butter(4, band, btype="band", fs=fs, output="sos")
-    y = signal.sosfilt(sos, x) ** 2  # causal
-    return 10 * np.log10(per_second(y, fs, T) + 1e-16)
+    zi = np.zeros((sos.shape[0], 2), dtype=np.float64)
+    n_have = min(len(x), T * fs)
+    mean_p = np.empty(T, dtype=np.float64)
+    last_y = 0.0
+    step = chunk_s * fs
+    s = 0
+    for pos in range(0, n_have, step):
+        y, zi = signal.sosfilt(sos, x[pos:min(pos + step, n_have)], zi=zi)  # causal
+        y *= y
+        last_y = float(y[-1])
+        full = len(y) // fs
+        if full:
+            mean_p[s:s + full] = y[:full * fs].reshape(full, fs).mean(axis=1)
+            s += full
+        rem = len(y) - full * fs
+        if rem:
+            mean_p[s] = (float(y[full * fs:].sum()) + (fs - rem) * last_y) / fs
+            s += 1
+    if s < T:
+        mean_p[s:] = last_y
+    return 10 * np.log10(mean_p + 1e-16)
 
 
 def whole_bias(g: np.ndarray) -> np.ndarray:
@@ -218,38 +239,68 @@ def gyro_frame(a: np.ndarray, rate: np.ndarray, T: int) -> tuple[np.ndarray, np.
     return per_second(quat_rotate(q, a[:n]), IMU_FS, T), q[mid]
 
 
-def extract(rec: Recording, x: np.ndarray | None = None) -> dict:
-    """x: the recording's aligned_audio(), if already decoded."""
-    T = int(rec.duration // DT)
+def _extract_audio(x: np.ndarray, T: int) -> dict:
     out = {}
-    x = aligned_audio(rec) if x is None else x
 
-    f, db = spectrogram_db(x, FS, CHIME_NWIN, CHIME_HOP)
-    frame_of = ((np.arange(db.shape[1]) * CHIME_HOP + CHIME_NWIN / 2) / FS).astype(int)
-    for name, partials in CHIME_PARTIALS.items():
-        prom = np.array([band_prominence(db, f, fc) for fc in partials])
-        on = (prom > CHIME_DB).sum(axis=0) >= CHIME_MIN_PARTIALS
-        if CHIME_VETO[name] and on.any():
-            hit = np.flatnonzero(on)
-            sub = db[:, hit]
-            on[hit] &= ~np.all([band_prominence(sub, f, fc) > CHIME_DB for fc in CHIME_VETO[name]], axis=0)
-        if CHIME_FUNDAMENTAL[name] and on.any():
-            hit = np.flatnonzero(on)
-            on[hit] &= band_prominence(db[:, hit], f, CHIME_FUNDAMENTAL[name]) > CHIME_FUNDAMENTAL_DB
-        frac = np.bincount(frame_of, on, minlength=T)[:T] / np.maximum(np.bincount(frame_of, minlength=T)[:T], 1)
-        out[f"{name}_chime"] = frac.astype(np.float32)
+    n_chime = max(0, (len(x) - CHIME_NWIN) // CHIME_HOP + 1)
+    counts = np.zeros(T, np.int64)
+    hits = {name: np.zeros(T, np.int64) for name in CHIME_PARTIALS}
+    chunk_chime = 4096  # ~65 s (~35 MB scratch instead of ~2.5 GB for a full recording)
+    for i0 in range(0, n_chime, chunk_chime):
+        i1 = min(i0 + chunk_chime, n_chime)
+        seg = x[i0 * CHIME_HOP:(i1 - 1) * CHIME_HOP + CHIME_NWIN]
+        f, db = spectrogram_db(seg, FS, CHIME_NWIN, CHIME_HOP)
+        frame_of = ((np.arange(i0, i1) * CHIME_HOP + CHIME_NWIN / 2) / FS).astype(int)
+        counts += np.bincount(frame_of, minlength=T)[:T]
+        for name, partials in CHIME_PARTIALS.items():
+            prom = np.array([band_prominence(db, f, fc) for fc in partials])
+            on = (prom > CHIME_DB).sum(axis=0) >= CHIME_MIN_PARTIALS
+            if CHIME_VETO[name] and on.any():
+                hit = np.flatnonzero(on)
+                sub = db[:, hit]
+                on[hit] &= ~np.all([band_prominence(sub, f, fc) > CHIME_DB for fc in CHIME_VETO[name]], axis=0)
+            if CHIME_FUNDAMENTAL[name] and on.any():
+                hit = np.flatnonzero(on)
+                on[hit] &= band_prominence(db[:, hit], f, CHIME_FUNDAMENTAL[name]) > CHIME_FUNDAMENTAL_DB
+            hits[name] += np.bincount(frame_of[on], minlength=T)[:T]
+    for name in CHIME_PARTIALS:
+        out[f"{name}_chime"] = (hits[name] / np.maximum(counts, 1)).astype(np.float32)
 
-    f, db = spectrogram_db(x, FS, TONE_NWIN, TONE_HOP, TONE_NFFT)
-    keep = f <= TONE_FMAX
-    prom = line_prominence(db[keep], f[keep], TONE_BG_HZ)
-    prom = ndimage.maximum_filter1d(prom, 2 * TONE_POOL_BINS + 1, axis=0)
-    out["tone_spec"] = per_second(prom.T, FS // TONE_HOP, T).astype(np.float16)
-    out["tone_f"] = f[keep]
+    sub_per_s = FS // TONE_HOP
+    n_tone = max(0, (len(x) - TONE_NWIN) // TONE_HOP + 1)
+    n_need = T * sub_per_s
+    n_use = min(n_tone, n_need)
+    f_all = np.fft.rfftfreq(TONE_NFFT, 1.0 / FS)
+    keep = f_all <= TONE_FMAX
+    tone_f = f_all[keep]
+    tone_spec = np.empty((T, len(tone_f)), dtype=np.float16)
+    chunk_tone = 64 * sub_per_s  # 64 s
+    for i0 in range(0, n_use, chunk_tone):
+        i1 = min(i0 + chunk_tone, n_use)
+        seg = x[i0 * TONE_HOP:(i1 - 1) * TONE_HOP + TONE_NWIN]
+        f, db = spectrogram_db(seg, FS, TONE_NWIN, TONE_HOP, TONE_NFFT)
+        tone_f = f[keep]
+        prom = line_prominence(db[keep], tone_f, TONE_BG_HZ)
+        prom = ndimage.maximum_filter1d(prom, 2 * TONE_POOL_BINS + 1, axis=0)
+        pT = prom.T
+        if i1 == n_use and n_use < n_need:
+            pT = np.r_[pT, np.repeat(pT[-1:], n_need - n_use, axis=0)]
+        s0 = i0 // sub_per_s
+        s1 = s0 + len(pT) // sub_per_s
+        tone_spec[s0:s1] = pT.reshape(s1 - s0, sub_per_s, len(tone_f)).mean(axis=1).astype(np.float16)
+    out["tone_spec"] = tone_spec
+    out["tone_f"] = tone_f
     out["rumble_db"] = band_db(x, FS, RUMBLE_BAND, T).astype(np.float32)
+    return out
 
+
+def _extract_imu(rec: Recording, T: int) -> dict:
+    out = {}
     ta, a = rec.accel
     tg, g = rec.gyro
     a, g = uniform_imu(ta, a), uniform_imu(tg, g)
+    rec.__dict__.pop("accel", None)
+    rec.__dict__.pop("gyro", None)
     mag = np.linalg.norm(a, axis=1)
     # 5.12 s windows centred on each frame's middle
     pad = ACC_NWIN // 2 - IMU_FS // 2
@@ -288,6 +339,15 @@ def extract(rec: Recording, x: np.ndarray | None = None) -> dict:
             q = q * [-1, -1, -1, 1]
         out["att_q"] = q.astype(np.float32)
         out["mag_accuracy"] = np.rint(dm["mag_accuracy"][i]).astype(np.int8)
+        rec.__dict__.pop("device_motion", None)
+    return out
+
+
+def extract(rec: Recording, x: np.ndarray | None = None) -> dict:
+    """x: the recording's aligned_audio(), if already decoded."""
+    T = int(rec.duration // DT)
+    out = _extract_audio(aligned_audio(rec) if x is None else x, T)
+    out.update(_extract_imu(rec, T))
     for k, v in out.items():
         assert k.endswith("_f") or len(v) == T, (k, v.shape, T)
     return out
@@ -300,16 +360,23 @@ def path(rid: str) -> Path:
 def build(rid: str, recompute: bool = False) -> None:
     """Write what is drawn from the recording itself, where it isn't there yet: its frames
     (when missing, or `recompute`) and the viewer's audio spectrogram (spectrogram.py; also
-    when drawn with other settings). The audio is decoded once for both."""
+    when drawn with other settings). The audio is decoded once for both, and freed before
+    the IMU streams are loaded."""
     need_frames, need_spec = _needs(rid, recompute)
     if not (need_frames or need_spec):
         return
     rec = Recording(rid)
     x = aligned_audio(rec)
-    if need_frames:
-        np.savez_compressed(path(rid), **extract(rec, x), _version=np.int32(FRAMES_VERSION))
     if need_spec:
         spectrogram.write(rid, x, FS)
+    if need_frames:
+        T = int(rec.duration // DT)
+        out = _extract_audio(x, T)
+        del x
+        out.update(_extract_imu(rec, T))
+        for k, v in out.items():
+            assert k.endswith("_f") or len(v) == T, (k, v.shape, T)
+        np.savez_compressed(path(rid), **out, _version=np.int32(FRAMES_VERSION))
 
 
 def _needs(rid: str, recompute: bool) -> tuple[bool, bool]:
@@ -345,12 +412,19 @@ def build_all(ids, recompute: bool = False, jobs: int = 1) -> None:
             print(f"  {rid}", flush=True)
 
 
-def load(rid: str, check: bool = True) -> dict:
+def load(rid: str, check: bool = True, exclude: tuple[str, ...] = ()) -> dict:
     """A recording's frames, built first if they (or its spectrogram) aren't there yet."""
     if check:
         build(rid)
+    skip = set(exclude) | {"_version"}
     with np.load(path(rid)) as z:
-        return {k: z[k] for k in z.files if k != "_version"}
+        return {k: z[k] for k in z.files if k not in skip}
+
+
+def load_array(rid: str, key: str) -> np.ndarray:
+    """Load one array from a recording's cached frames."""
+    with np.load(path(rid)) as z:
+        return z[key]
 
 
 def main():
