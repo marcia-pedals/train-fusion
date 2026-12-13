@@ -12,6 +12,7 @@ const PAGES = [
   {page: "legs", label: "Legs"},
   {page: "leg-errors", label: "Leg errors"},
   {page: "dynamics", label: "Train dynamics"},
+  {page: "geometry", label: "Spatial geometry"},
 ] as const;
 
 export type Page = (typeof PAGES)[number]["page"];
