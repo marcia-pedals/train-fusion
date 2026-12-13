@@ -135,14 +135,23 @@ def _comb_u8(ll: np.ndarray) -> np.ndarray:
     return np.round(128 + 127 * np.clip(x / COMB_LL_MAX, -1, 1)).astype(np.uint8)
 
 
-def _levels(p: dict, f: dict) -> dict:
+def _levels(p: dict, f: dict, rumble_offset: float | None = None,
+            rumble_offset_live: np.ndarray | None = None) -> dict:
     """The level measurements and the curves the model expects them on (model/emissions.py
     _level_ll): per curve the speed knots, mean level at each, sd and the weight its
     log-likelihood gets; None where the training data had too little for one."""
     curve = lambda q: q and {k: q[k] for k in ("knots", "mean", "sd", "weight")}
     lv = p["level"]
+    rumble_curve = curve(lv["rumble"])
+    if rumble_curve and rumble_offset is not None:
+        rumble_curve = {**rumble_curve, "mean": [round(m + rumble_offset, 3) for m in rumble_curve["mean"]]}
+    rumble_out: dict = {"x": _r(f["rumble_db"], 2), "curve": rumble_curve}
+    if rumble_offset is not None:
+        rumble_out["offset"] = round(float(rumble_offset), 2)
+    if rumble_offset_live is not None:
+        rumble_out["offset_live"] = _r(rumble_offset_live, 2)
     return {
-        "rumble": {"x": _r(f["rumble_db"], 2), "curve": curve(lv["rumble"])},
+        "rumble": rumble_out,
         **{band: {"x": _r(f["vib_db"][:, i], 2),
                   "curves": {name: curve(lv.get(f"{band}/{name}")) for name in ("resting", "held")}}
            for i, band in enumerate(("vib_low", "vib_high"))},
@@ -204,7 +213,7 @@ def export(rid: str, p: dict, res: Result, f: dict, lab: FrameLabels, stops: lis
         "speed_post": {"filt": "speed_filt.bin", "smooth": "speed_smooth.bin", "bins": states.N_V + 1,
                        "dv": states.DV},
         "comb": {"tone": "comb_tone.bin", "wheel": "comb_wheel.bin", "ll_max": COMB_LL_MAX},
-        "levels": _levels(p, f),
+        "levels": _levels(p, f, res.rumble_offset, res.rumble_offset_live),
         "phone_states": list(phone_state.STATES),
         "mode_names": MODE_NAMES,
         "regime_names": list(states.REGIMES),

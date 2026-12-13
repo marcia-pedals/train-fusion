@@ -23,6 +23,15 @@ P_RESUME = 0.01  # per s: pulling away again without the doors having opened (si
 P_REOPEN = 0.002  # per s: doors re-opening after they closed
 ACCEL_OUTLIER = (0.05, 1.0)  # share and sd (m/s^2) of readings that aren't the train (a nudge)
 LEVEL_OUTLIER, LEVEL_FLOOR = 0.1, 0.1  # share of such levels; their density relative to the peak
+# Per-recording rumble gain offset (dB): different phones and mic modes differ by ~10 dB, and
+# seats/pockets by several dB. Fitted relative to standing (mu(0) = 0); estimated per recording
+# in infer.py (robustly for smoothing, causally via RumbleLive for filtering).
+RUMBLE_OFFSET_MAX_SD = 2.0  # hindsight: max posterior sd of mu(v) (dB) for a frame to vote on offset
+RUMBLE_OFFSET_MIN_FRAMES = 5
+RUMBLE_LIVE_INIT_N = 5  # causal: confident frames before the offset locks on
+RUMBLE_LIVE_MAX_W = 120.0  # causal: cap on accumulated weight (~2 min) so mid-ride shifts adapt
+RUMBLE_LIVE_MAX_SD = 1.5  # causal: max posterior sd of mu(v) (dB) to update the offset
+RUMBLE_LIVE_INIT_SD = 2.5  # causal: initial offset uncertainty (dB), shrinks as weight accumulates
 # per s: from any state straight into the door-open chime. The model has no idea of "not
 # on the train", and what it hears on a platform can look like a moving train (steady
 # platform tones sit where the motor tone is at 36 m/s), from which no braking curve
@@ -36,11 +45,27 @@ P_REANCHOR = 1e-6
 N_ST = states.N_STOPPED
 
 
-def _level_ll(q: dict, x: np.ndarray) -> np.ndarray:
-    """[T, N] weighted Gaussian log-likelihood of a level measurement per state."""
+def _level_speed_mu(q: dict) -> np.ndarray:
+    """[1 + N_V] expected level (dB) at standing (index 0) and each moving speed."""
     knots, mean = np.asarray(q["knots"]), np.asarray(q["mean"])
-    mu = np.r_[mean[0], np.interp(states.V_MOVING, knots[1:], mean[1:])]
-    z2 = ((x[:, None] - mu[None, :]) / q["sd"]) ** 2
+    return np.r_[mean[0], np.interp(states.V_MOVING, knots[1:], mean[1:])]
+
+
+def level_mu(q: dict) -> np.ndarray:
+    """[N] expected level (dB) in each HMM state."""
+    m = _level_speed_mu(q)
+    out = np.empty(states.N)
+    out[:N_ST] = m[0]
+    out[N_ST:] = states.over_regimes(m[1:])
+    return out
+
+
+def _level_ll(q: dict, x: np.ndarray, offset: float | np.ndarray = 0.0,
+              sd: float | np.ndarray | None = None) -> np.ndarray:
+    """[T, N] weighted Gaussian log-likelihood of a level measurement per state."""
+    mu = _level_speed_mu(q)
+    s = q["sd"] if sd is None else (np.asarray(sd)[:, None] if np.ndim(sd) else sd)
+    z2 = (((x - offset)[:, None] - mu[None, :]) / s) ** 2
     # a Gaussian plus a flat floor: a level that fits no speed (a voice, a passing train,
     # the phone being handled) then says nothing, instead of forcing the least bad speed
     ll = q["weight"] * np.log((1 - LEVEL_OUTLIER) * np.exp(-0.5 * z2) + LEVEL_OUTLIER * LEVEL_FLOOR)
@@ -48,6 +73,123 @@ def _level_ll(q: dict, x: np.ndarray) -> np.ndarray:
     out[:, :N_ST] = ll[:, :1]
     out[:, N_ST:] = states.over_regimes(ll[:, 1:])
     return out
+
+
+def rumble_ll(q: dict, x: np.ndarray, offset: float | np.ndarray = 0.0,
+              sd: float | np.ndarray | None = None) -> np.ndarray:
+    """[T, N] rumble log-likelihood with a per-recording or per-frame gain `offset` (dB)."""
+    return _level_ll(q, x, offset=offset, sd=sd)
+
+
+DOOR_STATES = (states.idx(OPEN_CHIME), states.idx(OPEN), states.idx(CLOSE_CHIME))
+
+
+def estimate_rumble_offset(q: dict, x: np.ndarray, gamma: np.ndarray,
+                           door_only: bool = False) -> float | None:
+    """Robust per-recording gain offset (dB) maximising the Gaussian+outlier rumble
+    log-likelihood over frames where `gamma` is confident about the expected level mu(v).
+    With `door_only=True` (when no speed sensors were present in Pass 1), only frames inside
+    door cycles (OPEN_CHIME / OPEN / CLOSE_CHIME) vote, avoiding unanchored LONG_WAIT_S spans.
+    Strictly shift-invariant: adding C to `x` shifts the returned offset by exact +C."""
+    mu = level_mu(q)
+    mu_t = gamma @ mu
+    var_t = np.maximum(gamma @ (mu ** 2) - mu_t ** 2, 0.0)
+    ok = np.isfinite(x) & (var_t <= RUMBLE_OFFSET_MAX_SD ** 2)
+    if door_only:
+        ok &= gamma[:, DOOR_STATES].sum(axis=1) > 0.8
+    if ok.sum() < RUMBLE_OFFSET_MIN_FRAMES:
+        return None
+    y = np.asarray(x[ok], float) - mu_t[ok]
+    s2 = q["sd"] ** 2 + var_t[ok]
+    lo, hi = float(np.percentile(y, 5)), float(np.percentile(y, 95))
+    n_grid = max(1, int(np.ceil((hi - lo) / 0.5)) + 1)
+    grid = np.linspace(lo, hi, n_grid)
+    z2 = (y[:, None] - grid[None, :]) ** 2 / s2[:, None]
+    ll = np.log((1 - LEVEL_OUTLIER) * np.exp(-0.5 * z2) + LEVEL_OUTLIER * LEVEL_FLOOR).sum(axis=0)
+    d = float(grid[int(np.argmax(ll))])
+    for _ in range(5):
+        p_core = (1 - LEVEL_OUTLIER) * np.exp(-0.5 * (y - d) ** 2 / s2)
+        w = (p_core / (p_core + LEVEL_OUTLIER * LEVEL_FLOOR)) / s2
+        ws = float(w.sum())
+        if ws <= 0:
+            break
+        d = float((w @ y) / ws)
+    return d
+
+
+class RumbleLive:
+    """Causal per-recording gain offset tracker for `rumble_db`.
+
+    Updated from the rumble-free state posterior (preventing confirmation-bias loops):
+      - Collects the first RUMBLE_LIVE_INIT_N confident observations and locks onto their median.
+      - Thereafter updates with inlier-weighted running mean capped at RUMBLE_LIVE_MAX_W so
+        outliers (voices, bumps) are ignored while slow mid-ride shifts can still adapt.
+      - On a P_REANCHOR jump (e.g. boarding at the first door chime), forgets pre-boarding
+        platform audio.
+      - Emits zero log-likelihood before locking on; once locked, inflates sd by the offset
+        uncertainty and scores `x_t - delta`.
+    """
+
+    def __init__(self, q: dict):
+        self.mu_speed = _level_speed_mu(q)
+        self.mu = level_mu(q)
+        self.mu2 = self.mu ** 2
+        self.sd = float(q["sd"])
+        self.weight = float(q["weight"])
+        self.delta: float | None = None
+        self.w_sum = 0.0
+        self._init: list[float] = []
+        self._out = np.empty(states.N)
+
+    def _offset_var(self) -> float:
+        return (RUMBLE_LIVE_INIT_SD ** 2) / (1.0 + self.w_sum / 20.0)
+
+    def emit(self, x_t: float) -> np.ndarray | float:
+        """[N] log-likelihood for frame t (or 0.0 before locking on), using only past frames."""
+        if self.delta is None or not np.isfinite(x_t):
+            return 0.0
+        sd_eff = np.sqrt(self.sd ** 2 + self._offset_var())
+        z2 = ((float(x_t) - self.delta - self.mu_speed) / sd_eff) ** 2
+        ll = self.weight * np.log((1 - LEVEL_OUTLIER) * np.exp(-0.5 * z2) + LEVEL_OUTLIER * LEVEL_FLOOR)
+        self._out[:N_ST] = ll[0]
+        self._out[N_ST:] = states.over_regimes(ll[1:])
+        return self._out.copy()
+
+    def update(self, x_t: float, post: np.ndarray, door_only: bool = False) -> None:
+        """Fold frame t's rumble reading into the causal offset estimate given a rumble-free
+        state posterior `post`."""
+        if not np.isfinite(x_t):
+            return
+        if door_only and float(post[list(DOOR_STATES)].sum()) <= 0.8:
+            return
+        mu_t = float(post @ self.mu)
+        var_t = max(float(post @ self.mu2) - mu_t * mu_t, 0.0)
+        if var_t > RUMBLE_LIVE_MAX_SD ** 2:
+            return
+        y = float(x_t) - mu_t
+        if self.delta is None:
+            self._init.append(y)
+            if len(self._init) >= RUMBLE_LIVE_INIT_N:
+                self.delta = float(np.median(self._init))
+                self.w_sum = float(RUMBLE_LIVE_INIT_N)
+                self._init.clear()
+            return
+        s2 = self.sd ** 2 + var_t + self._offset_var()
+        p_core = (1 - LEVEL_OUTLIER) * np.exp(-0.5 * (y - self.delta) ** 2 / s2)
+        p_in = p_core / (p_core + LEVEL_OUTLIER * LEVEL_FLOOR)
+        w = min(self.w_sum, RUMBLE_LIVE_MAX_W)
+        self.delta = (w * self.delta + p_in * y) / (w + p_in)
+        self.w_sum = min(w + p_in, RUMBLE_LIVE_MAX_W)
+
+    def forget(self, p_jump: float) -> None:
+        """Discard pre-boarding audio when the HMM re-anchors onto a door-open chime."""
+        keep = max(1.0 - float(p_jump), 0.0)
+        if keep < 0.5:
+            self.delta = None
+            self.w_sum = 0.0
+            self._init.clear()
+        else:
+            self.w_sum *= keep
 
 
 def _relative(ll: np.ndarray) -> np.ndarray:

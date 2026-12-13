@@ -43,7 +43,7 @@ Measurements, all conditionally independent given the state:
 | door-open / door-close chime presence | mode | 3 categories × (in that chime's mode / not) | always |
 | audio line spectrum | speed | `features/comb.py` tables at the motor-tone partials, scaled per second so that it only says *which* speed, never *whether* moving; on the spectrum with its steady lines taken out (`features/README.md`) | always |
 | accelerometer line spectrum | speed | same, wheel-rotation partials; tables per phone state (borrowed from the other state if the training data had none) | phone resting or held |
-| rumble level | speed (0 = standing) | Gaussian around a learned curve, plus a flat floor for levels that fit nothing | always |
+| rumble level | speed (0 = standing) | Gaussian around a learned relative curve (anchored at 0 dB standing), plus a flat floor for levels that fit nothing; per-recording gain offset estimated robustly for smoothing and causally (`RumbleLive`) for filtering | always |
 | vibration levels (2 bands) | speed | same | phone resting (in a hand they measure the hand: on the held curves, fitted, a still hand read like a train at 30 m/s) |
 | along-track acceleration | the speed *change* over the second | Gaussian around Δv, with an outlier share; its sd grows with how fast the phone is turning (0.05 m/s² still, + 0.15 per rad/s); multiplies the transition | always: phone resting, held or handled |
 

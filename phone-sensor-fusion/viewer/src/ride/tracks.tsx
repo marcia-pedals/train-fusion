@@ -41,7 +41,7 @@ export type GroupKey = keyof typeof GROUPS;
 /** Track sets to switch to in one click: the tracks they show (null: all). */
 export const PRESETS: {name: string; on: string[] | null}[] = [
   {name: "All", on: null},
-  {name: "Speed", on: ["comb-tone", "comb-wheel", "rumble", "vib-low", "vib-high", "speed-smooth"]},
+  {name: "Speed", on: ["comb-tone", "comb-wheel", "rumble", "rumble-offset", "vib-low", "vib-high", "speed-smooth"]},
   {name: "Stops", on: ["audio", "mode-label", "mode-filt", "mode-smooth", "mode-path"]},
 ];
 
@@ -194,6 +194,42 @@ export function useTracks(ride: Ride, tiles: RideTiles,
     const phoneCurve = (cs: {resting: LevelCurve | null; held: LevelCurve | null}) => (i: number) =>
       s.phone[i] === 0 ? cs.resting : s.phone[i] === 1 ? cs.held : null;
 
+    // ---- rumble gain offset: causal live tracker vs whole-recording smoothed offset ----
+    const rumbleOffsetTrack = (liveOff: (number | null)[] | undefined, smoothOff: number | null | undefined): Track => {
+      const vals: number[] = [];
+      if (smoothOff != null) vals.push(smoothOff);
+      if (liveOff) for (const v of liveOff) if (v != null) vals.push(v);
+      let lo = vals.length ? Math.min(...vals) : -60;
+      let hi = vals.length ? Math.max(...vals) : -40;
+      const pad = Math.max(2, (hi - lo) * 0.15);
+      lo -= pad;
+      hi += pad;
+      const y = (h: number) => (val: number) => h - 3 - ((val - lo) / (hi - lo)) * (h - 6);
+      const smoothLine = smoothOff != null ? Array.from({length: T}, () => smoothOff) : null;
+      return {
+        key: "rumble-offset", name: "Rumble offset", short: "Rmb off", group: "levels", height: 64,
+        legend: <>
+          {liveOff && <Key color={colors.filt}>live (causal)</Key>}
+          {smoothOff != null && <Key color={colors.smooth} dashed>smoothed</Key>}
+        </>,
+        value: (i) => <>
+          {liveOff && (liveOff[i] != null
+            ? <span>live <b>{liveOff[i]!.toFixed(1)} dB</b></span>
+            : <span className="muted">live not locked</span>)}
+          {smoothOff != null && <span className="muted">smoothed {smoothOff.toFixed(1)} dB</span>}
+        </>,
+        draw: (ctx, w, h, view) => {
+          const yy = y(h);
+          const step = niceStep(hi - lo);
+          const ticks: number[] = [];
+          for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) ticks.push(v);
+          drawGrid(ctx, w, ticks, yy, (v) => (v === ticks[ticks.length - 1] ? `${v} dB` : `${v}`), colors.grid, colors.text);
+          if (smoothLine) drawLine(ctx, w, view, smoothLine, yy, {color: colors.smooth, width: 1.25, dash: [4, 3]});
+          if (liveOff) drawLine(ctx, w, view, liveOff, yy, {color: colors.filt, width: 1.5});
+        },
+      };
+    };
+
     const doorLegend = <>
       <Key color={DOOR_OPEN}>opening starts</Key><Key color={DOOR_OPEN} dashed>opening ends</Key>
       <Key color={DOOR_CLOSE}>closing starts</Key><Key color={DOOR_CLOSE} dashed>closing ends</Key>
@@ -252,6 +288,8 @@ export function useTracks(ride: Ride, tiles: RideTiles,
       combTrack("comb-wheel", "Wheel lines say", "Wheel", ride.combWheel, tiles.combWheel),
       ...(s.open_chime && s.close_chime ? [chimeTrack(s.open_chime, s.close_chime)] : []),
       levelTrack("rumble", "Rumble level", "Rumble", meta.levels.rumble.x, () => meta.levels.rumble.curve),
+      ...(meta.levels.rumble.offset != null || meta.levels.rumble.offset_live
+        ? [rumbleOffsetTrack(meta.levels.rumble.offset_live, meta.levels.rumble.offset)] : []),
       levelTrack("vib-low", "Vibration 2–10 Hz", "Vib lo", meta.levels.vib_low.x, phoneCurve(meta.levels.vib_low.curves)),
       levelTrack("vib-high", "Vibration 10–45 Hz", "Vib hi", meta.levels.vib_high.x, phoneCurve(meta.levels.vib_high.curves)),
       {key: "speed-filt", name: "Speed belief, filtered", short: "Filt", group: "belief", height: 120,

@@ -21,7 +21,7 @@ export interface RideMeta {
   speed_post: {filt: string; smooth: string; bins: number; dv: number};
   comb: {tone: string; wheel: string; ll_max: number};  // same layout as speed_post
   levels: {
-    rumble: {x: (number | null)[]; curve: LevelCurve | null};
+    rumble: {x: (number | null)[]; curve: LevelCurve | null; offset?: number | null; offset_live?: (number | null)[]};
     vib_low: {x: (number | null)[]; curves: {resting: LevelCurve | null; held: LevelCurve | null}};
     vib_high: {x: (number | null)[]; curves: {resting: LevelCurve | null; held: LevelCurve | null}};
   };

@@ -230,3 +230,96 @@ def test_stops_start_at_a_chime_then_are_stands_after_a_leg():
     assert stops(cut, {k: x[:-1] for k, x in f.items()}, False).tolist() == want[:-1] + [T - 2]
     # no chime, no stops
     assert stops(res, {k: np.zeros(T) for k in f}, False).tolist() == []
+
+
+def test_fit_level_per_ride_offset_is_shift_invariant():
+    """fit_level(..., per_ride_offset=True) removes per-ride mic gain offsets, anchors
+    standing (v = 0) at 0 dB, and is invariant to arbitrary per-ride constant shifts."""
+    from labels.frames import FrameLabels
+    from model import fit
+
+    rng = np.random.default_rng(11)
+    true_curve = np.array([0.0, 0.5, 2.0, 4.5, 7.0, 9.0, 10.0, 10.5, 10.5])
+    xs, labels, masks = [], [], []
+    for offset in (-46.0, -58.0, -39.0):
+        v = np.r_[np.zeros(40), np.linspace(1.0, 35.0, 200), np.zeros(40)]
+        T = len(v)
+        mu = np.r_[true_curve[0], np.interp(v[v > 0], fit.LEVEL_V_KNOTS[1:], true_curve[1:])]
+        mu_full = np.where(v == 0, true_curve[0], 0.0)
+        mu_full[v > 0] = np.interp(v[v > 0], fit.LEVEL_V_KNOTS[1:], true_curve[1:])
+        xs.append(offset + mu_full + rng.normal(0, 1.0, T))
+        labels.append(FrameLabels(v=v, confident=np.ones(T, bool), mode=np.zeros(T, int),
+                                  on_train=np.ones(T, int), phone=np.zeros(T, int),
+                                  leg=np.full(T, ""), source=np.full(T, "")))
+        masks.append(np.ones(T, bool))
+    q0 = fit.fit_level(xs, labels, masks, per_ride_offset=True)
+    assert q0["mean"][0] == 0.0
+    assert np.allclose(q0["mean"], true_curve, atol=0.6)
+    assert q0["sd"] < 1.5  # within-ride sd, not inflated by the 19 dB spread across rides
+    # Arbitrary per-ride shifts leave the fitted parameters identical
+    q1 = fit.fit_level([xs[0] + 17.3, xs[1] - 24.5, xs[2] + 3.1], labels, masks, per_ride_offset=True)
+    assert q1 == q0
+
+
+def test_estimate_rumble_offset_recovers_shift_and_ignores_outliers():
+    rng = np.random.default_rng(12)
+    q = {"knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
+         "mean": [0.0, -1.5, 0.8, 3.3, 6.4, 8.7, 9.2, 10.3, 10.2],
+         "sd": 2.6, "weight": 0.037}
+    T = 200
+    gamma = np.zeros((T, states.N))
+    # 50 standing (OPEN) frames, 150 cruising at 30 m/s
+    open_st = states.idx(3)  # OPEN
+    cruise_st = states.moving(states.COASTING, int(round(30.0 / states.DV)) - 1)
+    gamma[:50, open_st] = 1.0
+    gamma[50:, cruise_st] = 1.0
+    mu = gamma @ emissions.level_mu(q)
+    true_off = -57.2
+    x = true_off + mu + rng.normal(0, 1.0, T)
+    # Corrupt 20% of frames with platform silence (-18 dB) and loud voices (+15 dB)
+    x[10:30] -= 18.0
+    x[100:120] += 15.0
+    est0 = emissions.estimate_rumble_offset(q, x, gamma)
+    assert abs(est0 - true_off) < 0.3
+    est1 = emissions.estimate_rumble_offset(q, x - 12.5, gamma)
+    assert np.isclose(est1 - est0, -12.5, atol=1e-10)
+    # door_only=True ignores non-door frames (e.g. unanchored POST spans)
+    gamma_post = np.zeros((T, states.N))
+    gamma_post[:20, open_st] = 1.0
+    gamma_post[20:, states.idx(5)] = 1.0  # POST
+    x_post = np.r_[np.full(20, -55.0), np.full(T - 20, -45.0)]
+    assert np.isclose(emissions.estimate_rumble_offset(q, x_post, gamma_post, door_only=True), -55.0, atol=1e-6)
+
+
+def test_rumble_live_is_causal_shift_invariant_and_forgets_platform():
+    q = {"knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
+         "mean": [0.0, -1.5, 0.8, 3.3, 6.4, 8.7, 9.2, 10.3, 10.2],
+         "sd": 2.6, "weight": 0.037}
+    open_post = np.zeros(states.N); open_post[states.idx(3)] = 1.0
+    cruise_post = np.zeros(states.N); cruise_post[states.moving(states.COASTING, int(round(30.0 / states.DV)) - 1)] = 1.0
+
+    t0, t1 = emissions.RumbleLive(q), emissions.RumbleLive(q)
+    shift = -14.3
+    # Platform frames before boarding -> then forget(1.0) on first chime
+    for x in [-66.0] * 10:
+        t0.update(x, open_post)
+        t1.update(x + shift, open_post)
+    assert t0.delta is not None and abs(t0.delta - (-66.0)) < 1e-9
+    t0.forget(1.0); t1.forget(1.0)
+    assert t0.delta is None and t0.emit(-55.0) == 0.0
+
+    # Boarding frames (with one loud voice burst during init): median ignores the burst
+    boarding = [-56.0, -55.8, -35.0, -56.2, -55.9]
+    for i, x in enumerate(boarding):
+        assert t0.emit(x) == 0.0  # still uninitialised until INIT_N frames seen
+        t0.update(x, open_post)
+        t1.update(x + shift, open_post)
+    assert t0.delta is not None and abs(t0.delta - (-55.9)) < 0.2
+    # Exact shift invariance on emissions during cruise
+    e0 = t0.emit(-45.7)
+    e1 = t1.emit(-45.7 + shift)
+    assert np.allclose(e0, e1, atol=1e-12)
+    # Outlier cruise frame (+20 dB burst) barely moves delta
+    prev_d = t0.delta
+    t0.update(-25.0, cruise_post)
+    assert abs(t0.delta - prev_d) < 0.05

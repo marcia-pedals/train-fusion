@@ -89,28 +89,48 @@ def _runs(mask):
     return list(zip(edges[::2], edges[1::2]))
 
 
-def fit_level(xs: list[np.ndarray], labels: list[FrameLabels], masks: list[np.ndarray]) -> dict | None:
-    """x ~ N(mean(v), sd): mean piecewise linear over LEVEL_V_KNOTS (knot 0 = standing)."""
-    x = np.concatenate(xs)
-    v = np.concatenate([l.v for l in labels])
-    ok = np.concatenate([m & l.confident & np.isfinite(l.v) for m, l in zip(masks, labels)]) & np.isfinite(x)
-    if ok.sum() < 10 * MIN_LEVEL_FRAMES or (ok & (v == 0)).sum() < MIN_LEVEL_FRAMES:
-        return None
+def fit_level(xs: list[np.ndarray], labels: list[FrameLabels], masks: list[np.ndarray],
+              per_ride_offset: bool = False) -> dict | None:
+    """x ~ N(mean(v), sd): mean piecewise linear over LEVEL_V_KNOTS (knot 0 = standing).
+    With `per_ride_offset=True`, each recording has its own scalar offset (for gain-dependent
+    measurements like audio rumble), and `mean` is anchored at 0 for standing (v = 0)."""
     knots = LEVEL_V_KNOTS
-    k = np.where(v == 0, 0, 1 + np.digitize(v, (knots[1:-1] + knots[2:]) / 2))  # nearest moving knot
-    means = np.full(len(knots), np.nan)
-    for j in range(len(knots)):
-        m = ok & (k == j)
-        if m.sum() >= MIN_LEVEL_FRAMES:
-            means[j] = np.median(x[m])
-    good = np.isfinite(means)
-    means = np.interp(knots, knots[good], means[good])
+    oks = [m & l.confident & np.isfinite(l.v) & np.isfinite(x) for x, m, l in zip(xs, masks, labels)]
+    ks = [np.where(l.v == 0, 0, 1 + np.digitize(l.v, (knots[1:-1] + knots[2:]) / 2)) for l in labels]
+    ok = np.concatenate(oks)
+    k = np.concatenate(ks)
+    if ok.sum() < 10 * MIN_LEVEL_FRAMES or (ok & (k == 0)).sum() < MIN_LEVEL_FRAMES:
+        return None
+    if per_ride_offset:
+        deltas = np.array([float(np.median(x[o])) if o.any() else 0.0 for x, o in zip(xs, oks)])
+        for _ in range(8):
+            x = np.concatenate([xx - d for xx, d in zip(xs, deltas)])
+            means = np.full(len(knots), np.nan)
+            for j in range(len(knots)):
+                m = ok & (k == j)
+                if m.sum() >= MIN_LEVEL_FRAMES:
+                    means[j] = np.median(x[m])
+            good = np.isfinite(means)
+            means = np.interp(knots, knots[good], means[good])
+            means = means - means[0]
+            for i, (xx, o, ki) in enumerate(zip(xs, oks, ks)):
+                if o.any():
+                    deltas[i] = float(np.median(xx[o] - means[ki[o]]))
+        x = np.concatenate([xx - d for xx, d in zip(xs, deltas)])
+    else:
+        x = np.concatenate(xs)
+        means = np.full(len(knots), np.nan)
+        for j in range(len(knots)):
+            m = ok & (k == j)
+            if m.sum() >= MIN_LEVEL_FRAMES:
+                means[j] = np.median(x[m])
+        good = np.isfinite(means)
+        means = np.interp(knots, knots[good], means[good])
     res = x - means[k]
     sd = float(1.4826 * np.median(np.abs(res[ok] - np.median(res[ok]))))
     res_runs, at = [], 0
-    for xx, m, l in zip(xs, masks, labels):
-        full_ok = ok[at:at + len(xx)]
-        for a, b in _runs(full_ok):
+    for xx, o in zip(xs, oks):
+        for a, b in _runs(o):
             res_runs.append(res[at + a:at + b])
         at += len(xx)
     tau = _autocorr_time(res_runs)
@@ -391,7 +411,8 @@ def fit(frames: list[dict], labels: list[FrameLabels]) -> dict:
                   for name, masks in (("resting", rest), ("held", held))}
     p["chime"] = {"open": fit_chime([f["open_chime"] for f in frames], labels, OPEN_CHIME),
                   "close": fit_chime([f["close_chime"] for f in frames], labels, CLOSE_CHIME)}
-    p["level"] = {"rumble": fit_level([f["rumble_db"] for f in frames], labels, [np.ones(len(l.v), bool) for l in labels])}
+    p["level"] = {"rumble": fit_level([f["rumble_db"] for f in frames], labels,
+                                      [np.ones(len(l.v), bool) for l in labels], per_ride_offset=True)}
     # vibration only for a resting phone: in a hand it measures the hand (a still hand
     # reads like a train at 30 m/s on the held curves, which barely change with speed)
     for i, band in enumerate(("vib_low", "vib_high")):
