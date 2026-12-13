@@ -160,8 +160,46 @@ def test_comb_recovers_a_planted_partial():
     assert np.mean(np.abs(grid[ll[fast].argmax(axis=1)] - v[fast]) < 0.5) > 0.95
 
 
+def test_comb_fits_joint_2d_table_for_colliding_wheel_and_wheelbase():
+    rng = np.random.default_rng(7)
+    f = np.arange(0.0, 50.0, 0.05)
+    v = np.r_[np.linspace(10, 35, 250), np.linspace(35, 10, 250)]
+
+    def make_ride(r_1x_list):
+        spec = rng.gamma(1.5, 0.5, size=(len(v), len(f))).astype(np.float32)
+        for t, vt in enumerate(v):
+            for r, amp in [(r, 12.0) for r in r_1x_list] + [(0.70, 8.0), (1.05, 7.0)]:
+                k = int(round(r * vt / 0.05))
+                if 1 <= k < len(f) - 1:
+                    spec[t, k - 1:k + 2] += amp
+        return spec
+
+    # Mix of wheel-only (0.35), wheelbase-only (0.37), and both-present rides
+    specs = [make_ride([0.35]), make_ride([0.37]), make_ride([0.37]), make_ride([0.35, 0.37])]
+    vs = [v] * len(specs)
+    masks = [np.ones(len(v), bool) for _ in specs]
+    p = comb.fit(specs, f, vs, masks, ratio_range=(0.2, 1.38), ratio_step=0.0025,
+                 peak_prominence=0.55, max_partials=6, joint_wheel_1x=True)
+    assert p is not None and len(p.get("joints", [])) == 1
+    j = p["joints"][0]
+    assert abs(j["r1"] - 0.35) < 0.005
+    assert abs(j["r2"] - 0.37) < 0.005
+    tbl = np.asarray(j["llr"])
+    assert tbl.shape == (len(comb.V_EDGES) + 1, len(comb.Z2_EDGES) + 1, len(comb.Z2_EDGES) + 1)
+    # 2-D isotonic monotonicity along both prominence axes in every speed band
+    assert (np.diff(tbl, axis=1) >= -1e-2).all() and (np.diff(tbl, axis=2) >= -1e-2).all()
+    grid = np.arange(1, 152) * 0.25
+    for spec in (specs[0], specs[1], specs[3]):
+        ll = comb.apply(p, spec, f, grid)
+        fast = v > 15
+        assert np.mean(np.abs(grid[ll[fast].argmax(axis=1)] - v[fast]) < 0.5) > 0.95
+
+
 def test_isotonic():
     assert np.allclose(comb._isotonic(np.array([1.0, 3.0, 2.0, 4.0]), np.ones(4)), [1, 2.5, 2.5, 4])
+    y = np.array([[1.0, 3.0, 2.0], [4.0, 2.0, 5.0]])
+    z = comb._isotonic_2d(y, np.ones_like(y))
+    assert (np.diff(z, axis=0) >= -1e-5).all() and (np.diff(z, axis=1) >= -1e-5).all()
 
 
 def test_line_prominence_matches_ndimage_median():

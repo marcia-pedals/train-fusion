@@ -29,13 +29,19 @@ from scipy import ndimage, signal
 from common import parallel, paths
 
 Z_EDGES = np.arange(0.0, 24.1, 2.0)  # dB bins of line prominence (plus one below, one above)
+Z2_EDGES = np.array([0.0, 3.0, 6.0, 10.0, 15.0])  # coarser 6-bin prominence grid for 2-D joint tables
 V_EDGES = np.array([5.0, 10.0, 15.0, 20.0, 25.0, 30.0])  # m/s bands (plus below / above)
 DETUNE = np.array([0.62, 0.71, 0.8, 0.88, 1.13, 1.21, 1.33, 1.46])
 MIN_V = 1.0  # labelled speeds below this aren't used
 PEAK_MIN_V = 8.0  # the ratio spectrum is averaged over frames faster than this
 PEAK_PROMINENCE_DB = 1.0
+WHEEL_PEAK_PROMINENCE_DB = 0.55  # picks up the fainter car-geometry lines (0.43, 0.49 Hz per m/s)
+WHEEL_MAX_PARTIALS = 6
+WB_LOC_MIN_V = 25.0  # m/s: above this 0.350 and 0.370 Hz per m/s separate cleanly (> 2 FFT bins)
+WB_LOC_REL_WIDTH = 0.015  # narrow centroid window around wheelbase peak so the 1x wheel shoulder doesn't pull it
 MAX_PARTIALS = 4
-SMOOTH = 2.0  # pseudo-count per table cell
+SMOOTH = 2.0  # pseudo-count per 1-D table cell
+SMOOTH_2D = 0.5  # pseudo-count per 2-D joint table cell
 LLR_CLIP = (-2.0, 5.0)
 MIN_FRAMES = 200  # fewer labelled frames than this: no feature
 
@@ -96,8 +102,193 @@ def _isotonic(y, w):
     return np.concatenate([np.full(n, m) for m, _, n in blocks])
 
 
-def fit(specs, f, vs, masks, ratio_range, ratio_step) -> dict | None:
-    """specs: [T, F] per recording; vs: labelled speed; masks: frames to learn from."""
+def _fit_table_detail(spec: np.ndarray, f: np.ndarray, v: np.ndarray, r: float) -> tuple[list, dict]:
+    """Fit one isotonic LLR lookup table for ratio `r`, returning (llr_table, diagnostics)."""
+    vb = np.digitize(v, V_EDGES)
+    nz, nv = len(Z_EDGES) + 1, len(V_EDGES) + 1
+    z = _sample(spec, f, r * v)
+    ok = np.isfinite(z)
+    on = np.bincount(vb[ok] * nz + np.digitize(z[ok], Z_EDGES), minlength=nv * nz).reshape(nv, nz).astype(float)
+    off = np.zeros((nv, nz))
+    z_on_sum = np.bincount(vb[ok], weights=z[ok], minlength=nv)
+    z_on_cnt = np.bincount(vb[ok], minlength=nv)
+    z_off_sum = np.zeros(nv)
+    z_off_cnt = np.zeros(nv)
+    for d in DETUNE:
+        zd = _sample(spec, f, r * v * d)
+        okd = np.isfinite(zd)
+        off += np.bincount(vb[okd] * nz + np.digitize(zd[okd], Z_EDGES), minlength=nv * nz).reshape(nv, nz)
+        z_off_sum += np.bincount(vb[okd], weights=zd[okd], minlength=nv)
+        z_off_cnt += np.bincount(vb[okd], minlength=nv)
+    p_on = (on + SMOOTH) / (on + SMOOTH).sum(axis=1, keepdims=True)
+    p_off = (off + SMOOTH) / (off + SMOOTH).sum(axis=1, keepdims=True)
+    raw = np.log(p_on / p_off)
+    # more prominence can't be less evidence: per speed band, the non-decreasing
+    # table closest to the raw log-ratios (weighted by how many frames each cell has),
+    # then shifted so that a spectrum without the partial averages a ratio of 1
+    llr = np.stack([_isotonic(raw[b], on[b] + off[b] / len(DETUNE) + SMOOTH)
+                    for b in range(nv)])
+    llr -= np.log(np.sum(p_off * np.exp(llr), axis=1, keepdims=True))
+    # a speed band with hardly any data says nothing
+    band_cnt = on.sum(axis=1)
+    llr[band_cnt < 30] = 0.0
+    llr_clipped = np.clip(llr, *LLR_CLIP)
+    table = llr_clipped.round(3).tolist()
+    detail = {
+        "n_frames": int(ok.sum()),
+        "band_counts": band_cnt.astype(int).tolist(),
+        "llr": table,
+        "raw_llr": np.round(raw, 3).tolist(),
+        "p_on": np.round(p_on, 5).tolist(),
+        "p_off": np.round(p_off, 5).tolist(),
+        "mean_llr_on": np.round((p_on * llr_clipped).sum(axis=1), 4).tolist(),
+        "mean_llr_off": np.round((p_off * llr_clipped).sum(axis=1), 4).tolist(),
+        "mean_z_on": [round(float(z_on_sum[b] / z_on_cnt[b]), 2) if z_on_cnt[b] > 0 else None for b in range(nv)],
+        "mean_z_off": [round(float(z_off_sum[b] / z_off_cnt[b]), 2) if z_off_cnt[b] > 0 else None for b in range(nv)],
+    }
+    return table, detail
+
+
+def _fit_table(spec: np.ndarray, f: np.ndarray, v: np.ndarray, r: float) -> list:
+    """Fit one isotonic LLR lookup table for ratio `r`."""
+    return _fit_table_detail(spec, f, v, r)[0]
+
+
+def _find_wheel_collision(chosen: list[float]) -> tuple[int, float] | None:
+    """Locate a merged 1x wheel/wheelbase peak: a peak near half of a 2x harmonic that also
+    has a matching 3x harmonic (within 2 %). Returns (index_of_1x, r_wheel = r_2x / 2)."""
+    for i2, r2 in enumerate(chosen):
+        if not any(abs(r3 / (1.5 * r2) - 1.0) <= 0.02 for r3 in chosen):
+            continue
+        r_wheel = 0.5 * r2
+        near = [i1 for i1, r1 in enumerate(chosen) if abs(r1 / r_wheel - 1.0) <= 0.08]
+        if near:
+            i1 = min(near, key=lambda i: abs(chosen[i] - r_wheel))
+            return i1, r_wheel
+    return None
+
+
+def _isotonic_2d(y: np.ndarray, w: np.ndarray, n_iter: int = 30) -> np.ndarray:
+    """Weighted 2-D isotonic regression (non-decreasing along both axes) via Dykstra's
+    alternating projections using 1-D `_isotonic`."""
+    x = np.asarray(y, dtype=float).copy()
+    p = np.zeros_like(x)
+    q = np.zeros_like(x)
+    nr, nc = x.shape
+    for _ in range(n_iter):
+        t = x + p
+        xr = np.empty_like(x)
+        for i in range(nr):
+            xr[i] = _isotonic(t[i], w[i])
+        p = t - xr
+        t = xr + q
+        xc = np.empty_like(x)
+        for j in range(nc):
+            xc[:, j] = _isotonic(t[:, j], w[:, j])
+        q = t - xc
+        if np.max(np.abs(xc - x)) < 1e-6:
+            return xc
+        x = xc
+    return x
+
+
+def _locate_wheelbase(spec: np.ndarray, f: np.ndarray, v: np.ndarray, ratios: np.ndarray,
+                      r_wheel: float) -> tuple[float, np.ndarray] | None:
+    """Locate the bogie wheelbase peak (~1.055 * r_wheel) from high-speed frames (v >= WB_LOC_MIN_V)
+    without splitting recordings. Returns (r_wb, rs_hi) or None if too few high-speed frames."""
+    hi = v >= WB_LOC_MIN_V
+    if hi.sum() < 100:
+        return None
+    rs_hi = ratio_spectrum(spec[hi], f, v[hi], ratios)
+    band = (ratios >= r_wheel * 1.03) & (ratios <= r_wheel * 1.09)
+    if not band.any() or not np.isfinite(rs_hi[band]).any():
+        return None
+    pk = int(np.flatnonzero(band)[int(np.nanargmax(rs_hi[band]))])
+    return _centroid(ratios, rs_hi, pk, rel_width=WB_LOC_REL_WIDTH), rs_hi
+
+
+def _fit_joint_table_detail(spec: np.ndarray, f: np.ndarray, v: np.ndarray, r1: float, r2: float,
+                            z_edges: np.ndarray = Z2_EDGES) -> tuple[list, dict]:
+    """Fit a joint 2-D [nv, nz, nz] isotonic LLR table over (z1, z2) for a pair of nearby
+    ratios (r1, r2) on all frames. Sampling detuned null pairs at the same factor `d` captures
+    bin overlap automatically at low speed (preventing double-counting) while rewarding both
+    peaks appearing simultaneously at high speed."""
+    vb = np.digitize(v, V_EDGES)
+    nz, nv = len(z_edges) + 1, len(V_EDGES) + 1
+    z1 = _sample(spec, f, r1 * v)
+    z2 = _sample(spec, f, r2 * v)
+    ok = np.isfinite(z1) & np.isfinite(z2)
+    b1 = np.digitize(z1[ok], z_edges)
+    b2 = np.digitize(z2[ok], z_edges)
+    on = np.bincount(vb[ok] * (nz * nz) + b1 * nz + b2, minlength=nv * nz * nz).reshape(nv, nz, nz).astype(float)
+
+    z1_on_sum = np.bincount(vb[ok], weights=z1[ok], minlength=nv)
+    z2_on_sum = np.bincount(vb[ok], weights=z2[ok], minlength=nv)
+    z_on_cnt = np.bincount(vb[ok], minlength=nv)
+
+    off = np.zeros((nv, nz, nz), dtype=float)
+    z1_off_sum = np.zeros(nv)
+    z2_off_sum = np.zeros(nv)
+    z_off_cnt = np.zeros(nv)
+    for d in DETUNE:
+        z1d = _sample(spec, f, r1 * v * d)
+        z2d = _sample(spec, f, r2 * v * d)
+        okd = np.isfinite(z1d) & np.isfinite(z2d)
+        b1d = np.digitize(z1d[okd], z_edges)
+        b2d = np.digitize(z2d[okd], z_edges)
+        off += np.bincount(vb[okd] * (nz * nz) + b1d * nz + b2d, minlength=nv * nz * nz).reshape(nv, nz, nz)
+        z1_off_sum += np.bincount(vb[okd], weights=z1d[okd], minlength=nv)
+        z2_off_sum += np.bincount(vb[okd], weights=z2d[okd], minlength=nv)
+        z_off_cnt += np.bincount(vb[okd], minlength=nv)
+
+    p_on = (on + SMOOTH_2D) / (on + SMOOTH_2D).sum(axis=(1, 2), keepdims=True)
+    p_off = (off + SMOOTH_2D) / (off + SMOOTH_2D).sum(axis=(1, 2), keepdims=True)
+    raw = np.log(p_on / p_off)
+
+    band_cnt = on.sum(axis=(1, 2))
+    llr = np.zeros((nv, nz, nz), dtype=float)
+    for b in range(nv):
+        if band_cnt[b] < 30:
+            continue
+        w = on[b] + off[b] / len(DETUNE) + SMOOTH_2D
+        iso = _isotonic_2d(raw[b], w)
+        iso -= np.log(np.sum(p_off[b] * np.exp(iso)))
+        llr[b] = np.clip(iso, *LLR_CLIP)
+
+    table = llr.round(3).tolist()
+    detail = {
+        "z_edges": z_edges.tolist(),
+        "n_frames": int(ok.sum()),
+        "band_counts": band_cnt.astype(int).tolist(),
+        "llr": table,
+        "raw_llr": np.round(raw, 3).tolist(),
+        "p_on": np.round(p_on, 5).tolist(),
+        "p_off": np.round(p_off, 5).tolist(),
+        "mean_llr_on": np.round((p_on * llr).sum(axis=(1, 2)), 4).tolist(),
+        "mean_llr_off": np.round((p_off * llr).sum(axis=(1, 2)), 4).tolist(),
+        "mean_z1_on": [round(float(z1_on_sum[b] / z_on_cnt[b]), 2) if z_on_cnt[b] > 0 else None for b in range(nv)],
+        "mean_z2_on": [round(float(z2_on_sum[b] / z_on_cnt[b]), 2) if z_on_cnt[b] > 0 else None for b in range(nv)],
+        "mean_z1_off": [round(float(z1_off_sum[b] / z_off_cnt[b]), 2) if z_off_cnt[b] > 0 else None for b in range(nv)],
+        "mean_z2_off": [round(float(z2_off_sum[b] / z_off_cnt[b]), 2) if z_off_cnt[b] > 0 else None for b in range(nv)],
+    }
+    return table, detail
+
+
+def _fit_joint_table(spec: np.ndarray, f: np.ndarray, v: np.ndarray, r1: float, r2: float) -> list:
+    """Fit one joint 2-D isotonic LLR lookup table for pair `(r1, r2)`."""
+    return _fit_joint_table_detail(spec, f, v, r1, r2)[0]
+
+
+def fit(specs, f, vs, masks, ratio_range, ratio_step, *,
+        peak_prominence: float = PEAK_PROMINENCE_DB,
+        max_partials: int = MAX_PARTIALS,
+        joint_wheel_1x: bool = False) -> dict | None:
+    """specs: [T, F] per recording; vs: labelled speed; masks: frames to learn from.
+
+    With `joint_wheel_1x=True` (resting accelerometer), the merged 1x wheel/wheelbase peak
+    near 0.365 Hz per m/s is replaced by a joint 2-D isotonic LLR table over the true 1x wheel
+    harmonic (`r_2x / 2`, ~0.350) and the bogie wheelbase line (~0.369, located at high speed
+    without splitting recordings)."""
     spec = np.concatenate([s[m] for s, m in zip(specs, masks)])
     if spec.dtype != np.float32:
         spec = spec.astype(np.float32)
@@ -109,34 +300,159 @@ def fit(specs, f, vs, masks, ratio_range, ratio_step) -> dict | None:
     ratios = np.arange(ratio_range[0], ratio_range[1], ratio_step)
     fast = v >= PEAK_MIN_V
     rs = ratio_spectrum(spec[fast], f, v[fast], ratios)
-    peaks, props = signal.find_peaks(rs, prominence=PEAK_PROMINENCE_DB)
-    order = np.argsort(-props["prominences"])[:MAX_PARTIALS]
+    peaks, props = signal.find_peaks(rs, prominence=peak_prominence)
+    order = np.argsort(-props["prominences"])[:max_partials]
     chosen = sorted(_centroid(ratios, rs, peaks[i]) for i in order)
-    vb = np.digitize(v, V_EDGES)
-    nz, nv = len(Z_EDGES) + 1, len(V_EDGES) + 1
-    tables = []
-    for r in chosen:
-        z = _sample(spec, f, r * v)
-        ok = np.isfinite(z)
-        on = np.bincount(vb[ok] * nz + np.digitize(z[ok], Z_EDGES), minlength=nv * nz).reshape(nv, nz).astype(float)
-        off = np.zeros((nv, nz))
-        for d in DETUNE:
-            z = _sample(spec, f, r * v * d)
-            ok = np.isfinite(z)
-            off += np.bincount(vb[ok] * nz + np.digitize(z[ok], Z_EDGES), minlength=nv * nz).reshape(nv, nz)
-        p_on = (on + SMOOTH) / (on + SMOOTH).sum(axis=1, keepdims=True)
-        p_off = (off + SMOOTH) / (off + SMOOTH).sum(axis=1, keepdims=True)
-        # more prominence can't be less evidence: per speed band, the non-decreasing
-        # table closest to the raw log-ratios (weighted by how many frames each cell has),
-        # then shifted so that a spectrum without the partial averages a ratio of 1
-        llr = np.stack([_isotonic(np.log(p_on[b] / p_off[b]), on[b] + off[b] / len(DETUNE) + SMOOTH)
-                        for b in range(nv)])
-        llr -= np.log(np.sum(p_off * np.exp(llr), axis=1, keepdims=True))
-        # a speed band with hardly any data says nothing
-        llr[on.sum(axis=1) < 30] = 0.0
-        tables.append(np.clip(llr, *LLR_CLIP).round(3).tolist())
-    return {"ratios": chosen, "llr": tables, "n_frames": int(len(v)),
-            "ratio_spectrum_peaks": [(float(ratios[p]), float(rs[p])) for p in peaks]}
+
+    collision = _find_wheel_collision(chosen) if joint_wheel_1x else None
+    wb_loc = _locate_wheelbase(spec, f, v, ratios, collision[1]) if collision is not None else None
+
+    out_ratios, tables, joints = [], [], []
+    for i, r in enumerate(chosen):
+        if wb_loc is not None and i == collision[0]:
+            r_w = collision[1]
+            r_wb, _ = wb_loc
+            joints.append({
+                "r1": float(r_w),
+                "r2": float(r_wb),
+                "z_edges": Z2_EDGES.tolist(),
+                "llr": _fit_joint_table(spec, f, v, r_w, r_wb),
+            })
+        else:
+            out_ratios.append(r)
+            tables.append(_fit_table(spec, f, v, r))
+    out = {"ratios": out_ratios, "llr": tables, "n_frames": int(len(v)),
+           "ratio_spectrum_peaks": [(float(ratios[p]), float(rs[p])) for p in peaks]}
+    if joints:
+        out["joints"] = joints
+    return out
+
+
+def fit_diagnostics(specs, f, vs, masks, ratio_range, ratio_step, *,
+                    peak_prominence: float = PEAK_PROMINENCE_DB,
+                    max_partials: int = MAX_PARTIALS,
+                    joint_wheel_1x: bool = False) -> dict | None:
+    """Same fit as `fit()`, returning full ratio spectrum, peak list, joint 2-D tables,
+    on/off prominence distributions, raw vs isotonic LLR, and per-band evidence for the
+    viewer's #/combs page (model/comb_view.py)."""
+    spec = np.concatenate([s[m] for s, m in zip(specs, masks)])
+    if spec.dtype != np.float32:
+        spec = spec.astype(np.float32)
+    v = np.concatenate([x[m] for x, m in zip(vs, masks)])
+    keep = v >= MIN_V
+    spec, v = spec[keep], v[keep]
+    if len(v) < MIN_FRAMES:
+        return None
+    ratios = np.arange(ratio_range[0], ratio_range[1], ratio_step)
+    fast = v >= PEAK_MIN_V
+    rs = ratio_spectrum(spec[fast], f, v[fast], ratios)
+    peaks, props = signal.find_peaks(rs, prominence=peak_prominence)
+    order = np.argsort(-props["prominences"])[:max_partials]
+    selected_set = set(order.tolist())
+    detected_peaks = sorted(
+        (
+            {
+                "ratio_peak": round(float(ratios[p]), 5),
+                "centroid": _centroid(ratios, rs, p),
+                "height_db": round(float(rs[p]), 3),
+                "prominence_db": round(float(props["prominences"][k]), 3),
+                "selected": k in selected_set,
+            }
+            for k, p in enumerate(peaks)
+        ),
+        key=lambda d: d["centroid"],
+    )
+    chosen_peaks = [d for d in detected_peaks if d["selected"]]
+    chosen = [d["centroid"] for d in chosen_peaks]
+
+    collision = _find_wheel_collision(chosen) if joint_wheel_1x else None
+    wb_loc = _locate_wheelbase(spec, f, v, ratios, collision[1]) if collision is not None else None
+
+    partials, joints = [], []
+    for i, pk in enumerate(chosen_peaks):
+        r = pk["centroid"]
+        if wb_loc is not None and i == collision[0]:
+            r_w = collision[1]
+            r_wb, rs_hi = wb_loc
+            _, det = _fit_joint_table_detail(spec, f, v, r_w, r_wb)
+            j1 = int(np.argmin(np.abs(ratios - r_w)))
+            j2 = int(np.argmin(np.abs(ratios - r_wb)))
+            joints.append({
+                "index": len(joints),
+                "r1": round(float(r_w), 5),
+                "r2": round(float(r_wb), 5),
+                "wavelength1_m": round(1.0 / float(r_w), 4),
+                "wavelength2_m": round(1.0 / float(r_wb), 4),
+                "merged_ratio": round(float(r), 5),
+                "r_2x_ref": round(float(r_w * 2.0), 5),
+                "loc_min_v": WB_LOC_MIN_V,
+                "height1_db": round(float(rs_hi[j1]), 3) if np.isfinite(rs_hi[j1]) else pk["height_db"],
+                "height2_db": round(float(rs_hi[j2]), 3) if np.isfinite(rs_hi[j2]) else pk["height_db"],
+                "prominence_db": pk["prominence_db"],
+                "rs_hi": [None if np.isnan(x) else round(float(x), 3) for x in rs_hi],
+                **det,
+            })
+        else:
+            _, det = _fit_table_detail(spec, f, v, r)
+            partials.append({
+                "index": len(partials),
+                "ratio": round(float(r), 5),
+                "wavelength_m": round(1.0 / float(r), 4),
+                "height_db": pk["height_db"],
+                "prominence_db": pk["prominence_db"],
+                **det,
+            })
+
+    return {
+        "config": {
+            "ratio_range": [float(ratio_range[0]), float(ratio_range[1])],
+            "ratio_step": float(ratio_step),
+            "peak_prominence_db": float(peak_prominence),
+            "max_partials": int(max_partials),
+            "joint_wheel_1x": bool(joint_wheel_1x),
+        },
+        "n_frames": int(len(v)),
+        "n_fast_frames": int(fast.sum()),
+        "ratios_grid": np.round(ratios, 5).tolist(),
+        "ratio_spectrum": [None if np.isnan(x) else round(float(x), 3) for x in rs],
+        "detected_peaks": [{**d, "centroid": round(float(d["centroid"]), 5)} for d in detected_peaks],
+        "partials": partials,
+        "joints": joints,
+    }
+
+
+def _apply_partial(r: float, table: np.ndarray, spec: np.ndarray, f: np.ndarray,
+                   v_grid: np.ndarray, vb: np.ndarray, df: float, pooled_bins: int) -> np.ndarray:
+    """[T, len(v_grid)] LLR contribution of one 1-D partial ratio."""
+    part = np.zeros((len(spec), len(v_grid)))
+    idx = np.round(r * v_grid / df).astype(int)
+    ok = (idx >= 1) & (idx < len(f))
+    extra = int(np.ceil(r * (v_grid[1] - v_grid[0]) / (2 * df))) - pooled_bins
+    z = ndimage.maximum_filter1d(spec, 2 * extra + 1, axis=1) if extra > 0 else spec
+    zb = np.digitize(z[:, idx[ok]], Z_EDGES)
+    part[:, ok] = table[vb[ok][None, :], zb]
+    return part
+
+
+def _apply_joint(j: dict, spec: np.ndarray, f: np.ndarray,
+                 v_grid: np.ndarray, vb: np.ndarray, df: float, pooled_bins: int) -> np.ndarray:
+    """[T, len(v_grid)] LLR contribution of one 2-D joint pair `(r1, r2)`."""
+    part = np.zeros((len(spec), len(v_grid)))
+    r1, r2 = j["r1"], j["r2"]
+    z_edges = np.asarray(j["z_edges"])
+    table = np.asarray(j["llr"])
+    idx1 = np.round(r1 * v_grid / df).astype(int)
+    idx2 = np.round(r2 * v_grid / df).astype(int)
+    ok = (idx1 >= 1) & (idx1 < len(f)) & (idx2 >= 1) & (idx2 < len(f))
+    dv = v_grid[1] - v_grid[0]
+    e1 = int(np.ceil(r1 * dv / (2 * df))) - pooled_bins
+    e2 = int(np.ceil(r2 * dv / (2 * df))) - pooled_bins
+    z1 = ndimage.maximum_filter1d(spec, 2 * e1 + 1, axis=1) if e1 > 0 else spec
+    z2 = ndimage.maximum_filter1d(spec, 2 * e2 + 1, axis=1) if e2 > 0 else spec
+    b1 = np.digitize(z1[:, idx1[ok]], z_edges)
+    b2 = np.digitize(z2[:, idx2[ok]], z_edges)
+    part[:, ok] = table[vb[ok][None, :], b1, b2]
+    return part
 
 
 def apply(p: dict | None, spec, f, v_grid, pooled_bins: int = 0) -> np.ndarray:
@@ -144,7 +460,9 @@ def apply(p: dict | None, spec, f, v_grid, pooled_bins: int = 0) -> np.ndarray:
 
     `pooled_bins`: the spectrum is already max-pooled over +- this many bins. A grid speed
     stands for every speed within half a grid step, so each partial is looked up as the
-    maximum over the bins that range of speeds covers, if that is wider."""
+    maximum over the bins that range of speeds covers, if that is wider. Joint pairs in
+    `p["joints"]` are scored through their 2-D LLR tables and summed alongside the 1-D
+    partials."""
     out = np.zeros((len(spec), len(v_grid)))
     if p is None:
         return out
@@ -152,13 +470,9 @@ def apply(p: dict | None, spec, f, v_grid, pooled_bins: int = 0) -> np.ndarray:
     vb = np.digitize(v_grid, V_EDGES)
     spec = np.asarray(spec, dtype=np.float32)
     for r, table in zip(p["ratios"], p["llr"]):
-        table = np.asarray(table)
-        idx = np.round(r * v_grid / df).astype(int)
-        ok = (idx >= 1) & (idx < len(f))
-        extra = int(np.ceil(r * (v_grid[1] - v_grid[0]) / (2 * df))) - pooled_bins
-        z = ndimage.maximum_filter1d(spec, 2 * extra + 1, axis=1) if extra > 0 else spec
-        zb = np.digitize(z[:, idx[ok]], Z_EDGES)
-        out[:, ok] += table[vb[ok][None, :], zb]
+        out += _apply_partial(r, np.asarray(table), spec, f, v_grid, vb, df, pooled_bins)
+    for j in p.get("joints", ()):
+        out += _apply_joint(j, spec, f, v_grid, vb, df, pooled_bins)
     return out
 
 

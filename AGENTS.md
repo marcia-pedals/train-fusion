@@ -48,6 +48,11 @@ filter in Swift. For now:
 Recordings (the files a recording consists of, `docs/recorder.md`) are different: those
 are data we keep, and their format should only grow.
 
+## Caltrain car numbers in recording metadata
+
+`meta.json`'s `ride.car_number` is always the exact car number: 3-digit numbers are end
+cars (not trainset-only prefixes), and 4-digit numbers are intermediate cars.
+
 ## Private data stays out of git
 
 The phone recordings are of one person's train rides. Which trains they took, when, and

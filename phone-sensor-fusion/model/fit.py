@@ -486,11 +486,20 @@ def fit(frames: list[dict], labels: list[FrameLabels]) -> dict:
     # the tables are fitted on what they are applied to: line spectra with steady lines taken out
     p["tone"] = comb.fit([comb.steady_removed(f, "tone_spec") for f in frames], frames[0]["tone_f"], vs, known,
                          ratio_range=(12.0, 66.0), ratio_step=0.05)
-    # wheel-rotation lines: one set of tables per phone state they can be seen in (a hand
-    # damps and adds to what the phone feels, so the same line is fainter there)
-    p["wheel"] = {name: comb.fit([comb.steady_removed(f, "accel_spec") for f in frames], frames[0]["accel_f"], vs,
-                                 [k & m for k, m in zip(known, masks)], ratio_range=(0.2, 1.38), ratio_step=0.0025)
-                  for name, masks in (("resting", rest), ("held", held))}
+    # wheel-rotation and bogie-geometry lines: one set of tables per phone state they can be
+    # seen in (a hand damps and adds to what the phone feels, so the same line is fainter
+    # there). Resting phones see both the 1x wheel fundamental (~0.350) and the bogie
+    # wheelbase (~0.369) plus fainter car-geometry lines (~0.43, 0.49); joint_wheel_1x models
+    # the two colliding 1x lines with a joint 2-D isotonic LLR table over (z_wheel, z_wb).
+    acc_specs = [comb.steady_removed(f, "accel_spec") for f in frames]
+    p["wheel"] = {
+        "resting": comb.fit(acc_specs, frames[0]["accel_f"], vs, [k & m for k, m in zip(known, rest)],
+                            ratio_range=(0.2, 1.38), ratio_step=0.0025,
+                            peak_prominence=comb.WHEEL_PEAK_PROMINENCE_DB,
+                            max_partials=comb.WHEEL_MAX_PARTIALS, joint_wheel_1x=True),
+        "held": comb.fit(acc_specs, frames[0]["accel_f"], vs, [k & m for k, m in zip(known, held)],
+                         ratio_range=(0.2, 1.38), ratio_step=0.0025),
+    }
     p["chime"] = {"open": fit_chime([f["open_chime"] for f in frames], labels, OPEN_CHIME),
                   "close": fit_chime([f["close_chime"] for f in frames], labels, CLOSE_CHIME)}
     p["level"] = {"rumble": fit_level([f["rumble_db"] for f in frames], labels,

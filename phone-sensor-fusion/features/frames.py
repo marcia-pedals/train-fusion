@@ -251,7 +251,8 @@ def extract(rec: Recording, x: np.ndarray | None = None) -> dict:
     mag = np.linalg.norm(a, axis=1)
     # 5.12 s windows centred on each frame's middle
     pad = ACC_NWIN // 2 - IMU_FS // 2
-    f, db = spectrogram_db(np.r_[np.full(pad, mag[0]), mag - 0, np.full(ACC_NWIN, mag[-1])] - mag.mean(),
+    end_pad = max(ACC_NWIN, T * IMU_FS - len(mag) + ACC_NWIN)
+    f, db = spectrogram_db(np.r_[np.full(pad, mag[0]), mag - 0, np.full(end_pad, mag[-1])] - mag.mean(),
                            IMU_FS, ACC_NWIN, IMU_FS, ACC_NFFT)
     prom = line_prominence(db, f, ACC_BG_HZ)
     prom = ndimage.maximum_filter1d(prom, 2 * ACC_POOL_BINS + 1, axis=0)

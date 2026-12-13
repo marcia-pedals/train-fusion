@@ -68,7 +68,25 @@ def comb_tables(p, f, pooled):
         idx[(idx < 1) | (idx >= len(f))] = -1
         extra = int(np.ceil(ratio * states.DV / (2 * df))) - pooled
         out.append({"ratio": ratio, "bin": idx.tolist(), "band": band.tolist(), "table": r(table, 3), "extra": max(extra, 0)})
-    return {"partials": out, "z_edges": comb.Z_EDGES.tolist()}
+    res = {"partials": out, "z_edges": comb.Z_EDGES.tolist()}
+    if p.get("joints"):
+        joints_out = []
+        for j in p["joints"]:
+            r1, r2 = j["r1"], j["r2"]
+            idx1 = np.round(r1 * states.V_MOVING / df).astype(int)
+            idx2 = np.round(r2 * states.V_MOVING / df).astype(int)
+            idx1[(idx1 < 1) | (idx1 >= len(f))] = -1
+            idx2[(idx2 < 1) | (idx2 >= len(f))] = -1
+            e1 = max(int(np.ceil(r1 * states.DV / (2 * df))) - pooled, 0)
+            e2 = max(int(np.ceil(r2 * states.DV / (2 * df))) - pooled, 0)
+            joints_out.append({
+                "r1": r1, "r2": r2,
+                "bin1": idx1.tolist(), "bin2": idx2.tolist(),
+                "band": band.tolist(), "z_edges": j["z_edges"],
+                "table": r(j["llr"], 3), "extra1": e1, "extra2": e2,
+            })
+        res["joints"] = joints_out
+    return res
 
 
 def steady(key):
