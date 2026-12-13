@@ -14,7 +14,7 @@ Frame n covers recording time [n, n+1) s. Per recording, features/<id>.frames.np
                                spectral floor, pooled over +-6 Hz and the 4 sub-frames
   rumble_db [T]                audio level, 20..70 Hz (rolling noise), dB
   accel_spec [T, Fa], accel_f  line spectrum of |acceleration|, 0..50 Hz
-  vib_db [T, 2]                |acceleration| level in 2..10 Hz and 10..45 Hz, dB
+  vib_db [T, 2]                |acceleration| level in 2..10 Hz and 10..20 Hz, dB
   gyro_rms [T]                 log10 of the gyroscope RMS (rad/s)
   acc_mean, gyro_mean [T, 3]   mean specific force (g) and rotation rate (rad/s), phone axes
   acc_frame [T, 3]             mean specific force (g) in the gyro frame: axes that don't turn
@@ -102,14 +102,16 @@ ACC_POOL_BINS = 2
 
 RUMBLE_BAND = (20.0, 70.0)  # below the pitch of voices
 NEWEST = "live_ok"  # a cache without this array was written by older code: rebuilt (_needs)
-FRAMES_VERSION = 2  # bump when an existing cached array's definition changes (_needs)
+FRAMES_VERSION = 3  # bump when an existing cached array's definition changes (_needs)
 GYRO_QUIET = 0.3  # the gyro's bias is its median over this share of the seconds, those it turned least in
 GYRO_STILL = 0.02  # still_bias: a second with less rotation than this (rad/s rms) shows the bias
 GYRO_STILL_MIN = 10  # ... and after this many of them the bias is known well enough to use the frame
 LIVE_QUIET_RMS = 0.05  # live_gyro_rate: rad/s rms of device_motion["rot"] below which a second is quiet
 LIVE_BIAS_JUMP = 4e-4  # ... ignore a step larger than this (rad/s): false OS recalibration plateau
 LIVE_BIAS_SLEW = 3e-6  # ... max change per quiet second (rad/s): follows thermal drift, damps noise
-VIB_BANDS = ((2.0, 10.0), (10.0, 45.0))
+# Upper band stops at 20 Hz: above that, some phones' accelerometers roll off sharply
+# and standing floor noise has strong 42..44 Hz peaks.
+VIB_BANDS = ((2.0, 10.0), (10.0, 20.0))
 
 
 def aligned_audio(rec: Recording) -> np.ndarray:

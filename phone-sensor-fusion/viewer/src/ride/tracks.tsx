@@ -359,7 +359,7 @@ export function useTracks(ride: Ride, tiles: RideTiles,
       ...(meta.levels.rumble.offset != null || meta.levels.rumble.offset_live
         ? [rumbleOffsetTrack(meta.levels.rumble.offset_live, meta.levels.rumble.offset)] : []),
       levelTrack("vib-low", "Vibration 2–10 Hz", "Vib lo", meta.levels.vib_low.x, phoneCurve(meta.levels.vib_low.curves)),
-      levelTrack("vib-high", "Vibration 10–45 Hz", "Vib hi", meta.levels.vib_high.x, phoneCurve(meta.levels.vib_high.curves)),
+      levelTrack("vib-high", "Vibration 10–20 Hz", "Vib hi", meta.levels.vib_high.x, phoneCurve(meta.levels.vib_high.curves)),
       {key: "speed-filt", name: "Speed belief, filtered", short: "Filt", group: "belief", height: 120,
         value: (i) => <Interval mean={s.v_filt[i]} lo={s.v_filt_lo[i]} hi={s.v_filt_hi[i]} />,
         draw: (ctx, w, h, view) => { drawTiles(ctx, w, h, view, tiles.speedFilt, beliefBins); beliefAxis(ctx, w, h); }},
