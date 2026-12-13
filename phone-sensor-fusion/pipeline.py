@@ -24,6 +24,7 @@ own folder data/phone-sensor-fusion/eval/runs/<run>/:
   legs.parquet, rides.parquet   the evaluation (model/evaluate.py, model/schemas.py)
   rides/<id>/                   what the viewer's ride page shows (model/ride_view.py)
   dynamics.json                 what the viewer's dynamics page shows (model/dynamics_view.py)
+  combs.json                    what the viewer's combs page shows (model/comb_view.py)
   meta.json                     the run: its name, the arguments, the evaluation's thresholds,
                                 when it was written. Written last: a folder without it is
                                 unfinished.
@@ -48,7 +49,7 @@ from common import parallel, paths
 from features import comb, frames
 from labels import load as label_load
 from labels.frames import frame_labels
-from model import dynamics_view, emissions, evaluate, fit, infer, ride_view, schemas
+from model import comb_view, dynamics_view, emissions, evaluate, fit, infer, ride_view, schemas
 
 
 class _Enc(json.JSONEncoder):
@@ -189,7 +190,15 @@ def main():
     jobs = min(args.jobs, len(ids))
     if jobs == 1:
         _init_worker(ids)
+        comb_view.export([_F[i] for i in ids], [L[i] for i in ids], run)
     else:
+        F_all = []
+        for rid in ids:
+            f = frames.load(rid, check=False)
+            comb.preload_steady(f, rid)
+            F_all.append(f)
+        comb_view.export(F_all, [L[i] for i in ids], run)
+        del F_all
         print(f"{len(ids)} folds, {jobs} at a time")
     del L  # the workers load their own: don't hold a copy here while they run
     leg_rows, ride_rows = [], []
