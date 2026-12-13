@@ -41,7 +41,7 @@ export type GroupKey = keyof typeof GROUPS;
 /** Track sets to switch to in one click: the tracks they show (null: all). */
 export const PRESETS: {name: string; on: string[] | null}[] = [
   {name: "All", on: null},
-  {name: "Speed", on: ["comb-tone", "comb-wheel", "rumble", "rumble-offset", "vib-low", "vib-high", "speed-smooth"]},
+  {name: "Speed", on: ["comb-tone", "comb-wheel", "rumble", "rumble-ar", "rumble-offset", "vib-low", "vib-high", "speed-smooth"]},
   {name: "Stops", on: ["audio", "mode-label", "mode-filt", "mode-smooth", "mode-path"]},
 ];
 
@@ -155,11 +155,15 @@ export function useTracks(ride: Ride, tiles: RideTiles,
     // ---- levels against the curve the model expects them on ----
     const levelTrack = (key: string, name: string, short: string, x: (number | null)[],
                         curveAt: (i: number) => LevelCurve | null): Track => {
-      const exp = (i: number, v: number | null) => { const c = curveAt(i); return c && v != null ? levelMean(c, v) : null; };
-      const expSmooth = s.v_smooth.map((v, i) => exp(i, v));
-      const expLo = Array.from({length: T}, (_, i) => { const e = exp(i, s.v_label[i]); return e == null ? null : e - curveAt(i)!.sd; });
-      const expHi = Array.from({length: T}, (_, i) => { const e = exp(i, s.v_label[i]); return e == null ? null : e + curveAt(i)!.sd; });
-      const lo = robustRange(x, (i) => exp(i, s.v_label[i]), curveAt, T);
+      const modelMode = (i: number) => s.mode_path?.[i] ?? argmax(s.mode_smooth[i]);
+      const exp = (i: number, v: number | null, mode?: number) => {
+        const c = curveAt(i);
+        return c && v != null ? levelMean(c, v, mode) : null;
+      };
+      const expSmooth = s.v_smooth.map((v, i) => exp(i, v, modelMode(i)));
+      const expLo = Array.from({length: T}, (_, i) => { const e = exp(i, s.v_label[i], s.mode_label[i]); return e == null ? null : e - curveAt(i)!.sd; });
+      const expHi = Array.from({length: T}, (_, i) => { const e = exp(i, s.v_label[i], s.mode_label[i]); return e == null ? null : e + curveAt(i)!.sd; });
+      const lo = robustRange(x, (i) => exp(i, s.v_label[i], s.mode_label[i]), curveAt, T);
       const y = (h: number) => (val: number) => h - 3 - ((val - lo[0]) / (lo[1] - lo[0])) * (h - 6);
       return {
         key, name, short, group: "levels", height: 90, sharedLegend: true,
@@ -170,7 +174,7 @@ export function useTracks(ride: Ride, tiles: RideTiles,
         </>,
         value: (i) => {
           if (x[i] == null) return "–";
-          const c = curveAt(i), e = exp(i, s.v_label[i]);
+          const c = curveAt(i), e = exp(i, s.v_label[i], s.mode_label[i]);
           return <>
             <span>{x[i]!.toFixed(1)} dB</span>
             {c == null ? <span className="muted">not used</span>
@@ -193,6 +197,68 @@ export function useTracks(ride: Ride, tiles: RideTiles,
     };
     const phoneCurve = (cs: {resting: LevelCurve | null; held: LevelCurve | null}) => (i: number) =>
       s.phone[i] === 0 ? cs.resting : s.phone[i] === 1 ? cs.held : null;
+
+    // ---- AR(1) rumble innovation: (x_t - off) - phi * (x_{t-1} - off) vs mu_t - phi * mu_{t-1} ----
+    const rumbleArTrack = (x: (number | null)[], c: LevelCurve, off: number): Track => {
+      const phi = c.ar_phi!;
+      const sd = c.ar_sd ?? c.sd;
+      const modelMode = (i: number) => s.mode_path?.[i] ?? argmax(s.mode_smooth[i]);
+      const muLab = Array.from({length: T}, (_, i) => s.v_label[i] != null ? levelMean(c, s.v_label[i]!, s.mode_label[i]) - off : null);
+      const muMod = Array.from({length: T}, (_, i) => s.v_smooth[i] != null ? levelMean(c, s.v_smooth[i]!, modelMode(i)) - off : null);
+      const meas: (number | null)[] = Array.from({length: T}, (_, i) =>
+        i > 0 && x[i] != null && x[i - 1] != null ? (x[i]! - off) - phi * (x[i - 1]! - off) : null);
+      // 5 s centred moving average cancels the negative lag-1 jitter (rho[1] ~ -0.2) so trends
+      // and departure/braking steps stand out when zoomed out; raw 1 s stays faint behind it
+      const smooth5 = (arr: (number | null)[]): (number | null)[] =>
+        Array.from({length: T}, (_, i) => {
+          let sum = 0, n = 0;
+          for (let j = Math.max(0, i - 2); j <= Math.min(T - 1, i + 2); j++) {
+            if (arr[j] != null) { sum += arr[j]!; n++; }
+          }
+          return n >= 3 ? sum / n : null;
+        });
+      const meas5 = smooth5(meas);
+      const expLab: (number | null)[] = Array.from({length: T}, (_, i) =>
+        i > 0 && muLab[i] != null && muLab[i - 1] != null ? muLab[i]! - phi * muLab[i - 1]! : null);
+      const expMod: (number | null)[] = Array.from({length: T}, (_, i) =>
+        i > 0 && muMod[i] != null && muMod[i - 1] != null ? muMod[i]! - phi * muMod[i - 1]! : null);
+      const expLo = expLab.map((e) => (e == null ? null : e - sd));
+      const expHi = expLab.map((e) => (e == null ? null : e + sd));
+      const arCurve: LevelCurve = {...c, sd};
+      const lo = robustRange(meas5, (i) => expLab[i], () => arCurve, T);
+      const y = (h: number) => (val: number) => h - 3 - ((val - lo[0]) / (lo[1] - lo[0])) * (h - 6);
+      const fmtSigned = (v: number) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}`;
+      return {
+        key: "rumble-ar", name: "Rumble AR(1) step", short: "Rmb AR", group: "levels", height: 90,
+        legend: <>
+          <Key color={colors.smooth}>5 s avg</Key>
+          <Key color={colors.smooth + "45"}>1 s raw</Key>
+          <Key color={colors.label + "55"} square>label ± {sd.toFixed(1)} dB</Key>
+          <Key color={colors.filt} dashed>model</Key>
+          <span className="key muted">φ {phi.toFixed(2)}{c.ar_weight != null ? ` · w ${c.ar_weight.toFixed(2)}` : ""}</span>
+        </>,
+        value: (i) => {
+          if (meas[i] == null) return "–";
+          const e = expLab[i];
+          return <>
+            <span>{fmtSigned(meas[i]!)} dB</span>
+            {meas5[i] != null && <span className="muted">5s {fmtSigned(meas5[i]!)}</span>}
+            {e != null && <span className="muted">z {fmtSigned((meas[i]! - e) / sd)}</span>}
+          </>;
+        },
+        draw: (ctx, w, h, view) => {
+          const yy = y(h);
+          const step = niceStep(lo[1] - lo[0]);
+          const vals: number[] = [];
+          for (let v = Math.ceil(lo[0] / step) * step; v <= lo[1]; v += step) vals.push(v);
+          drawGrid(ctx, w, vals, yy, (v) => (v === vals[vals.length - 1] ? `${v} dB` : `${v}`), colors.grid, colors.text);
+          drawLine(ctx, w, view, meas, yy, {color: colors.smooth + "30", width: 0.75});
+          drawBand(ctx, w, view, (i) => expLo[i], (i) => expHi[i], T, yy, colors.label + "40");
+          drawLine(ctx, w, view, meas5, yy, {color: colors.smooth, width: 1.5});
+          drawLine(ctx, w, view, expMod, yy, {color: colors.filt, width: 1.5, dash: [4, 3]});
+        },
+      };
+    };
 
     // ---- rumble gain offset: causal live tracker vs whole-recording smoothed offset ----
     const rumbleOffsetTrack = (liveOff: (number | null)[] | undefined, smoothOff: number | null | undefined): Track => {
@@ -288,6 +354,8 @@ export function useTracks(ride: Ride, tiles: RideTiles,
       combTrack("comb-wheel", "Wheel lines say", "Wheel", ride.combWheel, tiles.combWheel),
       ...(s.open_chime && s.close_chime ? [chimeTrack(s.open_chime, s.close_chime)] : []),
       levelTrack("rumble", "Rumble level", "Rumble", meta.levels.rumble.x, () => meta.levels.rumble.curve),
+      ...(meta.levels.rumble.curve?.ar_phi && meta.levels.rumble.offset != null
+        ? [rumbleArTrack(meta.levels.rumble.x, meta.levels.rumble.curve, meta.levels.rumble.offset)] : []),
       ...(meta.levels.rumble.offset != null || meta.levels.rumble.offset_live
         ? [rumbleOffsetTrack(meta.levels.rumble.offset_live, meta.levels.rumble.offset)] : []),
       levelTrack("vib-low", "Vibration 2–10 Hz", "Vib lo", meta.levels.vib_low.x, phoneCurve(meta.levels.vib_low.curves)),
@@ -380,9 +448,13 @@ export function useTracks(ride: Ride, tiles: RideTiles,
   }, [ride, meta, tiles, vMax, speedBins, s, T, combLabel, setCombLabel]);
 }
 
-/** A level curve's mean at speed v (0: standing), as model/emissions.py _level_ll has it. */
-function levelMean(c: LevelCurve, v: number): number {
-  if (v <= 0) return c.mean[0];
+/** A level curve's mean at speed v (0: standing, optional mode 1..5 for stopped_mean),
+ *  as model/emissions.py _level_ll has it. */
+function levelMean(c: LevelCurve, v: number, mode?: number): number {
+  if (v <= 0) {
+    if (c.stopped_mean && mode != null && mode >= 1 && mode <= c.stopped_mean.length) return c.stopped_mean[mode - 1];
+    return c.mean[0];
+  }
   const ks = c.knots, ms = c.mean;
   if (v <= ks[1]) return ms[1];
   for (let j = 2; j < ks.length; j++) if (v <= ks[j]) return ms[j - 1] + ((v - ks[j - 1]) / (ks[j] - ks[j - 1])) * (ms[j] - ms[j - 1]);

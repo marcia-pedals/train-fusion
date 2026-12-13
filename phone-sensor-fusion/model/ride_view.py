@@ -140,11 +140,20 @@ def _levels(p: dict, f: dict, rumble_offset: float | None = None,
     """The level measurements and the curves the model expects them on (model/emissions.py
     _level_ll): per curve the speed knots, mean level at each, sd and the weight its
     log-likelihood gets; None where the training data had too little for one."""
-    curve = lambda q: q and {k: q[k] for k in ("knots", "mean", "sd", "weight")}
+    curve = lambda q: q and {k: q[k] for k in ("knots", "mean", "sd", "weight") if k in q}
     lv = p["level"]
-    rumble_curve = curve(lv["rumble"])
-    if rumble_curve and rumble_offset is not None:
-        rumble_curve = {**rumble_curve, "mean": [round(m + rumble_offset, 3) for m in rumble_curve["mean"]]}
+    rq = lv["rumble"]
+    rumble_curve = curve(rq)
+    if rumble_curve:
+        if "stopped_mean" in rq:
+            rumble_curve["stopped_mean"] = list(rq["stopped_mean"])
+        for k in ("ar_phi", "ar_sd", "ar_weight"):
+            if k in rq:
+                rumble_curve[k] = rq[k]
+        if rumble_offset is not None:
+            rumble_curve["mean"] = [round(m + rumble_offset, 3) for m in rumble_curve["mean"]]
+            if "stopped_mean" in rumble_curve:
+                rumble_curve["stopped_mean"] = [round(m + rumble_offset, 3) for m in rumble_curve["stopped_mean"]]
     rumble_out: dict = {"x": _r(f["rumble_db"], 2), "curve": rumble_curve}
     if rumble_offset is not None:
         rumble_out["offset"] = round(float(rumble_offset), 2)

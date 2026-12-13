@@ -10,7 +10,16 @@ export interface DoorEvent {
 
 /** A level the model expects to follow speed (model/emissions.py _level_ll): mean at each
  *  speed knot (knots[0] = 0 is standing), sd, and the weight its log-likelihood gets. */
-export interface LevelCurve { knots: number[]; mean: number[]; sd: number; weight: number }
+export interface LevelCurve {
+  knots: number[];
+  mean: number[];
+  sd: number;
+  weight: number;
+  stopped_mean?: number[];
+  ar_phi?: number;
+  ar_sd?: number;
+  ar_weight?: number;
+}
 
 export interface RideMeta {
   id: string;

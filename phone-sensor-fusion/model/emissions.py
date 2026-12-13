@@ -32,6 +32,7 @@ RUMBLE_LIVE_INIT_N = 5  # causal: confident frames before the offset locks on
 RUMBLE_LIVE_MAX_W = 120.0  # causal: cap on accumulated weight (~2 min) so mid-ride shifts adapt
 RUMBLE_LIVE_MAX_SD = 1.5  # causal: max posterior sd of mu(v) (dB) to update the offset
 RUMBLE_LIVE_INIT_SD = 2.5  # causal: initial offset uncertainty (dB), shrinks as weight accumulates
+RUMBLE_LIVE_CRUISE_V = 12.0  # causal: min speed (m/s) for non-door frames to update offset (skips PRE/POST)
 # per s: from any state straight into the door-open chime. The model has no idea of "not
 # on the train", and what it hears on a platform can look like a moving train (steady
 # platform tones sit where the motor tone is at 36 m/s), from which no braking curve
@@ -46,17 +47,18 @@ N_ST = states.N_STOPPED
 
 
 def _level_speed_mu(q: dict) -> np.ndarray:
-    """[1 + N_V] expected level (dB) at standing (index 0) and each moving speed."""
+    """[N_ST + N_V] expected level (dB) for the 5 stopped modes then each moving speed."""
     knots, mean = np.asarray(q["knots"]), np.asarray(q["mean"])
-    return np.r_[mean[0], np.interp(states.V_MOVING, knots[1:], mean[1:])]
+    st = np.asarray(q["stopped_mean"], float) if "stopped_mean" in q else np.full(N_ST, mean[0], float)
+    return np.r_[st, np.interp(states.V_MOVING, knots[1:], mean[1:])]
 
 
 def level_mu(q: dict) -> np.ndarray:
     """[N] expected level (dB) in each HMM state."""
     m = _level_speed_mu(q)
     out = np.empty(states.N)
-    out[:N_ST] = m[0]
-    out[N_ST:] = states.over_regimes(m[1:])
+    out[:N_ST] = m[:N_ST]
+    out[N_ST:] = states.over_regimes(m[N_ST:])
     return out
 
 
@@ -70,8 +72,8 @@ def _level_ll(q: dict, x: np.ndarray, offset: float | np.ndarray = 0.0,
     # the phone being handled) then says nothing, instead of forcing the least bad speed
     ll = q["weight"] * np.log((1 - LEVEL_OUTLIER) * np.exp(-0.5 * z2) + LEVEL_OUTLIER * LEVEL_FLOOR)
     out = np.empty((len(x), states.N))
-    out[:, :N_ST] = ll[:, :1]
-    out[:, N_ST:] = states.over_regimes(ll[:, 1:])
+    out[:, :N_ST] = ll[:, :N_ST]
+    out[:, N_ST:] = states.over_regimes(ll[:, N_ST:])
     return out
 
 
@@ -79,6 +81,13 @@ def rumble_ll(q: dict, x: np.ndarray, offset: float | np.ndarray = 0.0,
               sd: float | np.ndarray | None = None) -> np.ndarray:
     """[T, N] rumble log-likelihood with a per-recording or per-frame gain `offset` (dB)."""
     return _level_ll(q, x, offset=offset, sd=sd)
+
+
+def ar1_rumble_factor(y: float | np.ndarray, dmu: np.ndarray, sd: float | np.ndarray, weight: float) -> np.ndarray:
+    """Transition likelihood factor p(x_t | x_{t-1}, s_{t-1}, s_t)^weight for an AR(1) rumble
+    residual: `y = (x_t - offset) - phi * (x_{t-1} - offset)`, `dmu = mu[s_t] - phi * mu[s_{t-1}]`."""
+    z2 = ((y - dmu) / sd) ** 2
+    return ((1 - LEVEL_OUTLIER) * np.exp(-0.5 * z2) + LEVEL_OUTLIER * LEVEL_FLOOR) ** weight
 
 
 DOOR_STATES = (states.idx(OPEN_CHIME), states.idx(OPEN), states.idx(CLOSE_CHIME))
@@ -136,6 +145,9 @@ class RumbleLive:
         self.mu2 = self.mu ** 2
         self.sd = float(q["sd"])
         self.weight = float(q["weight"])
+        self.ar_phi = float(q.get("ar_phi", 0.0))
+        self.ar_sd = float(q.get("ar_sd", self.sd))
+        self.ar_weight = float(q.get("ar_weight", self.weight))
         self.delta: float | None = None
         self.w_sum = 0.0
         self._init: list[float] = []
@@ -151,16 +163,30 @@ class RumbleLive:
         sd_eff = np.sqrt(self.sd ** 2 + self._offset_var())
         z2 = ((float(x_t) - self.delta - self.mu_speed) / sd_eff) ** 2
         ll = self.weight * np.log((1 - LEVEL_OUTLIER) * np.exp(-0.5 * z2) + LEVEL_OUTLIER * LEVEL_FLOOR)
-        self._out[:N_ST] = ll[0]
-        self._out[N_ST:] = states.over_regimes(ll[1:])
+        self._out[:N_ST] = ll[:N_ST]
+        self._out[N_ST:] = states.over_regimes(ll[N_ST:])
         return self._out.copy()
+
+    def ar_obs(self, x_prev: float, x_cur: float) -> tuple[float, float] | None:
+        """Causal AR(1) innovation `(y, sd_eff)` for transition t -> t+1, or None if not ready."""
+        if self.delta is None or self.ar_phi <= 0.0 or not (np.isfinite(x_prev) and np.isfinite(x_cur)):
+            return None
+        y = (float(x_cur) - self.delta) - self.ar_phi * (float(x_prev) - self.delta)
+        sd_eff = float(np.sqrt(self.ar_sd ** 2 + ((1.0 - self.ar_phi) ** 2) * self._offset_var()))
+        return y, sd_eff
 
     def update(self, x_t: float, post: np.ndarray, door_only: bool = False) -> None:
         """Fold frame t's rumble reading into the causal offset estimate given a rumble-free
-        state posterior `post`."""
+        state posterior `post`. Updates only on door cycles (OPEN_CHIME / OPEN / CLOSE_CHIME)
+        or confident fast cruises (E[v] >= RUMBLE_LIVE_CRUISE_V), skipping PRE/POST where
+        closed-door HVAC varies widely and slow undetected departures would pull the offset."""
         if not np.isfinite(x_t):
             return
-        if door_only and float(post[list(DOOR_STATES)].sum()) <= 0.8:
+        in_door = float(post[list(DOOR_STATES)].sum()) > 0.8
+        if door_only:
+            if not in_door:
+                return
+        elif not in_door and float(post @ states.V) < RUMBLE_LIVE_CRUISE_V:
             return
         mu_t = float(post @ self.mu)
         var_t = max(float(post @ self.mu2) - mu_t * mu_t, 0.0)

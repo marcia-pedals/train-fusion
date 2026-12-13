@@ -63,8 +63,8 @@ LONG_WAIT_S = 1200.0
 MIN_LEVEL_FRAMES = 15
 
 
-def _autocorr_time(res_runs: list[np.ndarray], max_lag=30) -> float:
-    """Integrated autocorrelation time (frames) of residuals given as contiguous runs."""
+def _autocorr(res_runs: list[np.ndarray], max_lag=30) -> np.ndarray:
+    """[max_lag + 1] sample autocorrelation rho[0..max_lag] of residuals given as contiguous runs."""
     num, den = np.zeros(max_lag + 1), 0.0
     for r in res_runs:
         if len(r) <= max_lag + 1:
@@ -74,8 +74,17 @@ def _autocorr_time(res_runs: list[np.ndarray], max_lag=30) -> float:
         for k in range(1, max_lag + 1):
             num[k] += np.sum(r[k:] * r[:-k])
     if den == 0:
-        return 1.0
+        out = np.zeros(max_lag + 1)
+        out[0] = 1.0
+        return out
     rho = num / den
+    rho[0] = 1.0
+    return rho
+
+
+def _autocorr_time(res_runs: list[np.ndarray], max_lag=30) -> float:
+    """Integrated autocorrelation time (frames) of residuals given as contiguous runs."""
+    rho = _autocorr(res_runs, max_lag)
     tau = 1.0
     for k in range(1, max_lag + 1):
         if rho[k] < 0.05:
@@ -84,58 +93,131 @@ def _autocorr_time(res_runs: list[np.ndarray], max_lag=30) -> float:
     return float(tau)
 
 
+def _ar1_phi(rho: np.ndarray) -> float:
+    """AR(1) persistence phi that zeroes the lag-2 autocorrelation of innovations e_t - phi e_{t-1}:
+    rho[2] phi^2 - (rho[1] + rho[3]) phi + rho[2] = 0 (exact for slow AR(1) + white frame noise).
+    Falls back to rho[1] when the quadratic has no real root; clamped to [0, 0.85]."""
+    r1, r2, r3 = float(rho[1]), float(rho[2]), float(rho[3])
+    if r2 > 0.05:
+        b = r1 + r3
+        disc = b * b - 4.0 * r2 * r2
+        if disc >= 0.0:
+            return float(np.clip((b - np.sqrt(disc)) / (2.0 * r2), 0.0, 0.85))
+    return float(np.clip(r1, 0.0, 0.85))
+
+
 def _runs(mask):
     edges = np.flatnonzero(np.diff(np.r_[False, mask, False].astype(int)))
     return list(zip(edges[::2], edges[1::2]))
 
 
 def fit_level(xs: list[np.ndarray], labels: list[FrameLabels], masks: list[np.ndarray],
-              per_ride_offset: bool = False) -> dict | None:
+              per_ride_offset: bool = False, stopped_modes: bool = False, ar1: bool = False) -> dict | None:
     """x ~ N(mean(v), sd): mean piecewise linear over LEVEL_V_KNOTS (knot 0 = standing).
     With `per_ride_offset=True`, each recording has its own scalar offset (for gain-dependent
-    measurements like audio rumble), and `mean` is anchored at 0 for standing (v = 0)."""
+    measurements like audio rumble), and `mean` is anchored at 0 for standing (OPEN when
+    `stopped_modes=True`, else v = 0). With `stopped_modes=True`, each of the 5 stopped modes
+    (PRE, OPEN_CHIME, OPEN, CLOSE_CHIME, POST) gets its own mean (`stopped_mean`). With
+    `ar1=True`, also fits AR(1) residual parameters (`ar_phi`, `ar_sd`, `ar_weight`) where
+    `ar_weight` preserves the long-run steady-state precision 1 / (tau * sd^2)."""
     knots = LEVEL_V_KNOTS
-    oks = [m & l.confident & np.isfinite(l.v) & np.isfinite(x) for x, m, l in zip(xs, masks, labels)]
-    ks = [np.where(l.v == 0, 0, 1 + np.digitize(l.v, (knots[1:-1] + knots[2:]) / 2)) for l in labels]
+    n_st = states.N_STOPPED
+    open_idx = states.idx(OPEN)
+    if stopped_modes:
+        oks = [m & l.confident & np.isfinite(l.v) & np.isfinite(x)
+               & ((l.v > 0) | ((l.mode >= 1) & (l.mode <= n_st))) for x, m, l in zip(xs, masks, labels)]
+        ks = [np.where(l.v == 0, np.clip(l.mode - 1, 0, n_st - 1),
+                       n_st + np.digitize(l.v, (knots[1:-1] + knots[2:]) / 2)) for l in labels]
+        n_cats = n_st + len(knots) - 1
+        anchor_idx = open_idx
+    else:
+        oks = [m & l.confident & np.isfinite(l.v) & np.isfinite(x) for x, m, l in zip(xs, masks, labels)]
+        ks = [np.where(l.v == 0, 0, 1 + np.digitize(l.v, (knots[1:-1] + knots[2:]) / 2)) for l in labels]
+        n_cats = len(knots)
+        anchor_idx = 0
     ok = np.concatenate(oks)
     k = np.concatenate(ks)
-    if ok.sum() < 10 * MIN_LEVEL_FRAMES or (ok & (k == 0)).sum() < MIN_LEVEL_FRAMES:
+    stand_ok = (ok & (k < n_st)) if stopped_modes else (ok & (k == 0))
+    if ok.sum() < 10 * MIN_LEVEL_FRAMES or stand_ok.sum() < MIN_LEVEL_FRAMES:
         return None
+
+    def _fit_means(x_all):
+        means = np.full(n_cats, np.nan)
+        for j in range(n_cats):
+            m = ok & (k == j)
+            if m.sum() >= MIN_LEVEL_FRAMES:
+                means[j] = np.median(x_all[m])
+        if stopped_modes:
+            fallback = means[open_idx] if np.isfinite(means[open_idx]) else float(np.nanmedian(means[:n_st]))
+            if not np.isfinite(fallback):
+                fallback = float(np.median(x_all[stand_ok]))
+            for j in range(n_st):
+                if not np.isfinite(means[j]):
+                    means[j] = fallback
+            good_mv = np.isfinite(means[n_st:])
+            means[n_st:] = np.interp(knots[1:], knots[1:][good_mv], means[n_st:][good_mv])
+        else:
+            good = np.isfinite(means)
+            means = np.interp(knots, knots[good], means[good])
+        return means
+
     if per_ride_offset:
         deltas = np.array([float(np.median(x[o])) if o.any() else 0.0 for x, o in zip(xs, oks)])
         for _ in range(8):
             x = np.concatenate([xx - d for xx, d in zip(xs, deltas)])
-            means = np.full(len(knots), np.nan)
-            for j in range(len(knots)):
-                m = ok & (k == j)
-                if m.sum() >= MIN_LEVEL_FRAMES:
-                    means[j] = np.median(x[m])
-            good = np.isfinite(means)
-            means = np.interp(knots, knots[good], means[good])
-            means = means - means[0]
+            means = _fit_means(x)
+            means = means - means[anchor_idx]
             for i, (xx, o, ki) in enumerate(zip(xs, oks, ks)):
                 if o.any():
                     deltas[i] = float(np.median(xx[o] - means[ki[o]]))
         x = np.concatenate([xx - d for xx, d in zip(xs, deltas)])
     else:
         x = np.concatenate(xs)
-        means = np.full(len(knots), np.nan)
-        for j in range(len(knots)):
-            m = ok & (k == j)
-            if m.sum() >= MIN_LEVEL_FRAMES:
-                means[j] = np.median(x[m])
-        good = np.isfinite(means)
-        means = np.interp(knots, knots[good], means[good])
-    res = x - means[k]
-    sd = float(1.4826 * np.median(np.abs(res[ok] - np.median(res[ok]))))
+        means = _fit_means(x)
+
+    # Evaluate residuals against the continuous interpolated curve (matching emissions.py)
+    if stopped_modes:
+        mv_means = means[n_st:]
+        st_means = means[:n_st]
+        mu_all = np.concatenate([
+            np.where(l.v == 0, st_means[np.clip(l.mode - 1, 0, n_st - 1)],
+                     np.interp(np.nan_to_num(l.v), knots[1:], mv_means))
+            for l in labels
+        ])
+        mean_knots = np.r_[st_means[open_idx], mv_means]
+    else:
+        mu_all = means[k]
+        mean_knots = means
+    res = x - mu_all
+    sd = max(float(1.4826 * np.median(np.abs(res[ok] - np.median(res[ok])))), 0.5)
     res_runs, at = [], 0
     for xx, o in zip(xs, oks):
         for a, b in _runs(o):
             res_runs.append(res[at + a:at + b])
         at += len(xx)
-    tau = _autocorr_time(res_runs)
-    return {"knots": knots.tolist(), "mean": means.round(3).tolist(), "sd": round(max(sd, 0.5), 3),
-            "weight": round(1 / tau, 4), "n_frames": int(ok.sum())}
+    rho = _autocorr(res_runs)
+    tau = 1.0
+    for lag in range(1, len(rho)):
+        if rho[lag] < 0.05:
+            break
+        tau += 2 * rho[lag]
+    out = {"knots": knots.tolist(), "mean": mean_knots.round(3).tolist(), "sd": round(sd, 3),
+           "weight": round(1 / tau, 4), "n_frames": int(ok.sum())}
+    if stopped_modes:
+        out["stopped_mean"] = st_means.round(3).tolist()
+    if ar1:
+        phi = _ar1_phi(rho)
+        innovs = [r[1:] - phi * r[:-1] for r in res_runs if len(r) > 2]
+        if innovs:
+            ia = np.concatenate(innovs)
+            ar_sd = max(float(1.4826 * np.median(np.abs(ia - np.median(ia)))), 0.5)
+            # Match long-run steady-state precision 1 / (tau * sd^2) so sustained constant
+            # stretches aren't over-counted while changes gain 1 / (1 - phi)^2 precision.
+            ar_w = min(1.0, (ar_sd ** 2) / (tau * (sd ** 2) * max((1.0 - phi) ** 2, 1e-4)))
+            out["ar_phi"] = round(phi, 4)
+            out["ar_sd"] = round(ar_sd, 3)
+            out["ar_weight"] = round(ar_w, 4)
+    return out
 
 
 def fit_chime(xs, labels, mode) -> dict:
@@ -412,7 +494,8 @@ def fit(frames: list[dict], labels: list[FrameLabels]) -> dict:
     p["chime"] = {"open": fit_chime([f["open_chime"] for f in frames], labels, OPEN_CHIME),
                   "close": fit_chime([f["close_chime"] for f in frames], labels, CLOSE_CHIME)}
     p["level"] = {"rumble": fit_level([f["rumble_db"] for f in frames], labels,
-                                      [np.ones(len(l.v), bool) for l in labels], per_ride_offset=True)}
+                                      [np.ones(len(l.v), bool) for l in labels],
+                                      per_ride_offset=True, stopped_modes=True, ar1=True)}
     # vibration only for a resting phone: in a hand it measures the hand (a still hand
     # reads like a train at 30 m/s on the held curves, which barely change with speed)
     for i, band in enumerate(("vib_low", "vib_high")):

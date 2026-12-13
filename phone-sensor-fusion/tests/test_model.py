@@ -323,3 +323,77 @@ def test_rumble_live_is_causal_shift_invariant_and_forgets_platform():
     prev_d = t0.delta
     t0.update(-25.0, cruise_post)
     assert abs(t0.delta - prev_d) < 0.05
+    # PRE / POST frames (closed doors) are skipped so slow undetected departures cannot pull delta
+    post_st = np.zeros(states.N); post_st[states.idx(5)] = 1.0  # POST
+    prev_d = t0.delta
+    t0.update(-40.0, post_st)
+    assert t0.delta == prev_d
+
+
+def test_fit_level_stopped_modes_and_ar1():
+    """fit_level(..., per_ride_offset=True, stopped_modes=True, ar1=True) recovers distinct
+    doors-open vs doors-closed standing means, AR(1) phi/sd, and steady-state calibrated ar_weight."""
+    from labels.frames import CLOSE_CHIME, MOVING, OPEN, OPEN_CHIME, POST, PRE, FrameLabels
+    from model import fit
+
+    rng = np.random.default_rng(13)
+    true_stopped = np.array([-4.5, -2.5, 0.0, -0.5, -5.0])  # PRE, OPEN_CHIME, OPEN, CLOSE_CHIME, POST
+    true_mv = np.array([-2.5, 0.0, 2.5, 5.5, 8.0, 8.5, 9.5, 9.5])
+    phi_true = 0.75
+    xs, labels, masks = [], [], []
+    for offset in (-47.0, -57.5, -42.0):
+        modes = np.r_[np.full(30, PRE), np.full(20, OPEN_CHIME), np.full(60, OPEN),
+                      np.full(20, CLOSE_CHIME), np.full(30, POST), np.full(240, MOVING)]
+        v = np.r_[np.zeros(160), np.linspace(1.0, 35.0, 240)]
+        T = len(v)
+        mu = np.where(v == 0, true_stopped[np.clip(modes - 1, 0, 4)],
+                      np.interp(v, fit.LEVEL_V_KNOTS[1:], true_mv))
+        # Generate AR(1) background + small white noise
+        e = np.zeros(T)
+        for t in range(1, T):
+            e[t] = phi_true * e[t - 1] + rng.normal(0, 1.0)
+        xs.append(offset + mu + e + rng.normal(0, 0.3, T))
+        labels.append(FrameLabels(v=v, confident=np.ones(T, bool), mode=modes,
+                                  on_train=np.ones(T, int), phone=np.zeros(T, int),
+                                  leg=np.full(T, ""), source=np.full(T, "")))
+        masks.append(np.ones(T, bool))
+
+    q0 = fit.fit_level(xs, labels, masks, per_ride_offset=True, stopped_modes=True, ar1=True)
+    assert q0["mean"][0] == 0.0 and q0["stopped_mean"][2] == 0.0
+    assert np.allclose(q0["stopped_mean"], true_stopped, atol=0.8)
+    assert 0.55 < q0["ar_phi"] < 0.85
+    assert q0["ar_sd"] < q0["sd"]
+    assert 0.0 < q0["ar_weight"] <= 1.0
+    # Shift invariance holds for all fields including stopped_mean and AR(1) params
+    q1 = fit.fit_level([xs[0] + 9.2, xs[1] - 18.4, xs[2] + 4.0], labels, masks,
+                       per_ride_offset=True, stopped_modes=True, ar1=True)
+    assert q1 == q0
+
+
+def test_trans_ar1_matches_dense_forward_backward_smooth_upto_and_viterbi():
+    """Fast _Trans with AR(1) rumble + accel factors matches dense matrix inference identically."""
+    from model import infer
+
+    rng = np.random.default_rng(14)
+    p = {"dynamics": _dynamics(), "dwell": {"1": 2.0, "2": 6.0, "3": 20.0, "4": 8.0, "5": 5.0}}
+    base = infer._prep_transitions(p)
+    T, N = 8, states.N
+    heard = np.array([False, True, False, False, True, False, False, False])
+    factors = rng.uniform(0.2, 1.0, (T, len(base["dv_u"])))
+    ar_dmu = rng.normal(0.0, 2.0, len(base["Aq_csc"].data))
+    ar_y = np.array([0.5, -1.2, np.nan, 2.3, -0.4, 0.8, 1.1])
+    ar_sd = np.full(T - 1, 1.6)
+    trans = infer._Trans(base, heard, factors, ar=(ar_dmu, ar_y, ar_sd, 0.4))
+    log_b = rng.normal(0.0, 0.5, (T, N))
+    prior = emissions.prior()
+
+    m_fast = hmm.messages(log_b, trans, prior)
+    m_ref = hmm.messages(log_b, lambda t: trans(t).toarray(), prior)
+    assert np.allclose(m_fast.gamma, m_ref.gamma, atol=1e-10)
+    assert np.allclose(m_fast.alpha, m_ref.alpha, atol=1e-10)
+    assert np.isclose(m_fast.loglik, m_ref.loglik, atol=1e-9)
+    assert np.allclose(hmm.smooth_upto(m_fast, log_b, trans, 4),
+                       hmm.smooth_upto(m_ref, log_b, lambda t: trans(t).toarray(), 4), atol=1e-10)
+    v_fast = hmm.viterbi(log_b, trans, prior)
+    v_ref = hmm.viterbi(log_b, lambda t: trans(t).toarray(), prior)
+    assert np.array_equal(v_fast, v_ref)
