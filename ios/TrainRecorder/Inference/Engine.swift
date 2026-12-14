@@ -20,6 +20,9 @@ import simd
 /// (`AlongLive`) keeps a belief about. A second filter runs alongside without the
 /// acceleration (`blind`); the tracker learns from the speed changes the two agree on.
 ///
+/// The rumble is weighed by the gain offset `RumbleLive` learns as it goes, from a third
+/// filter without the rumble (`noRumble`), on each step (its AR(1) residual).
+///
 /// Stops and the station layer are model/stations.py's, run causally (`localise(causal=True)`):
 ///  - the first stop is when a door chime, opening or closing, has been heard for 1 s;
 ///    after it, each time the filter has had the train standing for 10 s after moving for
@@ -52,6 +55,7 @@ final class InferenceEngine {
         let turning: Double  // rad/s rms
         let resting: Bool
         let liveOK: Bool
+        let rumbleDb: Double
     }
 
     /// The hidden-state belief and what rides along with it.
@@ -60,6 +64,11 @@ final class InferenceEngine {
         var blind: [Double]  // the same filter without the acceleration
         var tracker: AlongLive?  // (not before the gyro frame can be used)
         var from: From?  // the second this belief is about; nil before the first
+        // the rumble's gain offset (nil: no rumble in the model), learnt from a filter
+        // without the rumble, from the first door chime heard on
+        var rumble: RumbleLive?
+        var noRumble: [Double]
+        var seenChime = false
     }
 
     /// What a step did, beyond the belief.
@@ -67,6 +76,8 @@ final class InferenceEngine {
         var factor: [Float]?  // the acceleration's weight on each speed change (nil: none)
         var yawCross: Double?  // the yaw rate the sideways acceleration implied in the second stepped from
         var reading: Double?  // m/s^2 along the track, where the direction is known
+        var b: [Double]  // the emission likelihoods used, scaled to a maximum of 1 (the rumble's included)
+        var ar: (y: Double, sd: Double)?  // the rumble's AR(1) observation on the step, if it weighed it
     }
 
     /// A second whose prompt measurements are in but whose accelerometer spectrum isn't.
@@ -78,9 +89,10 @@ final class InferenceEngine {
         let toneRel: [Double]  // the motor tone's relative log-likelihood per speed
         let toneSteady: [Float]  // the audio line spectrum with its steady lines out
         let heard: Bool  // a door-open chime is heard: the step into this second may re-anchor
+        let anyChime: Bool  // a door chime, opening or closing, is heard
         var from: From {
             From(accLive: frame.accLive, liveQ: frame.liveQ, turning: pow(10, Double(frame.gyroRms)),
-                 resting: phone[0] > 0.5, liveOK: frame.liveOK)
+                 resting: phone[0] > 0.5, liveOK: frame.liveOK, rumbleDb: Double(frame.rumbleDb))
         }
     }
 
@@ -90,6 +102,7 @@ final class InferenceEngine {
         let b: [Float]  // the emission likelihoods, scaled to a maximum of 1
         let heard: Bool  // for the step into this second
         let factor: [Float]?  // the acceleration's weight on the step into this second
+        let ar: (y: Double, sd: Double)?  // the rumble's AR(1) observation on the step into this second
     }
 
     /// A settled second, from the start: what the station layer's measurements are made from.
@@ -112,6 +125,10 @@ final class InferenceEngine {
     private let reDv: [Int]  // per state: the speed change of its re-anchor (to a stand), in dvs
     private let dv0: Int  // no speed change, in dvs
     private let jump: [Bool]  // per state: a re-anchor from it is a speed change no train makes
+    // the rumble's AR(1) residual: the distinct expected innovations (mu[to] - phi mu[from])
+    // of the transitions, and each transition's, as an index into them
+    private let rumble: RumbleLive?
+    private let dmus: [Double], sDmu: [Int], mDmu: [Int]
     private var settled: Filter
     private var pending: [Pending] = []
     private var phone = [1.0 / 3, 1.0 / 3, 1.0 / 3]
@@ -178,7 +195,23 @@ final class InferenceEngine {
         reDv = model.v.map { index(-$0) }
         jump = model.v.map { $0 > model.along["MAX_DV"]! }
         (sFrom, sTo, sP, mFrom, mTo, mP, mDv, self.dvs) = (sf, st, sp, mf, mt, mp, md, dvs)
-        settled = Filter(alpha: model.prior, blind: model.prior)
+        rumble = (model.level["rumble"] ?? nil).map { RumbleLive($0, model: model) }
+        if let r = rumble, r.usesAR, let mu = model.level["rumble"]??.mu {
+            var at: [Double: Int] = [:], dmus: [Double] = []
+            func index(_ i: Int, _ j: Int) -> Int {
+                let d = mu[j] - r.phi * mu[i]
+                if let k = at[d] { return k }
+                at[d] = dmus.count
+                dmus.append(d)
+                return dmus.count - 1
+            }
+            sDmu = zip(sf, st).map(index)
+            mDmu = zip(mf, mt).map(index)
+            self.dmus = dmus
+        } else {
+            (dmus, sDmu, mDmu) = ([], [], [])
+        }
+        settled = Filter(alpha: model.prior, blind: model.prior, rumble: rumble, noRumble: model.prior)
         stationLayer = StationLayer(model: model)
     }
 
@@ -265,14 +298,15 @@ final class InferenceEngine {
         }
         let toneSteady = toneHistory.removeSteady(f.toneSpec, model.steady["tone"]!)
         let toneRel = addComb(model.tone, toneSteady, &lb)
-        if let r = model.level["rumble"] ?? nil { addLevel(r, Double(f.rumbleDb), &lb) }
+        // (the rumble is weighed in each step, by the gain offset learnt so far: advance)
         if state == 0 {  // vibration levels: a resting phone only
             for (b, name) in ["vib_low", "vib_high"].enumerated() {
                 if let v = model.level["\(name)_resting"] ?? nil { addLevel(v, Double(f.vibDb[b]), &lb) }
             }
         }
         return Pending(frame: f, lb: lb, phone: phone, phoneState: state, toneRel: toneRel, toneSteady: toneSteady,
-                       heard: Double(f.openChime) >= model.chime_edges[0])
+                       heard: Double(f.openChime) >= model.chime_edges[0],
+                       anyChime: Double(f.openChime) >= model.chime_edges[0] || Double(f.closeChime) >= model.chime_edges[0])
     }
 
     /// A second's accelerometer spectrum has arrived: finish its emissions and make it
@@ -323,9 +357,8 @@ final class InferenceEngine {
             }
         }
         if stop || !kept.isEmpty {
-            var top = -Double.infinity
-            for x in lb { top = max(top, x) }
-            kept.append(Kept(alpha: settled.alpha.map { Float($0) }, b: lb.map { Float(exp($0 - top)) }, heard: p.heard, factor: step.factor))
+            kept.append(Kept(alpha: settled.alpha.map { Float($0) }, b: step.b.map { Float($0) }, heard: p.heard,
+                             factor: step.factor, ar: step.ar))
         }
         if stop {
             stopStood.append(stand ? standStart : t)  // (the start of this stand: the counters are reset, not standStart)
@@ -360,10 +393,11 @@ final class InferenceEngine {
                 for s in 0..<n { next[s] = Double(k.b[s]) * beta[s] }
                 for s in 0..<n { beta[s] = 0 }
                 let f = k.factor
+                let (sp, mp) = k.ar.map(arWeighed) ?? (sP, mP)
                 next.withUnsafeBufferPointer { nx in beta.withUnsafeMutableBufferPointer { be in
                     let stay = f.map { Double($0[dv0]) } ?? 1
-                    for e in 0..<sFrom.count { be[sFrom[e]] += sP[e] * stay * nx[sTo[e]] }
-                    mFrom.withUnsafeBufferPointer { from in mTo.withUnsafeBufferPointer { to in mP.withUnsafeBufferPointer { p in
+                    for e in 0..<sFrom.count { be[sFrom[e]] += sp[e] * stay * nx[sTo[e]] }
+                    mFrom.withUnsafeBufferPointer { from in mTo.withUnsafeBufferPointer { to in mp.withUnsafeBufferPointer { p in
                         if let f {
                             f.withUnsafeBufferPointer { fp in mDv.withUnsafeBufferPointer { dv in
                                 for e in 0..<from.count { be[from[e]] += p[e] * Double(fp[dv[e]]) * nx[to[e]] }
@@ -442,24 +476,50 @@ final class InferenceEngine {
         return out
     }
 
-    /// One forward step of the HMM into the second `p` with log emissions `lb`
-    /// (model/infer.py's online filter), the transition weighed by the acceleration read
-    /// over the step.
+    /// One forward step of the HMM into the second `p` with log emissions `lb` (all but the
+    /// rumble's) (model/infer.py's online filter), the transition weighed by the
+    /// acceleration read over the step and by the rumble.
     @discardableResult
     private func advance(_ f: inout Filter, _ lb: [Double], _ p: Pending) -> Step {
-        let top = lb.max()!
-        let b = lb.map { exp($0 - top) }
-        var step = Step()
+        let bBase = likelihoods(lb)
+        var step = Step(b: bBase)
         defer { f.from = p.from }
+        let x = Double(p.frame.rumbleDb)
         guard let from = f.from else {  // the first second: the prior times its emissions
-            f.alpha = normalised(zip(f.alpha, b).map { $0 * $1 })
+            f.alpha = normalised(zip(f.alpha, bBase).map { $0 * $1 })
             f.blind = f.alpha
+            f.noRumble = f.alpha
+            f.seenChime = p.anyChime
+            if f.seenChime { f.rumble?.update(x, post: f.noRumble, v: model.v) }
             return step
         }
+        // the rumble, about the gain offset learnt so far: on the step (AR(1) residual) or
+        // on this second; nothing before the first door chime (the platform's audio is
+        // forgotten then) or before the offset has locked on
+        var sp = sP, mp = mP
+        if let r = f.rumble {
+            if p.anyChime, !f.seenChime {
+                f.seenChime = true
+                f.rumble!.forget(1)
+            }
+            if f.seenChime, f.rumble!.delta != nil {
+                if r.usesAR {
+                    if let obs = f.rumble!.arObs(from.rumbleDb, x) {
+                        step.ar = obs
+                        (sp, mp) = arWeighed(obs)
+                    }
+                } else if let ll = f.rumble!.emit(x) {
+                    step.b = likelihoods(zip(lb, ll).map { $0 + $1 })
+                }
+            }
+        }
+        let b = step.b
+        let noRumble = f.noRumble
         let pr = model.p_reanchor, chime = model.open_chime_state
         guard options.accel, from.liveOK else {
-            f.alpha = normalised(plain(f.alpha, b, heard: p.heard))
-            if options.accel { f.blind = normalised(plain(f.blind, b, heard: p.heard)) }
+            f.alpha = normalised(weighed(f.alpha, b, heard: p.heard, sp: sp, mp: mp).a)
+            if options.accel { f.blind = normalised(weighed(f.blind, b, heard: p.heard, sp: sp, mp: mp).a) }
+            learnRumble(&f, noRumble, bBase, p, factor: nil)
             return step
         }
         let to = p.from
@@ -474,10 +534,10 @@ final class InferenceEngine {
         var blindPre = [Double](repeating: 0, count: n)
         var uSt = [Double](repeating: 0, count: nSt), vSt = uSt
         for e in 0..<sFrom.count {
-            uSt[sTo[e]] += f.alpha[sFrom[e]] * sP[e]
-            vSt[sTo[e]] += f.blind[sFrom[e]] * sP[e]
+            uSt[sTo[e]] += f.alpha[sFrom[e]] * sp[e]
+            vSt[sTo[e]] += f.blind[sFrom[e]] * sp[e]
         }
-        mFrom.withUnsafeBufferPointer { fr in mTo.withUnsafeBufferPointer { tt in mP.withUnsafeBufferPointer { pp in mDv.withUnsafeBufferPointer { dv in
+        mFrom.withUnsafeBufferPointer { fr in mTo.withUnsafeBufferPointer { tt in mp.withUnsafeBufferPointer { pp in mDv.withUnsafeBufferPointer { dv in
             f.alpha.withUnsafeBufferPointer { al in f.blind.withUnsafeBufferPointer { bl in b.withUnsafeBufferPointer { bb in
                 for e in 0..<fr.count {
                     let j = tt[e]
@@ -534,49 +594,74 @@ final class InferenceEngine {
         step.factor = factor.map { Float($0) }
 
         // this filter's step, weighed
+        let (a, jumped) = weighed(f.alpha, b, heard: p.heard, factor: factor, sp: sp, mp: mp)
+        let total = a.reduce(0, +)
+        f.alpha = a.map { $0 / total }
+        // the belief jumped: it wasn't following the train, and so neither was the direction
+        if p.heard { f.tracker!.forget(pr * jumped * b[chime] / total) }
+        learnRumble(&f, noRumble, bBase, p, factor: factor)
+        return step
+    }
+
+    /// The filter without the rumble takes the same step (the same weight from the
+    /// acceleration, if any), and the rumble's offset learns from where it then stands.
+    private func learnRumble(_ f: inout Filter, _ prev: [Double], _ bBase: [Double], _ p: Pending, factor: [Double]?) {
+        guard f.rumble != nil else { return }
+        let (a, jumped) = weighed(prev, bBase, heard: p.heard, factor: factor, sp: sP, mp: mP)
+        let total = a.reduce(0, +)
+        guard total > 0 else { return }
+        f.noRumble = a.map { $0 / total }
+        if p.heard { f.rumble!.forget(model.p_reanchor * jumped * bBase[model.open_chime_state] / total) }
+        if f.seenChime { f.rumble!.update(Double(p.frame.rumbleDb), post: f.noRumble, v: model.v) }
+    }
+
+    /// The transition's probabilities, between standing states and the rest, each weighed
+    /// by the rumble's AR(1) observation on the step (not the re-anchor's).
+    private func arWeighed(_ obs: (y: Double, sd: Double)) -> (s: [Double], m: [Double]) {
+        let af = dmus.map { rumble!.factor(obs, dmu: $0) }
+        return ((0..<sP.count).map { sP[$0] * af[sDmu[$0]] }, (0..<mP.count).map { mP[$0] * af[mDmu[$0]] })
+    }
+
+    /// One step: alpha through the transition (probabilities `sp`, `mp`), each speed change
+    /// weighed by `factor` (nil: not weighed), with the re-anchor if a chime is `heard`;
+    /// times the emissions `b` (not normalised). Also: how much of it re-anchored from a
+    /// speed no train stops from (before the emissions).
+    private func weighed(_ alpha: [Double], _ b: [Double], heard: Bool, factor: [Double]? = nil,
+                         sp: [Double], mp: [Double]) -> (a: [Double], jumped: Double) {
         var a = [Double](repeating: 0, count: n)
-        mFrom.withUnsafeBufferPointer { fr in mTo.withUnsafeBufferPointer { tt in mP.withUnsafeBufferPointer { pp in mDv.withUnsafeBufferPointer { dv in
-            f.alpha.withUnsafeBufferPointer { al in factor.withUnsafeBufferPointer { fa in a.withUnsafeMutableBufferPointer { out in
-                for e in 0..<fr.count { out[tt[e]] += fa[dv[e]] * al[fr[e]] * pp[e] }
-            } } }
-        } } } }
-        for j in 0..<nSt { a[j] += factor[dv0] * uSt[j] }
+        let stay = factor?[dv0] ?? 1
+        for e in 0..<sFrom.count { a[sTo[e]] += stay * alpha[sFrom[e]] * sp[e] }
+        mFrom.withUnsafeBufferPointer { fr in mTo.withUnsafeBufferPointer { tt in mp.withUnsafeBufferPointer { pp in
+            alpha.withUnsafeBufferPointer { al in a.withUnsafeMutableBufferPointer { out in
+                if let factor {
+                    factor.withUnsafeBufferPointer { fa in mDv.withUnsafeBufferPointer { dv in
+                        for e in 0..<fr.count { out[tt[e]] += fa[dv[e]] * al[fr[e]] * pp[e] }
+                    } }
+                } else {
+                    for e in 0..<fr.count { out[tt[e]] += al[fr[e]] * pp[e] }
+                }
+            } }
+        } } }
         var jumped = 0.0
-        if p.heard {
+        if heard {
+            let pr = model.p_reanchor
             var into = 0.0
             for s in 0..<n {
-                let x = f.alpha[s] * factor[reDv[s]]
+                let x = alpha[s] * (factor?[reDv[s]] ?? 1)
                 into += x
                 if jump[s] { jumped += x }
             }
             for j in 0..<n { a[j] *= 1 - pr }
-            a[chime] += pr * into
+            a[model.open_chime_state] += pr * into
         }
-        var total = 0.0
-        for j in 0..<n { a[j] *= b[j]; total += a[j] }
-        f.alpha = a.map { $0 / total }
-        // the belief jumped: it wasn't following the train, and so neither was the direction
-        if p.heard { f.tracker!.forget(pr * jumped * b[chime] / total) }
-        return step
+        for j in 0..<n { a[j] *= b[j] }
+        return (a, jumped)
     }
 
-    /// A step without the acceleration: alpha A, times the emissions b (not normalised).
-    private func plain(_ alpha: [Double], _ b: [Double], heard: Bool) -> [Double] {
-        var new = [Double](repeating: 0, count: n)
-        for e in 0..<sFrom.count { new[sTo[e]] += alpha[sFrom[e]] * sP[e] }
-        mFrom.withUnsafeBufferPointer { fr in mTo.withUnsafeBufferPointer { tt in mP.withUnsafeBufferPointer { pp in
-            alpha.withUnsafeBufferPointer { al in new.withUnsafeMutableBufferPointer { nw in
-                for e in 0..<fr.count { nw[tt[e]] += al[fr[e]] * pp[e] }
-            } }
-        } } }
-        if heard {
-            let pr = model.p_reanchor
-            let all = alpha.reduce(0, +)
-            for j in 0..<n { new[j] *= 1 - pr }
-            new[model.open_chime_state] += pr * all
-        }
-        for j in 0..<n { new[j] *= b[j] }
-        return new
+    /// Emission likelihoods from log emissions, scaled to a maximum of 1.
+    private func likelihoods(_ lb: [Double]) -> [Double] {
+        let top = lb.max()!
+        return lb.map { exp($0 - top) }
     }
 
     private func normalised(_ x: [Double]) -> [Double] {
@@ -631,15 +716,27 @@ final class InferenceEngine {
     @discardableResult
     private func addComb(_ c: Model.Comb, _ spec: [Float], _ lb: inout [Double]) -> [Double] {
         var ll = [Double](repeating: 0, count: nV)
-        var pooled = spec
+        var buffer = spec
+        /// The spectrum max-pooled over `extra` more bins each side.
+        func pooled(_ extra: Int) -> [Float] {
+            guard extra > 0 else { return spec }
+            Filters.maximum(spec, size: 2 * extra + 1, into: &buffer)
+            return buffer
+        }
+        /// Which prominence bin `z` is in (numpy's digitize).
+        func bin(_ z: Float, _ edges: [Double]) -> Int {
+            var k = 0
+            while k < edges.count, Double(z) >= edges[k] { k += 1 }
+            return k
+        }
         for p in c.partials {
-            var s = spec
-            if p.extra > 0 { Filters.maximum(spec, size: 2 * p.extra + 1, into: &pooled); s = pooled }
-            for v in 0..<nV where p.bin[v] >= 0 {
-                let z = Double(s[p.bin[v]])
-                var zb = 0
-                while zb < c.z_edges.count, z >= c.z_edges[zb] { zb += 1 }
-                ll[v] += p.table[p.band[v]][zb]
+            let s = pooled(p.extra)
+            for v in 0..<nV where p.bin[v] >= 0 { ll[v] += p.table[p.band[v]][bin(s[p.bin[v]], c.z_edges)] }
+        }
+        for j in c.joints ?? [] {  // two lines that collide, scored together
+            let s1 = pooled(j.extra1), s2 = pooled(j.extra2)
+            for v in 0..<nV where j.bin1[v] >= 0 && j.bin2[v] >= 0 {
+                ll[v] += j.table[j.band[v]][bin(s1[j.bin1[v]], j.z_edges)][bin(s2[j.bin2[v]], j.z_edges)]
             }
         }
         let top = ll.max()!

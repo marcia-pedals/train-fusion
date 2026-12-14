@@ -12,8 +12,22 @@ struct Model: Decodable {
         let table: [[Double]]  // [speed band][prominence bin] log-likelihood ratio
         let extra: Int  // extra max-pooling (bins each side) before the lookup
     }
-    struct Comb: Decodable { let partials: [Partial]; let z_edges: [Double] }
-    struct Level: Decodable { let mu: [Double]; let sd: Double; let weight: Double }
+    /// Two partials close enough to collide (the wheel's 1x line and the bogie's
+    /// wheelbase), scored together through one 2-D table.
+    struct Joint: Decodable {
+        let bin1: [Int], bin2: [Int]  // per speed state: spectrum bin of each, -1 = off the end
+        let band: [Int]  // per speed state: first index of `table`
+        let z_edges: [Double]  // prominence bins of this table (coarser than the comb's)
+        let table: [[[Double]]]  // [speed band][bin of partial 1][bin of partial 2] log-likelihood ratio
+        let extra1: Int, extra2: Int
+    }
+    struct Comb: Decodable { let partials: [Partial]; let z_edges: [Double]; let joints: [Joint]? }
+    struct Level: Decodable {
+        let mu: [Double]  // per state
+        let sd: Double; let weight: Double
+        // an AR(1) residual (the rumble): coefficient, innovation sd, weight
+        let ar_phi: Double?; let ar_sd: Double?; let ar_weight: Double?
+    }
     struct Accel: Decodable { let outlier: Double; let sd_outlier: Double }
     struct Phone: Decodable { let mean: [Double]; let sd: [Double]; let `switch`: Double }
     struct Bins: Decodable { let `in`: [Int]; let side: [Int] }
@@ -76,6 +90,7 @@ struct Model: Decodable {
     let level: [String: Level?]
     let level_outlier: Double
     let level_floor: Double
+    let rumble_live: [String: Double]  // model/emissions.py's RUMBLE_LIVE_*
     let accel: Accel
     let along: [String: Double]  // model/along.py's constants
     let motion: [String: Double]  // features/motion.py's and frames.py's

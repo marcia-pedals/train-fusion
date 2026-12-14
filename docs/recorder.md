@@ -55,12 +55,12 @@ Three, behind a tab bar:
      station the line slides to show the train at that station, between the one before and
      the one after, without distances; when the train is clearly moving again it slides
      back to the two-station view;
-  3. the last four stops, newest first: station, and when the doors opened and closed (the
-     start of each chime). Stations are named by working back from the current fix along
-     the measured leg lengths, so the table stays a skeleton until the fix is confident;
-  4. icons for how good the information is: the phone (lying still / held / being moved),
+  3. icons for how good the information is: the phone (lying still / held / being moved),
      the motor tone, the along-track acceleration, and the wheel vibration. Green good,
-     yellow fair, red missing, grey not in play. Tap for each one's state and a number.
+     yellow fair, red missing, grey not in play. Tap for each one's state and a number;
+  4. the last four stops, newest first: station, and when the doors opened and closed (the
+     start of each chime). Stations are named by working back from the current fix along
+     the measured leg lengths, so the table stays a skeleton until the fix is confident.
 - **Settings**: miles and mph, or kilometres and km/h; **Phone Data**: Keep Recordings
   (None, Last 3, All); **Sharing**: Measurements (Ask, Always, or Never),
   Recordings (Ask or Never), and Delete Shared Data, a screen of its own
@@ -123,8 +123,8 @@ the last real stop's station plus the distance since.
 
 `ios/TrainRecorder/Inference/` is a Swift re-implementation: `Features.swift` (per-second
 measurements, with Accelerate for the FFTs), `Along.swift` (the along-track acceleration's
-tracker), `Engine.swift` (phone state, the HMM's forward step, stops, the smoothing at each
-stop), `Heading.swift` (the compass heading of travel), `Stations.swift` (the station
+tracker), `Rumble.swift` (the rumble's gain offset, learnt as the ride goes), `Engine.swift`
+(phone state, the HMM's forward step, stops, the smoothing at each stop), `Heading.swift` (the compass heading of travel), `Stations.swift` (the station
 layer), `LiveDial.swift` (the acceleration dial between beliefs), `Drivers.swift` (live and
 replay) and `ReplaySources.swift` (a recording's files as a replay's input, and the dump of
 a replay). The fitted model and the track come from `model.json` in the bundle,
@@ -141,8 +141,13 @@ The model is the pipeline's, step for step: the train's acceleration is read in 
 state, from the accelerometer turned into a frame that the gyro keeps still, with a
 direction and a zero that the tracker finds as it goes; the yaw rate comes from the sideways
 acceleration that goes with it; and at each stop the compass heading of travel over the
-ride so far is set against the track's (`phone-sensor-fusion/model/README.md`). There is no
-barometer in it (the app still records one).
+ride so far is set against the track's (`phone-sensor-fusion/model/README.md`). The
+rumble's level is relative to standing: each recording's gain offset (phones and pockets
+differ by several dB) is learnt from the first door chime on, from seconds that a filter
+run alongside without the rumble is sure of, and the rumble then weighs each step by how
+it changed (an AR(1) residual) rather than each second by its level. The wheel's 1×
+line and the bogie's wheelbase line, too close to tell apart at low speed, are scored
+together through one 2-D table. There is no barometer in it (the app still records one).
 
 One thing the online version can't have as the offline pipeline does: the gyro's yaw rate
 while the phone rests is about the resting stretch's vertical and less its median, which

@@ -2,8 +2,8 @@ import SwiftUI
 import simd
 
 /// What the model believes, for someone glancing at their phone on a train: what the
-/// train is doing, where it is, where it has stopped, and how good the measurements
-/// behind that are.
+/// train is doing, where it is, how good the measurements behind that are, and where it
+/// has stopped.
 ///
 /// Every card keeps its size whether or not it has anything to show yet (a greyed-out
 /// skeleton stands in), so the screen doesn't jump as fixes arrive.
@@ -20,8 +20,8 @@ struct BeliefView: View {
             if let message { Text(message).font(.footnote).foregroundStyle(.red) }
             StatusCard(belief: b, waiting: belief == nil ? waiting : nil)
             PlaceCard(belief: b)
-            StopsCard(belief: b, start: start)
             SensorRow(belief: b, live: dial)
+            StopsCard(belief: b, start: start)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

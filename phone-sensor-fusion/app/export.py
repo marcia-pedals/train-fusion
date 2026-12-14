@@ -48,11 +48,13 @@ def sig(x, digits=9):
 
 
 def level(q):
+    """Per state, the expected level (each stopped mode its own, where fitted so); and for
+    a level with an AR(1) residual (rumble), its coefficient, innovation sd and weight."""
     if not q:
         return None
-    knots, mean = np.asarray(q["knots"]), np.asarray(q["mean"])
-    mu = np.where(states.MODE == 0, np.interp(states.V, knots[1:], mean[1:]), mean[0])
-    return {"mu": r(mu, 3), "sd": q["sd"], "weight": q["weight"]}
+    out = {"mu": r(emissions.level_mu(q), 3), "sd": q["sd"], "weight": q["weight"]}
+    out.update({k: q[k] for k in ("ar_phi", "ar_sd", "ar_weight") if k in q})
+    return out
 
 
 def comb_tables(p, f, pooled):
@@ -164,6 +166,8 @@ def main():
         "wheel": wheel,
         "level": {k.replace("/", "_"): level(v) for k, v in p["level"].items()},
         "level_outlier": emissions.LEVEL_OUTLIER, "level_floor": emissions.LEVEL_FLOOR,
+        # the rumble's causal gain offset (model/emissions.py RumbleLive)
+        "rumble_live": {k: float(getattr(emissions, f"RUMBLE_LIVE_{k}")) for k in ("INIT_N", "MAX_W", "MAX_SD", "INIT_SD", "CRUISE_V")},
         "accel": {"outlier": emissions.ACCEL_OUTLIER[0], "sd_outlier": emissions.ACCEL_OUTLIER[1]},
         # the acceleration's tracker (model/along.py Live) and the heading's fit (model/stations.py)
         "along": {k: float(getattr(along, k)) for k in (
