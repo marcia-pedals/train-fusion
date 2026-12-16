@@ -48,6 +48,7 @@ from labels.frames import MOVING, PHONE_STATES, FrameLabels
 from maps import track as trackmod
 from model import stations
 from model.infer import Result
+from model.patterns import StopPattern
 
 PAD_S = 5.0  # a labelled stop's window reaches this far beyond its labelled times
 FIX_P = 0.9  # the localiser has a fix once it puts this on the true station and direction
@@ -205,20 +206,21 @@ def _departure(first: load.Stop, lab: FrameLabels) -> int:
 
 
 def ride(res: Result, f: dict, lab: FrameLabels, stops: list[load.Stop], leg_rows: list[dict], key: dict,
-         trace: dict | None = None) -> dict:
+         trace: dict | None = None, patterns: tuple[StopPattern, ...] | None = None) -> dict:
     """`trace`, if given, gets the causal localiser's belief per second (model/ride_view.py)."""
     T = len(res.v)
     t_move0 = _departure(stops[0], lab)
     t_end = min(int(np.ceil(stops[-1].times.max())), T)
     row = {**key, "stops": len(stops), "legs": len(leg_rows), "moving_s": float(t_end - t_move0)}
 
-    loc_c = stations.localise(res, f, causal=True)
+    loc_c = stations.localise(res, f, causal=True, patterns=patterns)
     wrong, best, best_place, best_wrong = np.zeros(T, bool), np.zeros(T), np.full((T, 2), -1), np.zeros(T, bool)
     top_wrong = np.zeros(T)
     p = _p_true(loc_c, stops, lab, T, wrong, best, best_place, best_wrong, top_wrong)
     if trace is not None:
         trace.update(p_true=p, p_best=best, p_top_wrong=top_wrong, best_place=best_place, best_wrong=best_wrong,
-                     wrong=wrong, stops=loc_c.t_stop, stops_m=loc_c.leg_m)
+                     wrong=wrong, stops=loc_c.t_stop, stops_m=loc_c.leg_m,
+                     patterns=loc_c.patterns, pattern_p_filt=loc_c.pattern_p_filt)
     row["loc_filt_confident_wrong_s"] = float(np.sum(wrong[t_move0:t_end]))
     fixed = np.flatnonzero(p[t_move0:t_end] >= FIX_P)
     if len(fixed):
@@ -229,7 +231,7 @@ def ride(res: Result, f: dict, lab: FrameLabels, stops: list[load.Stop], leg_row
         row["loc_filt_time_to_fix_s"] = row["loc_filt_lost_s"] = None
     row["loc_filt_stops"] = len(loc_c.t_stop)
 
-    loc = stations.localise(res, f)
+    loc = stations.localise(res, f, patterns=patterns)
     if trace is not None:
         trace.update(stops_hindsight=loc.t_stop, stops_hindsight_m=loc.leg_m)
     real = loc.path >= 0

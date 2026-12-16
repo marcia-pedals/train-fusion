@@ -47,10 +47,11 @@ import numpy as np
 import polars as pl
 
 from common import parallel, paths
+from common.recording import Recording
 from features import comb, frames
 from labels import load as label_load
 from labels.frames import frame_labels
-from model import comb_view, dynamics_view, emissions, evaluate, fit, infer, ride_view, schemas
+from model import comb_view, dynamics_view, emissions, evaluate, fit, infer, patterns, ride_view, schemas
 
 
 class _Enc(json.JSONEncoder):
@@ -121,7 +122,8 @@ def _init_worker(ids):
     _L = {rid: frame_labels(rid) for rid in ids}
 
 
-def run_fold(test: str, ids: list[str], run: Path, ablate: bool) -> tuple[list, list, list[str]]:
+def run_fold(test: str, ids: list[str], run: Path, ablate: bool,
+             ride_patterns: tuple[patterns.StopPattern, ...] | None = None) -> tuple[list, list, list[str]]:
     """Leave `test` out: fit on the others, infer and evaluate on it, write its files.
     Returns its leg rows, ride rows and the lines to print (printed by the caller, so that
     folds run at once don't interleave)."""
@@ -140,7 +142,7 @@ def run_fold(test: str, ids: list[str], run: Path, ablate: bool) -> tuple[list, 
         key = {"ride": test, "variant": name}
         legs = evaluate.legs(res, L[test], stops, key)
         trace = {}
-        r = evaluate.ride(res, F[test], L[test], stops, legs, key, trace)
+        r = evaluate.ride(res, F[test], L[test], stops, legs, key, trace, patterns=ride_patterns)
         if name == "all measurements":
             ride_view.export(test, p, res, F[test], L[test], stops, trace, run)
         leg_rows += legs
@@ -149,14 +151,16 @@ def run_fold(test: str, ids: list[str], run: Path, ablate: bool) -> tuple[list, 
     return leg_rows, ride_rows, out
 
 
-def run_folds(ids: list[str], run: Path, ablate: bool, jobs: int):
+def run_folds(ids: list[str], run: Path, ablate: bool, jobs: int,
+              pats_by_ride: dict[str, tuple[patterns.StopPattern, ...] | None]):
     """Every fold's (leg rows, ride rows, lines), in the order of `ids`, as each is ready."""
+    pats_list = [pats_by_ride[rid] for rid in ids]
     if jobs == 1:
-        for test in ids:
-            yield run_fold(test, ids, run, ablate)
+        for test, rp in zip(ids, pats_list):
+            yield run_fold(test, ids, run, ablate, rp)
         return
     with parallel.pool(jobs, initializer=_init_worker, initargs=(ids,)) as ex:
-        yield from ex.map(run_fold, ids, [ids] * len(ids), [run] * len(ids), [ablate] * len(ids))
+        yield from ex.map(run_fold, ids, [ids] * len(ids), [run] * len(ids), [ablate] * len(ids), pats_list)
 
 
 def main():
@@ -165,6 +169,9 @@ def main():
     ap.add_argument("--features", action="store_true", help="recompute the features (and the audio spectrogram)")
     ap.add_argument("--ablate", action="store_true")
     ap.add_argument("--final", action="store_true")
+    ap.add_argument("--no-patterns", action="store_true", help="disable GTFS stop-pattern priors in the station layer")
+    ap.add_argument("--p-skip-known", type=float, default=patterns.P_SKIP_KNOWN,
+                    help=f"skip probability inside known GTFS stop patterns (default: {patterns.P_SKIP_KNOWN})")
     ap.add_argument("--name", help="name the run (default: when it started)")
     ap.add_argument("--jobs", type=int, default=parallel.default_jobs(),
                     help="recordings / folds at once (default: one per core); 1 runs them here, without workers")
@@ -189,6 +196,10 @@ def main():
 
     run_name, run = start_run(args.name, args.ablate)
     print(f"run {run_name}: {run}")
+    pats_by_ride = {
+        rid: None if args.no_patterns else patterns.for_time(float(Recording(rid).unix(0.0)), p_skip_known=args.p_skip_known)
+        for rid in ids
+    }
     dynamics_view.export([L[i] for i in ids], run)
     jobs = min(args.jobs, len(ids))
     if jobs == 1:
@@ -205,7 +216,7 @@ def main():
         print(f"{len(ids)} folds, {jobs} at a time")
     del L  # the workers load their own: don't hold a copy here while they run
     leg_rows, ride_rows = [], []
-    for legs, rides, lines in run_folds(ids, run, args.ablate, jobs):
+    for legs, rides, lines in run_folds(ids, run, args.ablate, jobs, pats_by_ride):
         leg_rows += legs
         ride_rows += rides
         print("\n".join(lines), flush=True)

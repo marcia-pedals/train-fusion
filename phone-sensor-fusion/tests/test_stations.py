@@ -4,8 +4,9 @@ import numpy as np
 
 from labels.frames import MOVING, OPEN, OPEN_CHIME
 from maps import track as trackmod
-from model import hmm, states, stations
+from model import hmm, patterns, states, stations
 from model.infer import Result
+from model.patterns import StopPattern
 
 
 def _ride(stops, false_at):
@@ -293,3 +294,168 @@ def test_departure_heading_still_informs_stop_when_compass_drifts_mid_leg():
     h1 = stations._heading_meas(f, res.v, t_stop, causal=True, upto=t1 + 1)
     assert h1 is not None and np.isnan(h1[t1 - 30:t1 + 1]).all()  # arrival window completely masked
     assert loc_yes.filt[1, :, 0].sum() > 0.95 > loc_no.filt[1, :, 0].sum() + 0.15
+
+
+def _sample_patterns():
+    """Typical weekday southbound + northbound Local & Express patterns plus 10% unknown."""
+    n = len(trackmod.load().stations)
+    # Weekday local skips Broadway (6), Stanford (16), College Park (23)
+    local_sb = tuple(i for i in range(n) if i not in (6, 16, 23))
+    # Express serves SF, 22nd, SSF, Millbrae, Hillsdale, RWC, PA, MV, Sunnyvale, SJ Diridon
+    express_sb = (0, 1, 3, 5, 10, 13, 15, 19, 20, 24)
+    return (
+        StopPattern(local_sb, 0, 0.30, patterns.P_SKIP_KNOWN, "local SB"),
+        StopPattern(local_sb[::-1], 1, 0.30, patterns.P_SKIP_KNOWN, "local NB"),
+        StopPattern(express_sb, 0, 0.15, patterns.P_SKIP_KNOWN, "express SB"),
+        StopPattern(express_sb[::-1], 1, 0.15, patterns.P_SKIP_KNOWN, "express NB"),
+        StopPattern(tuple(range(n)), 0, 0.05, patterns.P_SKIP_UNKNOWN, "unknown SB", is_unknown=True),
+        StopPattern(tuple(range(n - 1, -1, -1)), 1, 0.05, patterns.P_SKIP_UNKNOWN, "unknown NB", is_unknown=True),
+    )
+
+
+def test_pattern_stop0_preserves_prior_across_different_lengths():
+    tr = trackmod.load()
+    pats = _sample_patterns()
+    meas = {"yaw": None, "yaw_sd": None, "heading": None}
+    loc = stations._localise(tr, meas, (), np.array([5]), np.zeros(21), np.zeros(20),
+                             p_false=stations.P_FALSE, patterns=pats)
+    priors = np.array([p.prior for p in pats])
+    assert np.allclose(loc.pattern_p, priors, rtol=0, atol=1e-12)
+    assert np.allclose(loc.pattern_p_filt[0], priors, rtol=0, atol=1e-12)
+
+
+def test_express_pattern_beats_local_and_unknown_on_express_ride():
+    pats = _sample_patterns()
+    stops = [0, 1, 3, 5, 10, 13]
+    tr, res, f = _ride(stops, {})
+    loc = stations.localise(res, f, use=(), patterns=pats)
+    assert list(loc.path) == stops
+    assert loc.path_dir == 0
+    assert loc.pattern_p[2] > 0.95  # express SB dominates despite half the prior of local SB
+    assert loc.path_p > 0.95
+
+
+def test_local_pattern_beats_express_and_unknown_on_local_ride():
+    pats = _sample_patterns()
+    stops = [7, 8, 9, 10, 11, 12]
+    tr, res, f = _ride(stops, {})
+    loc = stations.localise(res, f, use=(), patterns=pats)
+    assert list(loc.path) == stops
+    assert loc.path_dir == 0
+    # Normalized skip rows make local (p_skip=0.05) beat unknown (p_skip=0.30) decisively
+    assert loc.pattern_p[0] > 0.90
+    assert loc.pattern_p[0] > loc.pattern_p[4] * 10
+
+
+def test_express_pattern_rejects_false_stop_at_skipped_station():
+    """A signal hold right at Belmont (station 11, served by Local but skipped by Express)
+    during an Express ride should be recognized as a false stop."""
+    pats = _sample_patterns()
+    tr = trackmod.load()
+    # Hillsdale (10) -> RWC (13), with a false stand right at Belmont's fraction along the leg
+    frac = float(tr.leg_m(10, 11) / tr.leg_m(10, 13))
+    stops = [0, 1, 3, 5, 10, 13, 15]
+    _, res, f = _ride(stops, {4: frac})
+    loc = stations.localise(res, f, use=(), patterns=pats)
+    assert list(loc.path) == [0, 1, 3, 5, 10, -1, 13, 15]
+    assert loc.p_real[5] < 0.2
+    assert loc.pattern_p[2] > 0.9
+
+
+def test_unknown_fallback_recovers_unscheduled_stop_pattern():
+    """A ride stopping at Stanford (16), which no known pattern serves, falls back to unknown."""
+    pats = _sample_patterns()
+    stops = [13, 14, 15, 16, 17, 18]
+    _, res, f = _ride(stops, {})
+    loc = stations.localise(res, f, use=(), patterns=pats)
+    assert list(loc.path) == stops
+    assert loc.path_dir == 0
+    assert loc.pattern_p[4] > 0.9  # unknown SB takes over
+    assert loc.path_p > 0.8
+
+
+def test_path_p_sums_agreeing_patterns_instead_of_splitting():
+    """Regular Local and College-Park Local agree identically north of Santa Clara;
+    path_p must sum both patterns' weights rather than capping at ~0.5."""
+    n = len(trackmod.load().stations)
+    reg_local = tuple(i for i in range(n) if i not in (6, 16, 23))
+    cp_local = tuple(i for i in range(n) if i not in (6, 16))
+    pats = (
+        StopPattern(reg_local, 0, 0.45, patterns.P_SKIP_KNOWN, "local SB"),
+        StopPattern(cp_local, 0, 0.45, patterns.P_SKIP_KNOWN, "college-park local SB"),
+        StopPattern(tuple(range(n)), 0, 0.05, patterns.P_SKIP_UNKNOWN, "unknown SB", is_unknown=True),
+        StopPattern(tuple(range(n - 1, -1, -1)), 1, 0.05, patterns.P_SKIP_UNKNOWN, "unknown NB", is_unknown=True),
+    )
+    stops = [7, 8, 9, 10, 11, 12]
+    _, res, f = _ride(stops, {})
+    loc = stations.localise(res, f, use=(), patterns=pats)
+    assert list(loc.path) == stops
+    # Posterior stays split ~50/50 between the two locals, yet path_p stays near 1.0
+    assert 0.35 < loc.pattern_p[0] < 0.65
+    assert 0.35 < loc.pattern_p[1] < 0.65
+    assert loc.path_p > 0.90
+    calls = [loc.p_real[j] * loc.smooth[j, a, loc.path_dir] if a >= 0 else 1 - loc.p_real[j]
+             for j, a in enumerate(loc.path)]
+    assert loc.path_p <= min(calls) + 1e-9
+
+
+def test_yaw_votes_across_directed_patterns():
+    """Shared full-line yaw normalization must let yaw distinguish SB vs NB on the same leg."""
+    tr = trackmod.load()
+    # Station 0 -> 1 (SF -> 22nd) has a strong curve (~47 deg); same distance in SB vs NB has opposite yaw sign
+    _, res, f = _ride([0, 1], {})
+    T = len(res.v)
+    t_stop = stations.stops(res, f, causal=False)
+    t0, t1 = int(t_stop[0]), int(t_stop[1])
+    stand = stations.standing(res, False)
+    dist = np.r_[0, np.cumsum(np.where(stand, 0.0, res.v) * stations.DT)]
+    d = float(dist[t1] - dist[t0])
+    pos = (dist[t0:t1] - dist[t0]) * float(tr.leg_m(0, 1)) / d
+    yaw = np.full(T, np.nan)
+    yaw[t0:t1] = res.v[t0:t1] * tr.curvature_on_leg([0], [1], pos)[0]
+    meas = {"yaw": yaw, "yaw_sd": np.full(T, stations.YAW_SD), "heading": None}
+    pats = (
+        StopPattern((0, 1), 0, 0.5, patterns.P_SKIP_KNOWN, "SB"),
+        StopPattern((1, 0), 1, 0.5, patterns.P_SKIP_KNOWN, "NB"),
+    )
+    loc_no = stations._localise(tr, meas, (), t_stop, dist, res.v, stations.P_FALSE, patterns=pats)
+    loc = stations._localise(tr, meas, ("yaw",), t_stop, dist, res.v, stations.P_FALSE, patterns=pats)
+    assert loc_no.pattern_p[0] < 0.6
+    assert loc.pattern_p[0] > 0.95
+    assert loc.smooth[1, 1, 0] > 0.95
+
+
+def test_heading_disambiguates_directed_patterns_and_stays_bounded():
+    pats = _sample_patterns()
+    # 0 -> 1 (SF -> 22nd): heading settles southbound over northbound immediately
+    _, res, f = _imu_ride([0, 1])
+    loc = stations.localise(res, f, use=("heading",), causal=True, patterns=pats)
+    sb_mass = sum(loc.pattern_p_filt[1, m] for m, p in enumerate(pats) if p.direction == 0)
+    assert sb_mass > 0.85
+    assert loc.filt[1, :, 0].sum() > 0.85
+
+    # Persistent 180-deg backwards compass on a multi-stop ride is still overridden by distances
+    stops = [7, 8, 9, 10, 11, 12]
+    _, res2, f2 = _imu_ride(stops)
+    f2["att_q"] = _z_rot(np.full(len(res2.v), 180.0))
+    loc_no = stations.localise(res2, f2, use=(), patterns=pats)
+    loc_yes = stations.localise(res2, f2, use=("heading",), patterns=pats)
+    assert np.allclose(loc_yes.p_real, loc_no.p_real)
+    assert list(loc_yes.path) == stops
+    assert loc_yes.path_dir == 0
+
+
+def test_causal_localise_with_patterns_is_invariant_to_future_frames():
+    pats = _sample_patterns()
+    _, res, f = _imu_ride([7, 8, 9])
+    loc1 = stations.localise(res, f, use=("heading",), causal=True, patterns=pats)
+    cut = int(loc1.t_stop[1]) + 1
+    f_future = {k: v.copy() for k, v in f.items()}
+    f_future["acc_live"][cut:] = 5.0
+    f_future["att_q"][cut:] = _z_rot(np.linspace(0.0, 720.0, len(res.v) - cut))
+    f_future["mag_accuracy"][cut:] = 0
+    loc2 = stations.localise(res, f_future, use=("heading",), causal=True, patterns=pats)
+    assert np.allclose(loc1.filt[:2], loc2.filt[:2], rtol=0, atol=1e-12)
+    assert np.allclose(loc1.now_filt[:2], loc2.now_filt[:2], rtol=0, atol=1e-12)
+    assert np.allclose(loc1.p_real_filt[:2], loc2.p_real_filt[:2], rtol=0, atol=1e-12)
+    assert np.allclose(loc1.pattern_p_filt[:2], loc2.pattern_p_filt[:2], rtol=0, atol=1e-12)

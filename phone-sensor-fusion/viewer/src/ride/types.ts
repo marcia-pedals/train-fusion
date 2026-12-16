@@ -72,6 +72,16 @@ export interface RideMeta {
   // the live localiser's best guess through the ride: stretches [t0, t1) of one guess and
   // one status (confident: confidently wrong); absent in older runs
   loc_guesses?: {t0: number; t1: number; station: string; dir: "south" | "north"; status: "right" | "wrong" | "confident"}[];
+  // the live localiser's posterior over candidate stop patterns: piecewise constant from t[k]
+  // to t[k + 1], starting from the prior at t = 0 and updating at each live stop; absent in older runs
+  loc_patterns?: {
+    names: string[];
+    unknown: boolean[];
+    ends?: [string, string][];
+    extra?: string[][];
+    t: number[];
+    p: number[][];
+  };
 }
 
 /** The ride with its binary files loaded, but for the spectrograms (RideView loads those after). */

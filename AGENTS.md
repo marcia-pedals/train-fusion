@@ -3,17 +3,23 @@
 How the code is organised is in [README.md](README.md) and [docs/pipeline.md](docs/pipeline.md).
 One rule that's easy to break without noticing:
 
-## Only the source stages read the raw archive
+## Only the source stages read the raw archive (GTFS pipeline)
 
-The raw archive (`gtfs/`: static GTFS zips; `rt/`: GTFS-RT snapshots and fetch logs, both in
-the shared data directory, `paths.SHARED`) is read by exactly two stages:
+This rule applies to the GTFS pipeline (`train_fusion/` and the explorer), not to
+`phone-sensor-fusion/` (which is independent of `train_fusion/` and may read raw static
+GTFS zips directly from `paths.SHARED / "gtfs"`).
+
+In the GTFS pipeline, the raw archive (`gtfs/`: static GTFS zips; `rt/`: GTFS-RT snapshots
+and fetch logs, both in the shared data directory, `paths.SHARED`) is read by exactly two
+stages:
 
 - `static` reads static GTFS zips;
 - `decode` reads GTFS-RT snapshots and the fetcher's logs.
 
-Every other stage, and the explorer's data loaders (`train_fusion/explorer_data.py`), read
-only tables that earlier stages wrote to `data/derived` (declared in each stage's
-`schemas.py`). Never open a zip, a `.pb` file or a fetch log anywhere else.
+Every other GTFS pipeline stage, and the explorer's data loaders
+(`train_fusion/explorer_data.py`), read only tables that earlier stages wrote to
+`data/derived` (declared in each stage's `schemas.py`). Never open a zip, a `.pb` file or
+a fetch log anywhere else in `train_fusion/` or the explorer.
 
 If a later stage needs something from the source that no table has yet, add it to a source
 stage's tables instead of going back to the source. For example:

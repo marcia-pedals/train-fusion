@@ -184,6 +184,19 @@ tfoot td.label { text-transform: uppercase; font-size: 10px; letter-spacing: .06
 .track.axis .gutter .name { color: var(--text); font-variant-numeric: tabular-nums; }
 .tracks { position: relative; user-select: none; -webkit-user-select: none; touch-action: none; cursor: crosshair; }
 .tracks .gutter { cursor: default; }
+.track-plot { position: relative; min-width: 0; }
+.pat-labels { position: absolute; top: 0; left: 0; pointer-events: none; z-index: 1; }
+.pat-row { display: flex; align-items: center; padding-left: 2px; }
+.pat-pill {
+  display: inline-flex; align-items: center; gap: 3px;
+  height: 14px; padding: 0 5px; border-radius: 3px;
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  font-size: 11px; line-height: 1; color: var(--text); white-space: nowrap;
+}
+.pat-pill.pat-unk { color: var(--muted); }
+.pat-pill.pat-sub { margin-left: 14px; color: var(--muted); }
+.pat-toggle { border: 0; pointer-events: auto; cursor: pointer; }
+.pat-toggle:hover { background: var(--surface); color: var(--accent); }
 .cursor-line, .hover-line { position: absolute; top: 0; bottom: 0; width: 0; pointer-events: none; }
 .cursor-line { border-left: 2px solid var(--text); }
 .hover-line { border-left: 1px dashed var(--faint); }

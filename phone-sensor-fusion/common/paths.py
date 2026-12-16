@@ -23,6 +23,7 @@ LABELS_PREFIX = "labels/"
 RECORDINGS_DATA = SHARED / "recordings"
 RECORDINGS = RECORDINGS_DATA / "raw"  # raw, as uploaded by the phone: bucket -> laptop only
 LABELS = RECORDINGS_DATA / "labels"  # manual labels: not rebuildable, not checked in, synced both ways
+GTFS = SHARED / "gtfs"  # static GTFS zips (YYYY-MM-DD/*.zip)
 WHISPER = SHARED / "whisper"  # transcripts (exploration/transcribe.py) and the model they use
 DERIVED = REPO / "data" / "phone-sensor-fusion"  # caches and outputs, rebuildable
 PARAMS = HERE / "params"  # all.json: fitted on every labelled recording (checked in)

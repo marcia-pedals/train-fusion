@@ -105,6 +105,14 @@ function RideView({ride}: {ride: Ride}) {
   // the labelled speed over the line-spectrum tracks; remembered
   const [combLabel, setCombLabel] = useState(() => localStorage.getItem(COMB_LABEL_KEY) !== "0");
   useEffect(() => localStorage.setItem(COMB_LABEL_KEY, combLabel ? "1" : "0"), [combLabel]);
+  const [expandedPatterns, setExpandedPatterns] = useState<Set<string>>(() => new Set());
+  const togglePattern = useCallback((key: string) => {
+    setExpandedPatterns((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  }, []);
   const [plotW, setPlotW] = useState(800);
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -132,7 +140,7 @@ function RideView({ride}: {ride: Ride}) {
   }), [ride, meta, T, dark]);
   const tiles = useMemo((): RideTiles => ({spec: specTiles, accel: accelTiles, ...beliefTiles}), [specTiles, accelTiles, beliefTiles]);
 
-  const allTracks = useTracks(ride, tiles, combLabel, setCombLabel);
+  const allTracks = useTracks(ride, tiles, combLabel, setCombLabel, expandedPatterns, togglePattern);
   const tracks = allTracks.filter((t) => !off.has(t.key));
   const axis = useAxis(meta, view, hide, cursor, hover);
 
@@ -335,7 +343,14 @@ function RideView({ride}: {ride: Ride}) {
                 {t.value && at != null && <span className="value">{t.value(at)}</span>}
                 {legend && <span className="legend-in">{t.legend}</span>}
               </div>
-              <TrackCanvas height={t.height} draw={t.draw} view={view} />
+              {t.overlay ? (
+                <div className="track-plot">
+                  <TrackCanvas height={t.height} draw={t.draw} view={view} />
+                  {t.overlay}
+                </div>
+              ) : (
+                <TrackCanvas height={t.height} draw={t.draw} view={view} />
+              )}
               {below && <><div className="gutter" /><div className="below">{t.below}</div></>}
             </div>
           );

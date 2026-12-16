@@ -94,6 +94,47 @@ def _guesses(place: np.ndarray, best_wrong: np.ndarray, wrong: np.ndarray) -> li
     return out
 
 
+def _loc_patterns(trace: dict) -> dict | None:
+    """Piecewise-constant live pattern posteriors: prior from t=0, updated at each live stop."""
+    pats = trace.get("patterns")
+    p_filt = trace.get("pattern_p_filt")
+    if not pats or p_filt is None:
+        return None
+    tr = trackmod.load()
+    priors = np.array([p.prior for p in pats], float)
+    priors = priors / priors.sum()
+    t_stop = [int(t) for t in trace["stops"]]
+    if len(t_stop) and t_stop[0] == 0:
+        ts = t_stop
+        ps = np.asarray(p_filt, float)
+    else:
+        ts = [0, *t_stop]
+        ps = np.vstack([priors[None, :], p_filt]) if len(p_filt) else priors[None, :]
+    names = [f"{p.route or ('Unknown' if p.is_unknown else 'Pattern')} {'SB' if p.direction == 0 else 'NB'}"
+             for p in pats]
+    unknown = [bool(p.is_unknown) for p in pats]
+    # For patterns sharing the same (name, unknown), compute stops beyond their common intersection
+    groups: dict[tuple[str, bool], list[int]] = {}
+    for m, key in enumerate(zip(names, unknown)):
+        groups.setdefault(key, []).append(m)
+    extra: list[list[str]] = [[] for _ in pats]
+    for idxs in groups.values():
+        if len(idxs) < 2:
+            continue
+        common = set.intersection(*(set(pats[m].stops) for m in idxs))
+        for m in idxs:
+            extra[m] = [tr.stations[s] for s in pats[m].stops if s not in common]
+    ends = [[tr.stations[p.stops[0]], tr.stations[p.stops[-1]]] for p in pats]
+    return {
+        "names": names,
+        "unknown": unknown,
+        "ends": ends,
+        "extra": extra,
+        "t": ts,
+        "p": _r(ps, 3),
+    }
+
+
 def _true_stops(lab: FrameLabels, stops: list[load.Stop]) -> list[dict]:
     """The stops the labels make under the localiser's own rule (stations.stops): from the
     first labelled door chime, then each labelled stand of STAND_MIN_S after moving for
@@ -255,5 +296,6 @@ def export(rid: str, p: dict, res: Result, f: dict, lab: FrameLabels, stops: lis
         "loc_stops_hindsight_m": _r(trace["stops_hindsight_m"], 1),
         "true_stops": _true_stops(lab, stops),
         "loc_guesses": _guesses(trace["best_place"], trace["best_wrong"], trace["wrong"]),
+        **({"loc_patterns": lp} if (lp := _loc_patterns(trace)) is not None else {}),
     }
     (out / "meta.json").write_text(json.dumps(meta, separators=(",", ":")))

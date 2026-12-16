@@ -6,7 +6,7 @@ import {
   DOOR_CLOSE, DOOR_OPEN, MODE_SHORT, drawBand, drawCrosses, drawEvents, drawGrid, drawLine,
   drawLoading, drawStrip, drawTiles, makeStackTiles, type Tiles,
 } from "./draw";
-import {DIVERGING, DIVERGING_DARK, MAGMA, MODE_COLORS, cssVar, xOf} from "./timeline";
+import {BLUES, BLUES_DARK, DIVERGING, DIVERGING_DARK, MAGMA, MODE_COLORS, cssVar, xOf} from "./timeline";
 import type {LevelCurve, Ride, View} from "./types";
 
 export interface Track {
@@ -24,6 +24,8 @@ export interface Track {
   // a row of its own under the track; `sharedBelow`: under the last of the group's tracks that is on
   below?: ReactNode;
   sharedBelow?: boolean;
+  // optional DOM overlay aligned over the track's canvas (e.g. clickable row labels)
+  overlay?: ReactNode;
 }
 
 export const GROUPS = {
@@ -46,6 +48,7 @@ export const PRESETS: {name: string; on: string[] | null}[] = [
 ];
 
 const GUESS_H = 24;  // px: the localiser's best-guess row, under its probabilities
+const PATTERN_ROW_H = 18;  // px: one row per stop pattern in the live pattern posterior heatmap
 
 /** The rasters as tiles; the spectrograms' only once they have loaded. */
 export interface RideTiles {
@@ -59,7 +62,8 @@ export interface RideTiles {
 
 /** The tracks, top to bottom, built once per ride (independent of pan/zoom `view`). */
 export function useTracks(ride: Ride, tiles: RideTiles,
-                          combLabel: boolean, setCombLabel: (on: boolean) => void): Track[] {
+                          combLabel: boolean, setCombLabel: (on: boolean) => void,
+                          expandedPatterns: Set<string>, togglePattern: (key: string) => void): Track[] {
   const {meta} = ride;
   const s = meta.series;
   const T = meta.T;
@@ -443,9 +447,148 @@ export function useTracks(ride: Ride, tiles: RideTiles,
             }
           }
         }},
+      ...(meta.loc_patterns && meta.loc_patterns.names.length ? [(() => {
+        const lp = meta.loc_patterns!;
+        const M = lp.names.length;
+        // Group patterns sharing (name, unknown); order NB first then SB, alphabetical within each direction, Unknown last
+        const isNB = (name: string) => name.endsWith(" NB");
+        interface PatGroup { key: string; name: string; unknown: boolean; members: number[]; p: number[] }
+        const byKey = new Map<string, {name: string; unknown: boolean; members: number[]}>();
+        for (let m = 0; m < M; m++) {
+          const key = `${lp.unknown[m] ? "u" : "k"}:${lp.names[m]}`;
+          let g = byKey.get(key);
+          if (!g) { g = {name: lp.names[m], unknown: lp.unknown[m], members: []}; byKey.set(key, g); }
+          g.members.push(m);
+        }
+        const groups: PatGroup[] = [...byKey.entries()]
+          .sort(([, a], [, b]) => {
+            const da = isNB(a.name) ? 0 : 1, db = isNB(b.name) ? 0 : 1;
+            if (da !== db) return da - db;
+            const ua = a.unknown ? 1 : 0, ub = b.unknown ? 1 : 0;
+            if (ua !== ub) return ua - ub;
+            return a.name.localeCompare(b.name);
+          })
+          .map(([key, g]) => ({
+            key, ...g,
+            p: lp.p.map((row) => g.members.reduce((sum, m) => sum + row[m], 0)),
+          }));
+        const subLabel = (m: number, idx: number): string => {
+          const ex = lp.extra?.[m];
+          if (ex && ex.length > 0) {
+            return "+ " + ex.map((st) => (ex.length <= 2 ? st : stationCode(st))).join(", ");
+          }
+          const end = lp.ends?.[m];
+          if (end) return `${stationCode(end[0])}→${stationCode(end[1])}`;
+          return `#${idx + 1}`;
+        };
+        interface DisplayRow {
+          id: string;
+          label: string;
+          unknown: boolean;
+          sub: boolean;
+          toggleKey?: string;
+          expanded?: boolean;
+          p: number[];  // [K] posterior at each step lp.t[k]
+        }
+        const rows: DisplayRow[] = [];
+        for (const g of groups) {
+          const multi = g.members.length > 1;
+          const open = multi && expandedPatterns.has(g.key);
+          rows.push({
+            id: g.key,
+            label: multi ? `${g.name} (${g.members.length})` : g.name,
+            unknown: g.unknown,
+            sub: false,
+            toggleKey: multi ? g.key : undefined,
+            expanded: open,
+            p: g.p,
+          });
+          if (open) {
+            // Order sub-patterns by fewest extra stops first, then alphabetically
+            const ordered = [...g.members].sort((a, b) => {
+              const la = lp.extra?.[a]?.length ?? 0, lb = lp.extra?.[b]?.length ?? 0;
+              if (la !== lb) return la - lb;
+              return subLabel(a, 0).localeCompare(subLabel(b, 0));
+            });
+            ordered.forEach((m, idx) => {
+              rows.push({
+                id: `${g.key}:${m}`,
+                label: subLabel(m, idx),
+                unknown: g.unknown,
+                sub: true,
+                p: lp.p.map((row) => row[m]),
+              });
+            });
+          }
+        }
+        const R = rows.length;
+        const stepAt = (t: number) => {
+          let k = 0;
+          while (k + 1 < lp.t.length && lp.t[k + 1] <= t) k++;
+          return k;
+        };
+        return {
+          key: "loc-patterns", name: "Stop patterns, live", short: "Patterns", group: "loc",
+          height: R * PATTERN_ROW_H,
+          legend: <span className="key"><i className="ramp" style={{background: bluesCss()}} />0 … 1</span>,
+          value: (i: number) => {
+            const k = stepAt(i);
+            const order = groups.map((g) => [g.p[k], g] as const).sort((a, b) => b[0] - a[0]);
+            const top = order.filter(([p], idx) => idx === 0 || (idx < 3 && p >= 0.02));
+            return <>{top.map(([p, g]) => <span key={g.key}>{g.name} <b>{p.toFixed(2)}</b></span>)}</>;
+          },
+          overlay: (
+            <div className="pat-labels">
+              {rows.map((r) => (
+                <div className="pat-row" style={{height: PATTERN_ROW_H}} key={r.id}>
+                  {r.toggleKey ? (
+                    <button
+                      type="button"
+                      className={r.unknown ? "pat-pill pat-toggle pat-unk" : "pat-pill pat-toggle"}
+                      aria-expanded={r.expanded}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => { e.stopPropagation(); togglePattern(r.toggleKey!); }}
+                    >
+                      {r.label}
+                    </button>
+                  ) : (
+                    <span className={`pat-pill${r.sub ? " pat-sub" : ""}${r.unknown ? " pat-unk" : ""}`}>
+                      {r.label}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          ),
+          draw: (ctx: CanvasRenderingContext2D, w: number, h: number, view: View) => {
+            const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+            const lut = dark ? BLUES_DARK : BLUES;
+            const rowH = h / R;
+            for (let k = 0; k < lp.t.length; k++) {
+              const t0 = lp.t[k], t1 = k + 1 < lp.t.length ? lp.t[k + 1] : T;
+              if (t1 <= view.t0 || t0 >= view.t1) continue;
+              const x0 = Math.max(xOf(t0, view, w), 0), x1 = Math.min(xOf(t1, view, w), w);
+              const bw = Math.max(x1 - x0, 0.5) + 0.3;
+              for (let r = 0; r < R; r++) {
+                ctx.fillStyle = lutRgb(lut, rows[r].p[k]);
+                ctx.fillRect(x0, r * rowH, bw, rowH);
+              }
+            }
+            // vertical update marks at each live stop
+            ctx.fillStyle = colors.grid + "99";
+            for (let k = 1; k < lp.t.length; k++) {
+              const t = lp.t[k];
+              if (t >= view.t0 && t <= view.t1) ctx.fillRect(Math.round(xOf(t, view, w)), 0, 1, h);
+            }
+            // horizontal row dividers
+            ctx.fillStyle = colors.grid + "80";
+            for (let r = 1; r < R; r++) ctx.fillRect(0, Math.round(r * rowH), w, 1);
+          },
+        } satisfies Track;
+      })()] : []),
     ];
     return tracksOut;
-  }, [ride, meta, tiles, vMax, speedBins, s, T, combLabel, setCombLabel]);
+  }, [ride, meta, tiles, vMax, speedBins, s, T, combLabel, setCombLabel, expandedPatterns, togglePattern]);
 }
 
 /** A level curve's mean at speed v (0: standing, optional mode 1..5 for stopped_mean),
@@ -486,6 +629,19 @@ function rampCss(): string {
   const lut = window.matchMedia("(prefers-color-scheme: dark)").matches ? DIVERGING_DARK : DIVERGING;
   const stops = [0, 64, 128, 192, 255].map((k) => `rgb(${lut[4 * k]},${lut[4 * k + 1]},${lut[4 * k + 2]})`);
   return `linear-gradient(to right, ${stops.join(",")})`;
+}
+
+/** The belief probability colour scale (0..1), for the stop-patterns legend. */
+function bluesCss(): string {
+  const lut = window.matchMedia("(prefers-color-scheme: dark)").matches ? BLUES_DARK : BLUES;
+  const stops = [0, 64, 128, 192, 255].map((k) => `rgb(${lut[4 * k]},${lut[4 * k + 1]},${lut[4 * k + 2]})`);
+  return `linear-gradient(to right, ${stops.join(",")})`;
+}
+
+/** RGB string from a 256-entry RGBA lookup table for a value in [0, 1]. */
+function lutRgb(lut: Uint8ClampedArray, x: number): string {
+  const k = Math.round(Math.min(Math.max(x, 0), 1) * 255) * 4;
+  return `rgb(${lut[k]},${lut[k + 1]},${lut[k + 2]})`;
 }
 
 /** A speed belief at one second: its mean and central 95 %, m/s. */
