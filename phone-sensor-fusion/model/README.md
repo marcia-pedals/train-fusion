@@ -209,7 +209,10 @@ device motion get the distance + yaw beliefs unchanged.
 Not every stop layer 1 finds is a stop at a station: a hold at a signal, or other
 trains' noise on a platform taken for motion. Each stop may be false (prior 5 % each, so a
 run of them costs that per stop); the leg then runs on to the next one, and the false stops
-fall anywhere along it. A
+fall anywhere along it. Open ends (false stops before the first real stop or after the last)
+are also bounded by the remaining track length to the line's end (with a small floor
+`TERMINUS_TOL_M` at a terminus), so a hypothesis near a terminus cannot stay alive by calling
+kilometres of travel past the end of the line false. A
 false stop splits a leg into two that fit no pair of stations, while the leg run on
 through it fits one; that is how it shows. Only the distances decide this: the span's
 total is what its distance gives it, yaw only shares it out among station pairs, and compass

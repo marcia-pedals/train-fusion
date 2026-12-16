@@ -459,3 +459,50 @@ def test_causal_localise_with_patterns_is_invariant_to_future_frames():
     assert np.allclose(loc1.now_filt[:2], loc2.now_filt[:2], rtol=0, atol=1e-12)
     assert np.allclose(loc1.p_real_filt[:2], loc2.p_real_filt[:2], rtol=0, atol=1e-12)
     assert np.allclose(loc1.pattern_p_filt[:2], loc2.pattern_p_filt[:2], rtol=0, atol=1e-12)
+
+
+def test_open_tail_bound_eliminates_post_terminus_hypothesis():
+    tr = trackmod.load()
+    n = len(tr.stations)
+    meas = {"yaw": None, "yaw_sd": None, "heading": None}
+    # First leg matches the penultimate southbound leg (a -> b, with b one stop before the
+    # southern terminus), followed by a leg far longer than the remaining track past b.
+    a, b = n - 3, n - 2
+    d1 = float(tr.leg_m(a, b))
+    d2 = float(tr.leg_m(b, n - 1)) + 4000.0
+    t_stop = np.array([10, 100, 300])
+    dist = np.zeros(310)
+    dist[100:300] = d1
+    dist[300:] = d1 + d2
+    v = np.zeros(309)
+
+    for pats in (None, _sample_patterns()):
+        loc = stations._localise(tr, meas, (), t_stop, dist, v, p_false=stations.P_FALSE, full=True, patterns=pats)
+        loc_last = stations._localise(tr, meas, (), t_stop, dist, v, p_false=stations.P_FALSE, full=False, patterns=pats)
+        # At stop 1, (b, south) is plausible; after d2 past b, calling stop 2 false cannot keep it alive.
+        assert loc.now_filt[1, b, 0] > 0.2
+        assert loc.now_filt[2, b, 0] < 0.01
+        assert loc.now_filt[2, n - 1, 0] < 0.01
+        # full=False (causal fast path) matches full=True exactly at the last stop.
+        assert np.allclose(loc_last.filt[0], loc.filt[-1], rtol=0, atol=1e-12)
+        assert np.allclose(loc_last.now_filt[0], loc.now_filt[-1], rtol=0, atol=1e-12)
+        assert np.allclose(loc_last.p_real_filt[0], loc.p_real_filt[-1], rtol=0, atol=1e-12)
+        assert np.allclose(loc_last.pattern_p_filt[0], loc.pattern_p_filt[-1], rtol=0, atol=1e-12)
+
+
+def test_open_head_bound_rejects_pre_terminus_travel_and_allows_small_jitter():
+    tr = trackmod.load()
+    meas = {"yaw": None, "yaw_sd": None, "heading": None}
+    t_stop = np.array([10, 100])
+    v = np.zeros(109)
+
+    # Small platform/odometry jitter (< TERMINUS_TOL_M) before stop 1: terminus (0, south) stays unpenalized
+    dist_small = np.zeros(110)
+    dist_small[100:] = 100.0
+    loc_small = stations._localise(tr, meas, (), t_stop, dist_small, v, p_false=stations.P_FALSE, full=True)
+    # Large travel (5 km) before stop 1: arriving southbound at northern terminus 0 is impossible
+    dist_big = np.zeros(110)
+    dist_big[100:] = 5000.0
+    loc_big = stations._localise(tr, meas, (), t_stop, dist_big, v, p_false=stations.P_FALSE, full=True)
+    assert loc_small.filt[1, 0, 0] > 0.01
+    assert loc_big.filt[1, 0, 0] < 1e-6

@@ -79,6 +79,7 @@ LEG_OUTLIER_B = 0.04
 LEG_PRUNE = 20.0  # nats: station pairs this much less likely by distance than the best skip the other measurements
 P_UNEXPLAINED = 1e-6  # a leg that fits nothing (a bad distance): any hop ahead is then equally likely
 P_FALSE = 0.05  # a stop the first layer found that wasn't at a station
+TERMINUS_TOL_M = 200.0  # distance floor (m) for open-tail overshoot checks at a terminus
 YAW_SD = 0.004  # rad/s: gyro noise and the bias left after removing the stretch median
 YAW_OUTLIER = 0.05  # share of yaw readings that aren't the track (a nudge of the phone)
 YAW_WEIGHT = 0.2  # consecutive seconds of yaw residual are correlated: count 1 in 5
@@ -230,7 +231,7 @@ def _heading_leg_ratios(tr, h: np.ndarray | None, t_stop: np.ndarray, j: int,
 
 
 def _pattern_heading_ratio(pat: StopPattern, j: int, la_m: np.ndarray, logw_m: dict,
-                           l_open, l_real: float, pre_h) -> np.ndarray | None:
+                           l_head_j: np.ndarray, l_real: float, pre_h) -> np.ndarray | None:
     """[k_m] effective bounded compass likelihood ratio at stop j for pattern `pat`."""
     if pre_h is None:
         return None
@@ -241,7 +242,7 @@ def _pattern_heading_ratio(pat: StopPattern, j: int, la_m: np.ndarray, logw_m: d
     if j == 0:
         return L_first[stops_idx, d] if L_first is not None else None
 
-    t_first = np.full(k_m, l_open(j) + l_real - math.log(k_m))
+    t_first = l_head_j + l_real - math.log(k_m)
     if L_first is not None:
         t_first = t_first + np.log(L_first[stops_idx, d])
     terms = [t_first]
@@ -355,6 +356,15 @@ def _times_log(m, p):
     m = np.asarray(m, float)
     with np.errstate(divide="ignore", invalid="ignore"):
         return np.where(m == 0, 0.0, m * np.log(p))
+
+
+def _end_bound(d_m: float, cap_m: np.ndarray) -> np.ndarray:
+    """[n, 2] log-likelihood penalty when open-tail travel `d_m` exceeds the remaining
+    track length `cap_m` (floored at TERMINUS_TOL_M for jitter at a terminus), using the
+    same Laplace outlier tail and unexplained floor as leg distances."""
+    cap = np.maximum(cap_m, TERMINUS_TOL_M)
+    over = np.maximum(d_m / cap - 1.0, 0.0)
+    return np.where(over > 0.0, np.logaddexp(-over / LEG_OUTLIER_B, math.log(P_UNEXPLAINED)), 0.0)
 
 
 def _lse(x, axis):
@@ -631,6 +641,10 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false, stand: np.ndarray | None 
 
     idx = np.arange(n)
     true_d = tr.leg_m(idx[:, None], idx[None, :]).astype(float)
+    # Remaining track ahead of each (station, direction): south to station n-1, north to 0.
+    rem = np.column_stack([true_d[:, n - 1], true_d[:, 0]])
+    rem[n - 1, 0] = 0.0
+    rem[0, 1] = 0.0
     np.fill_diagonal(true_d, 1.0)
     base_south = _log_skip_matrix(n, P_SKIP)
     log_trans_base = np.where(np.triu(np.ones((n, n), bool), 1), base_south, base_south[::-1, ::-1])
@@ -651,11 +665,19 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false, stand: np.ndarray | None 
                 span_cache[k, j] = obs
 
     # a false stop with no real stop after it (before the first, after the last):
-    # anywhere on an average leg of the full line (constant across patterns so open false
-    # stops never bias pattern weights)
+    # anywhere on an average leg of the full line, bounded by remaining track to the line's
+    # end (depends only on station & direction, so open false stops never bias pattern weights)
     l_open = lambda m: float(_times_log(m, p_false * (n - 1) / tr.length_m))
-    l_open_arr = lambda m: _times_log(m, p_false * (n - 1) / tr.length_m)
     l_real = math.log1p(-p_false)
+    zeros_n2 = np.zeros((n, 2))
+    head_grid = [
+        l_open(j) + (_end_bound(float(dist[t_stop[j]] - dist[t_stop[0]]), rem[:, ::-1]) if j > 0 else zeros_n2)
+        for j in range(J)
+    ]
+    tail_grid = {
+        (k, j): l_open(j - k) + (_end_bound(float(dist[t_stop[j]] - dist[t_stop[k]]), rem) if j > k else zeros_n2)
+        for j in range(J) for k in range(j + 1)
+    }
 
     # Per-pattern forward pass
     pat_stops = [np.asarray(p.stops, int) for p in pats]
@@ -665,6 +687,7 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false, stand: np.ndarray | None 
     for m, pat in enumerate(pats):
         stops_idx = pat_stops[m]
         k_m = len(stops_idx)
+        d = pat.direction
         log_T = _log_skip_matrix(k_m, pat.p_skip)
         log_unexp = _log_unexp_row_matrix(k_m)
         lw_m = {
@@ -675,7 +698,7 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false, stand: np.ndarray | None 
         pat_logw.append(lw_m)
         la_m = np.full((J, k_m), -np.inf)
         for j in range(J):
-            terms = [np.full(k_m, l_open(j) + l_real - math.log(k_m))]  # the first real stop
+            terms = [head_grid[j][stops_idx, d] + l_real - math.log(k_m)]  # the first real stop
             for k in range(j):
                 if (k, j) in lw_m:
                     terms.append(_lse(la_m[k, :, None] + lw_m[k, j], axis=0))
@@ -689,17 +712,17 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false, stand: np.ndarray | None 
         """At stop j, return (filt_j [n, 2], pr_j, now_j [n, 2], pat_p_j [M], L_per_pat | None)."""
         lreal_mix = float(_lse(log_priors + lreal_mat[:, j], axis=None))
         # lfalse per pattern, then mixed
-        lfalse_m = np.array([
-            float(_lse(np.r_[l_open(j + 1), lreal_mat[m, :j] + l_open_arr(j - np.arange(j))], axis=0))
-            for m in range(M)
-        ])
+        lfalse_m = np.empty(M)
+        lnow_per: list[np.ndarray] = []
+        for m in range(M):
+            stops_idx, d = pat_stops[m], pats[m].direction
+            tail_terms = [la_list[m][k] + tail_grid[k, j][stops_idx, d] for k in range(j + 1)]
+            false_terms = [l_open(j + 1)] + [float(_lse(tail_terms[k], axis=None)) for k in range(j)]
+            lfalse_m[m] = float(_lse(np.array(false_terms), axis=0))
+            lnow_per.append(_lse(np.stack(tail_terms), axis=0))
         lfalse_mix = float(_lse(log_priors + lfalse_m, axis=None))
         pr_j = 1.0 / (1.0 + math.exp(lfalse_mix - lreal_mix)) if np.isfinite(lreal_mix) else 0.0
 
-        lnow_per = [
-            _lse(np.stack([la_list[m][k] + l_open(j - k) for k in range(j + 1)]), axis=0)
-            for m in range(M)
-        ]
         lnow_grid = _mix_grid(log_priors, pats, lnow_per, n)
         lall_real = float(_lse(lnow_grid, axis=None))
         lall = float(np.logaddexp(lall_real, l_open(j + 1)))
@@ -713,7 +736,8 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false, stand: np.ndarray | None 
             pre_h = _heading_leg_ratios(tr, meas["heading"], t_stop, j, stand, spans_k)
             if pre_h is not None:
                 L_per_pat = [
-                    _pattern_heading_ratio(pats[m], j, la_list[m], pat_logw[m], l_open, l_real, pre_h)
+                    _pattern_heading_ratio(pats[m], j, la_list[m], pat_logw[m],
+                                           head_grid[j][pat_stops[m], pats[m].direction], l_real, pre_h)
                     for m in range(M)
                 ]
                 with np.errstate(divide="ignore"):
@@ -762,21 +786,24 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false, stand: np.ndarray | None 
     lz_m = np.full(M, -np.inf)
     cand_paths: list[tuple[np.ndarray, int]] = []
     for m, pat in enumerate(pats):
-        k_m = len(pat.stops)
+        stops_idx, d = pat_stops[m], pat.direction
+        k_m = len(stops_idx)
         lw_m = pat_logw[m]
         lb_m = np.full((J, k_m), -np.inf)
         for k in range(J - 1, -1, -1):
-            terms = [np.full(k_m, l_open(J - 1 - k))]  # the last real stop
+            terms = [tail_grid[k, J - 1][stops_idx, d]]  # the last real stop
             for j in range(k + 1, J):
                 if (k, j) in lw_m:
                     terms.append(_lse(lw_m[k, j] + lb_m[j, None, :], axis=1))
             lb_m[k] = _lse(np.stack(terms), axis=0)
         post_list.append(la_list[m] + lb_m)
-        lz_m[m] = float(_lse(lreal_mat[m] + l_open_arr(J - 1 - np.arange(J)), axis=0))
-        local_path, l_pm = _viterbi_pattern(J, k_m, lw_m, l_open, l_real)
+        lz_m[m] = float(_lse(np.stack([la_list[m][k] + tail_grid[k, J - 1][stops_idx, d] for k in range(J)]), axis=None))
+        head_m = [head_grid[j][stops_idx, d] for j in range(J)]
+        tail_m = [tail_grid[j, J - 1][stops_idx, d] for j in range(J)]
+        local_path, l_pm = _viterbi_pattern(J, k_m, lw_m, head_m, tail_m, l_real)
         if np.isfinite(l_pm):
-            global_path = np.where(local_path >= 0, pat_stops[m][np.maximum(local_path, 0)], -1)
-            cand_paths.append((global_path, pat.direction))
+            global_path = np.where(local_path >= 0, stops_idx[np.maximum(local_path, 0)], -1)
+            cand_paths.append((global_path, d))
 
     lz_mix = float(_lse(log_priors + lz_m, axis=None))
     # p_real (outside heading, so compass never alters whether stops were real)
@@ -827,7 +854,8 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false, stand: np.ndarray | None 
             continue
         seen_cands.add(key)
         scores = np.array([
-            log_priors[m] + log_r_pat[m] + _score_path_under_pattern(gpath, d, pats[m], stop_maps[m], pat_logw[m], l_open, l_real)
+            log_priors[m] + log_r_pat[m] + _score_path_under_pattern(
+                gpath, d, pats[m], stop_maps[m], pat_logw[m], l_open, head_grid, tail_grid, l_real)
             for m in range(M)
         ])
         l_cand = float(_lse(scores, axis=None))
@@ -841,14 +869,15 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false, stand: np.ndarray | None 
                         patterns=pats, pattern_p_filt=pattern_p_filt, pattern_p=pattern_p)
 
 
-def _viterbi_pattern(J: int, k_m: int, logw_m: dict, l_open, l_real: float) -> tuple[np.ndarray, float]:
+def _viterbi_pattern(J: int, k_m: int, logw_m: dict, head_m: list[np.ndarray],
+                     tail_m: list[np.ndarray], l_real: float) -> tuple[np.ndarray, float]:
     """Best real-stop path (in pattern-local indices 0..k_m-1, -1 for false) and its log joint probability."""
     if J == 0 or k_m == 0:
         return np.zeros(0, int), -np.inf
     m = np.full((J, k_m), -np.inf)
     back = np.full((J, k_m, 2), -1)  # (k, u) of the real stop before (j, v); -1: none
     for j in range(J):
-        best = np.full(k_m, l_open(j) + l_real - math.log(k_m))  # the first real stop
+        best = head_m[j] + l_real - math.log(k_m)  # the first real stop
         for k in range(j):
             if (k, j) not in logw_m:
                 continue
@@ -860,13 +889,14 @@ def _viterbi_pattern(J: int, k_m: int, logw_m: dict, l_open, l_real: float) -> t
             back[j, better, 0] = k
             back[j, better, 1] = u[better]
         m[j] = best
-    ends = np.array([float(np.max(m[j])) + l_open(J - 1 - j) for j in range(J)])
+    tail_scores = [m[j] + tail_m[j] for j in range(J)]
+    ends = np.array([float(np.max(s)) for s in tail_scores])
     j = int(np.argmax(ends))
     l_best = float(ends[j])
     path = np.full(J, -1)
     if not np.isfinite(l_best):
         return path, -np.inf
-    u = int(np.argmax(m[j]))
+    u = int(np.argmax(tail_scores[j]))
     while j >= 0:
         path[j] = u
         j, u = int(back[j, u, 0]), int(back[j, u, 1])
@@ -874,7 +904,8 @@ def _viterbi_pattern(J: int, k_m: int, logw_m: dict, l_open, l_real: float) -> t
 
 
 def _score_path_under_pattern(path: np.ndarray, direction: int, pat: StopPattern,
-                              stop_map: dict[int, int], logw_m: dict, l_open, l_real: float) -> float:
+                              stop_map: dict[int, int], logw_m: dict, l_open,
+                              head_grid: list[np.ndarray], tail_grid: dict, l_real: float) -> float:
     """Exact log p(observations, path | pat), or -inf if `path` is not valid under `pat`."""
     if direction != pat.direction:
         return -np.inf
@@ -890,13 +921,14 @@ def _score_path_under_pattern(path: np.ndarray, direction: int, pat: StopPattern
         us.append(u)
     if any(b <= a for a, b in zip(us, us[1:])):
         return -np.inf
-    score = l_open(int(real_j[0])) + l_real - math.log(len(pat.stops))
+    j0, jl = int(real_j[0]), int(real_j[-1])
+    score = float(head_grid[j0][int(path[j0]), direction]) + l_real - math.log(len(pat.stops))
     for k, uk, j, uj in zip(real_j, us, real_j[1:], us[1:]):
         lw = logw_m.get((int(k), int(j)))
         if lw is None:
             return -np.inf
         score += float(lw[uk, uj])
-    score += l_open(J - 1 - int(real_j[-1]))
+    score += float(tail_grid[jl, J - 1][int(path[jl]), direction])
     return score
 
 
