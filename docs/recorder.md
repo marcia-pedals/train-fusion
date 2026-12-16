@@ -129,10 +129,14 @@ layer), `Patterns.swift` (the stop patterns it weighs, from the timetable), `Liv
 replay) and `ReplaySources.swift` (a recording's files as a replay's input, and the dump of
 a replay). The fitted model and the track come from `model.json` in the bundle, and the
 timetable from `gtfs.json` (the newest static GTFS feed in the shared data directory, cut
-down to each trip's service, route, span and stations), both written by `just ios-model`.
-The station layer's stop patterns are the trips running within an hour of when the ride
-started; with no `gtfs.json`, on a day the feed has no trips, or for the sample ride, it
-weighs only the all-stations fallback either way. Nothing else is shared with the Python code, on purpose (see
+down to each trip's name, service, route, and stations with their scheduled times), both
+written by `just ios-model`. The station layer's stop patterns are the trips running within
+an hour of when the ride started; with no `gtfs.json`, on a day the feed has no trips, or
+for the sample ride, it weighs only the all-stations fallback either way. Once the position
+is confident, the app guesses which of those trips it is (`RideTimetable.trip`): among the
+trips of stop patterns not ruled out, those not scheduled to leave a stop more than 2.5
+minutes after its doors closed, the latest; the Trip tab then shows each door time against
+the schedule, and the stops still to come. Nothing else is shared with the Python code, on purpose (see
 AGENTS.md).
 
 Cost: one second of data takes a few milliseconds to process, done once a second on a

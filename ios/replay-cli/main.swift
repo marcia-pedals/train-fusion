@@ -61,7 +61,7 @@ let schedule = try? Schedule.load(URL(fileURLWithPath: arguments[0]).deletingLas
 for (k, id) in arguments.dropFirst(3).enumerated() {
     let source: ReplaySource = try id == "sample" ? SampleRide(model: model) : FileSource(recordings.appendingPathComponent(id))
     let engine = InferenceEngine(model: model, options: options, deviceMotion: source.deviceMotion,
-                                 patterns: Schedule.patterns(schedule, startedUnix: source.startedUnix, model: model))
+                                 timetable: Schedule.timetable(schedule, startedUnix: source.startedUnix, model: model))
     let dump = try ReplayDump(folder: folder, id: id)
     dump.attach(engine)
     let started = Date()

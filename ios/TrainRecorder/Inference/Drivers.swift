@@ -61,7 +61,7 @@ final class LiveInference: @unchecked Sendable {
         store.reset()
         switch SharedModel.result {
         case .success(let model):
-            engine = InferenceEngine(model: model, patterns: Schedule.patterns(SharedModel.schedule, startedUnix: startedUnix, model: model))
+            engine = InferenceEngine(model: model, timetable: Schedule.timetable(SharedModel.schedule, startedUnix: startedUnix, model: model))
         case .failure(let error): store.message = "No model: \(error.localizedDescription)"
         }
         guard engine != nil else { return }
@@ -259,7 +259,7 @@ enum Replay {
             id: recording.id) : nil
         func makeEngine() -> InferenceEngine {
             let engine = InferenceEngine(model: model, options: options, deviceMotion: source.deviceMotion,
-                                         patterns: Schedule.patterns(SharedModel.schedule, startedUnix: source.startedUnix, model: model))
+                                         timetable: Schedule.timetable(SharedModel.schedule, startedUnix: source.startedUnix, model: model))
             out?.attach(engine)
             if let dial {
                 engine.features.onAccel = { dial.addAccel($0, $1) }

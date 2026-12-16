@@ -208,6 +208,13 @@ final class ReplayDump {
         if let e = b.wheelEvidence { o["wheel_ev"] = e }
         if let a = b.accelReading { o["a_long"] = a }
         o["pattern_p"] = b.patterns.map(\.p)
+        switch b.trip {
+        case .trip(let name): o["trip"] = name
+        case .missing: o["trip"] = "(missing)"
+        case .notYetKnown: o["trip"] = "(not yet known)"
+        case .unknownPattern: o["trip"] = "(unknown pattern)"
+        case .noneFits: o["trip"] = "(none fits)"
+        }
         if first { o["patterns"] = b.patterns.map(\.name); first = false }
         var data = (try? JSONSerialization.data(withJSONObject: o)) ?? Data()
         data.append(0x0A)

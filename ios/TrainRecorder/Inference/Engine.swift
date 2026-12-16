@@ -166,11 +166,13 @@ final class InferenceEngine {
     private var seconds: [Second] = []  // every settled second
     private var since = 0.0  // m since the latest stop, by the settled belief
     private let stationLayer: StationLayer
+    private let timetable: RideTimetable?
 
     /// deviceMotion: whether iOS's device motion will be fed (FeatureExtractor).
-    /// `patterns`: the stop patterns the station layer weighs (Schedule.patterns); nil, only
-    /// the all-stations fallback.
-    init(model: Model, options: Options = Options(), deviceMotion: Bool = true, patterns: [StopPattern]? = nil) {
+    /// `timetable`: the stop patterns the station layer weighs and the trips running
+    /// (Schedule.timetable); nil, only the all-stations fallback and no trips.
+    init(model: Model, options: Options = Options(), deviceMotion: Bool = true, timetable: RideTimetable? = nil) {
+        self.timetable = timetable
         self.model = model
         self.options = options
         features = FeatureExtractor(model: model, deviceMotion: deviceMotion)
@@ -214,7 +216,7 @@ final class InferenceEngine {
             (dmus, sDmu, mDmu) = ([], [], [])
         }
         settled = Filter(alpha: model.prior, blind: model.prior, rumble: rumble, noRumble: model.prior)
-        stationLayer = StationLayer(model: model, patterns: patterns)
+        stationLayer = StationLayer(model: model, patterns: timetable?.patterns)
     }
 
     /// The belief about every second that has become available since the last call.
@@ -262,6 +264,7 @@ final class InferenceEngine {
         b.pReal = stationLayer.pReal
         b.place = stationLayer.place(metresSinceStop: since + ahead)
         b.stopLog = stopLog()
+        (b.trip, b.schedule) = trip(b)
         if let p = pending.last ?? lastPrepared {
             toneRecent.append(evidence(p.toneRel, at: b.speedMean))
             if toneRecent.count > Self.evidenceSpan { toneRecent.removeFirst() }
@@ -704,6 +707,21 @@ final class InferenceEngine {
     }
 
     /// The stops so far, with the door chimes heard around each and its station.
+    /// Which trip this is (RideTimetable.trip), from the stops in the most likely explanation
+    /// and when their doors closed, once the position is confident.
+    private func trip(_ b: Belief) -> (Belief.Trip, [(station: String, time: Double)]) {
+        guard let timetable, !timetable.trips.isEmpty else { return (.missing, []) }
+        guard let place = b.place, place.confidence > 0.9 else { return (.notYetKnown, []) }
+        if timetable.onlyUnknown(patternP: stationLayer.patternP) { return (.unknownPattern, []) }
+        let stations = model.track.stations
+        let stops = b.stopLog.compactMap { s -> (station: Int, closed: Double)? in
+            guard let name = s.station, let i = stations.firstIndex(of: name), let closed = s.closed else { return nil }
+            return (i, timetable.started + Double(closed))
+        }
+        guard let trip = timetable.trip(patternP: stationLayer.patternP, stops: stops) else { return (.noneFits, []) }
+        return (.trip(trip.name), zip(trip.stops, trip.departures).map { (stations[$0], $1) })
+    }
+
     private func stopLog() -> [Belief.Stop] {
         let names = stationLayer.pathNames()
         return stopTimes.indices.map { k in

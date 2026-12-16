@@ -167,6 +167,18 @@ struct Belief: Sendable {
         let p: Double
     }
     var patterns: [Pattern] = []  // the station layer's order; before the first stop, the priors
+    /// Which scheduled trip the train is (RideTimetable.trip), once the position is confident.
+    enum Trip: Sendable, Equatable {
+        case missing  // the timetable has no trips for when the ride started
+        case notYetKnown  // the position isn't confident yet
+        case unknownPattern  // confident, but only the all-stations fallback is a likely stop pattern
+        case noneFits  // confident, but no trip of a likely stop pattern fits the door times
+        case trip(String)  // its name, e.g. "101"
+    }
+    var trip: Trip = .notYetKnown
+    /// The trip's stations and when it is scheduled to leave each (Unix s), in travel
+    /// order, once there is a trip; else empty.
+    var schedule: [(station: String, time: Double)] = []
     var accelInUse = false  // the direction the train accelerates in is known right now
     var accelReading: Double?  // m/s^2 along the track as the accelerometer has it (direction and zero applied), when in use
     var accelDial: AccelDial?  // what the acceleration's tracker believes, once it runs

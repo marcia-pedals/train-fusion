@@ -180,27 +180,25 @@ private struct TrackScreen: View {
             if replay.recording == nil, !recorder.isRecording {
                 idle
             } else {
-                ScrollView {
-                    VStack(spacing: 12) {
-                        if replay.recording != nil {
-                            BeliefView(belief: replay.store.belief, start: replay.recording?.started,
-                                       message: replay.store.message, waiting: "Loading the recording…", dial: replay.store.dial)
-                        } else {
-                            trainRow
-                            BeliefView(belief: recorder.inference.belief, start: recorder.startedAt,
-                                       message: recorder.inference.message, waiting: "Listening…", dial: recorder.inference.dial)
-                            if let problem = recorder.live.audio.error {
-                                Text(problem).font(.footnote).foregroundStyle(.red)
-                            }
-                        }
-                        if let error = recorder.error {
-                            Text(error).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
+                // (not scrolled as a whole: what scrolls is inside BeliefView, so the rest stays put)
+                VStack(spacing: 12) {
+                    if replay.recording != nil {
+                        BeliefView(belief: replay.store.belief, start: replay.recording?.started,
+                                   message: replay.store.message, waiting: "Loading the recording…", dial: replay.store.dial)
+                    } else {
+                        trainRow
+                        BeliefView(belief: recorder.inference.belief, start: recorder.startedAt,
+                                   message: recorder.inference.message, waiting: "Listening…", dial: recorder.inference.dial)
+                        if let problem = recorder.live.audio.error {
+                            Text(problem).font(.footnote).foregroundStyle(.red)
                         }
                     }
-                    .padding()
-                    .padding(.bottom, 40)
-                    .frame(maxWidth: .infinity)
+                    if let error = recorder.error {
+                        Text(error).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
+                    }
                 }
+                .padding([.horizontal, .top])
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
     }

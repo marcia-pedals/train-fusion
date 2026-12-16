@@ -135,6 +135,8 @@ class _TripInfo:
     t_end: int
     stops: tuple[int, ...]
     direction: int
+    name: str = ""  # trip_short_name (else trip_id): what riders call the train, e.g. "101"
+    times: tuple[int, ...] = ()  # scheduled departure (else arrival) at each of `stops`, GTFS seconds
 
 
 @dataclass(frozen=True)
@@ -164,11 +166,11 @@ def _load_feed(zip_path: Path) -> _ParsedFeed:
                     station_idx_by_id[parent_id] = _match_station_idx(lat, lon, stations)
             station_idx_by_id[sid] = station_idx_by_id[parent_id]
 
-        trip_meta: dict[str, tuple[str, str]] = {}
+        trip_meta: dict[str, tuple[str, str, str]] = {}
         for r in _read_csv(z, "trips.txt"):
             if r.get("route_id", "") in EXCLUDED_ROUTES:
                 continue
-            trip_meta[r["trip_id"]] = (r["service_id"], r.get("route_id", ""))
+            trip_meta[r["trip_id"]] = (r["service_id"], r.get("route_id", ""), r.get("trip_short_name") or r["trip_id"])
 
         by_trip: dict[str, list[tuple[int, int, int]]] = defaultdict(list)
         for r in _read_csv(z, "stop_times.txt"):
@@ -196,9 +198,10 @@ def _load_feed(zip_path: Path) -> _ParsedFeed:
                 direction = 1
             else:
                 continue
-            service_id, route_id = trip_meta[tid]
+            service_id, route_id, name = trip_meta[tid]
             times = [t for _, t, _ in rows]
-            trips.append(_TripInfo(service_id, route_id, min(times), max(times), tuple(stops_list), direction))
+            trips.append(_TripInfo(service_id, route_id, min(times), max(times), tuple(stops_list), direction,
+                                   name=name, times=tuple(times)))
 
         iso = lambda ymd: f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:]}"
         calendar = tuple(
