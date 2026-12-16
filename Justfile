@@ -4,9 +4,10 @@ default:
     @just --list
 
 # download what's new in the GCS archive into rt/ and gtfs/ of ~/data/train-fusion (shared by
-# every worktree; $TRAIN_FUSION_SHARED to move it)
-sync:
-    python -m train_fusion.sync
+# every worktree; $TRAIN_FUSION_SHARED to move it); `just sync --last-days 3` for only the
+# service dates among the last 3 days (gtfs/ is always synced whole)
+sync *args:
+    python -m train_fusion.sync {{args}}
 
 # rebuild everything in data/derived for exactly these service dates (or --last-week), from
 # the local archive as it is (no sync: run `just sync` when you want new data)

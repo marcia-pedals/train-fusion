@@ -77,7 +77,8 @@ just sync                             # fills this checkout's data/ from the buc
 
 `just sync` downloads only names it doesn't have. Service dates 2+ days old get a
 `rt/<date>/.final` marker once downloaded and are never listed again, so it stays
-fast as the archive grows. It warns if nothing new reached the bucket in 15 min.
+fast as the archive grows. It warns if nothing new reached the bucket in 15 min. `just sync --last-days N`
+lists only the service dates among the N days ending today (and all of `gtfs/`).
 
 ## Secrets
 

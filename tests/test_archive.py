@@ -204,6 +204,20 @@ def test_sync_warns_when_archive_is_stale(tmp_path, monkeypatch, capsys):
     assert "is the fetcher running?" in capsys.readouterr().out
 
 
+def test_sync_last_days_skips_older_dates_but_not_gtfs(tmp_path, monkeypatch):
+    client = FakeClient()
+    b = client.b
+    for name in ("rt/2026-11-08/vehiclepositions/a.pb", "rt/2026-11-09/vehiclepositions/a.pb",
+                 "rt/2026-11-11/vehiclepositions/a.pb", "gtfs/2026-11-01/z.zip"):
+        b.store[name], b.created[name] = b"x", datetime.now(timezone.utc)
+    monkeypatch.setattr(sync, "service_date", lambda _: "2026-11-11")
+
+    assert sync.sync("b", tmp_path, client=client, last_days=3) == {
+        "2026-11-09": 1, "2026-11-11": 1, "gtfs": 1}
+    assert not (tmp_path / "rt" / "2026-11-08").exists()  # not final either: a full sync gets it
+    assert sync.sync("b", tmp_path, client=client) == {"2026-11-08": 1}
+
+
 # ------------------------------------------------------------------ supervision
 def test_crashing_thread_sets_crashed(monkeypatch):
     monkeypatch.setattr(fetch, "crashed", threading.Event())
