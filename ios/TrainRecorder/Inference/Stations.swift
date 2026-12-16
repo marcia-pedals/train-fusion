@@ -65,12 +65,20 @@ final class StationLayer {
         let total = pats.reduce(0) { $0 + $1.prior }
         logPriors = pats.map { log($0.prior / total) }
         logT = pats.map { StationLayer.logSkip($0.stops.count, $0.pSkip) }
-        logUnexp = pats.map { p in
-            let k = p.stops.count
-            return (0..<(k * k)).map { i in i % k > i / k ? -log(Double(k - 1 - i / k)) : -.infinity }
-        }
+        logUnexp = pats.map { p in StationLayer.logUnexplained(p.stops.count) }
         local = pats.map { p in Dictionary(uniqueKeysWithValues: p.stops.enumerated().map { ($1, $0) }) }
         patternP = pats.map { $0.prior / total }
+    }
+
+    /// [u * k + v] log 1 / (the stops after u), for v after u, of k stops in a row: where an
+    /// unexplained stop goes next, any later stop as likely as another.
+    private static func logUnexplained(_ k: Int) -> [Double] {
+        var out = [Double](repeating: -.infinity, count: k * k)
+        for u in 0..<k {
+            let w: Double = -log(Double(k - 1 - u))
+            for v in (u + 1)..<k { out[u * k + v] = w }
+        }
+        return out
     }
 
     /// [u * k + v] log P(the next stop is v | this one is u), u < v, of k stops in a row: each
@@ -289,13 +297,27 @@ final class StationLayer {
         let s = patterns[p].stops, k = s.count, d = patterns[p].direction, n = nS
         if j == 0 { return s.map { pre.first?[2 * $0 + d] ?? 1 } }
         let lReal = log1p(-c["P_FALSE"]!)
-        var terms: [[Double]] = [(0..<k).map { u in head[2 * s[u] + d] + lReal - log(Double(k)) + (pre.first.map { log($0[2 * s[u] + d]) } ?? 0) }]
+        let logK: Double = log(Double(k))
+        var first = [Double](repeating: 0, count: k)
+        for u in 0..<k {
+            let i = 2 * s[u] + d
+            let fromBefore: Double = pre.first.map { log($0[i]) } ?? 0
+            first[u] = head[i] + lReal - logK + fromBefore
+        }
+        var terms: [[Double]] = [first]
         for kk in 0..<j {
             guard let w = logw[kk * J + j] else { continue }
             let legL = pre.legs[kk]
-            terms.append((0..<k).map { v in
-                logSumExp((0..<k).map { u in la[kk][u] + w[u * k + v] + (legL.map { $0[(s[u] * n + s[v]) * 2 + d] } ?? 0) })
-            })
+            var next = [Double](repeating: 0, count: k)
+            for v in 0..<k {
+                var each = [Double](repeating: 0, count: k)
+                for u in 0..<k {
+                    let leg: Double = legL.map { $0[(s[u] * n + s[v]) * 2 + d] } ?? 0
+                    each[u] = la[kk][u] + w[u * k + v] + leg
+                }
+                next[v] = logSumExp(each)
+            }
+            terms.append(next)
         }
         return (0..<k).map { u in
             let with = logSumExp(terms.map { $0[u] })
