@@ -253,7 +253,7 @@ final class InferenceEngine {
         b.stops = stopTimes.count
         b.legs = legs
         b.distanceSinceStop = since + ahead
-        b.stations = stationLayer.top(4)
+        b.stations = stationLayer.top(5)
         b.pReal = stationLayer.pReal
         b.place = stationLayer.place(metresSinceStop: since + ahead)
         b.stopLog = stopLog()

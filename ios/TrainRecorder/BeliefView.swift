@@ -2,11 +2,9 @@ import SwiftUI
 import simd
 
 /// What the model believes, for someone glancing at their phone on a train: what the
-/// train is doing, where it is, how good the measurements behind that are, and where it
-/// has stopped.
-///
-/// Every card keeps its size whether or not it has anything to show yet (a greyed-out
-/// skeleton stands in), so the screen doesn't jump as fixes arrive.
+/// train is doing, and under it three tabs: the trip (where the train is, and where it has
+/// stopped), the sensors (what they measure) and the localiser's belief (where the train
+/// last stopped, as probabilities).
 struct BeliefView: View {
     let belief: Belief?
     let start: Date?  // when the recording started, to show door times as clock times
@@ -14,14 +12,30 @@ struct BeliefView: View {
     let waiting: String
     var dial: LiveDial?  // the acceleration dial between beliefs
 
+    enum Tab: String, CaseIterable { case trip = "Trip", sensors = "Sensors", belief = "Belief" }
+    @State private var tab: Tab = {  // (the flags: for screenshots)
+        let args = ProcessInfo.processInfo.arguments
+        return args.contains("-sensors") ? .sensors : args.contains("-belief") ? .belief : .trip
+    }()
+
     var body: some View {
         let b = belief ?? Belief()
         VStack(alignment: .leading, spacing: 8) {
             if let message { Text(message).font(.footnote).foregroundStyle(.red) }
             StatusCard(belief: b, waiting: belief == nil ? waiting : nil)
-            PlaceCard(belief: b)
-            SensorRow(belief: b, live: dial)
-            StopsCard(belief: b, start: start)
+            Picker("View", selection: $tab) {
+                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            switch tab {
+            case .trip:
+                PlaceCard(belief: b)
+                StopsCard(belief: b, start: start)
+            case .sensors:
+                SensorsCard(belief: b, live: dial)
+            case .belief:
+                LocaliserCard(belief: b)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -34,7 +48,8 @@ struct Units {
 
     var speedName: String { metric ? "km/h" : "mph" }
     func speed(_ metresPerSecond: Double) -> Double { metresPerSecond * (metric ? 3.6 : 2.23694) }
-    func distance(_ metres: Double) -> String { String(format: "%.1f %@", metres / (metric ? 1000 : 1609.344), metric ? "km" : "mi") }
+    var distanceName: String { metric ? "km" : "mi" }
+    func distance(_ metres: Double) -> String { String(format: "%.1f %@", metres / (metric ? 1000 : 1609.344), distanceName) }
 }
 
 private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -99,57 +114,19 @@ private struct StatusCard: View {
     }
 }
 
-/// Where the train is: the last station, the next one, and how far along it has got.
+/// Where the train is: the stop it last stood at, the next one, and how far along it has
+/// got. How it names them depends on how sure the model is of the station:
+/// - not fairly sure (or no door chime heard yet): stops are only counted, "Stop n" →
+///   "Stop n+1", with the distance since stop n and none to the next;
+/// - fairly sure: station names, each marked "?", with their distances;
+/// - confident: station names as they are.
 private struct PlaceCard: View {
     fileprivate let belief: Belief
     @AppStorage(Units.key) private var metric = false
-    @ScaledMetric(relativeTo: .subheadline) private var labelHeight: CGFloat = 38  // as in StationBar
 
     var body: some View {
-        let u = Units(metric: metric)
-        let p = belief.place
-        return card {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    if let p {
-                        Text(p.southbound ? "Southbound" : "Northbound").font(.subheadline.weight(.medium))
-                        Spacer(minLength: 6)
-                        if let other = p.alternative, p.confidence <= 0.9 {
-                            Text("or \(stationShortName(other))").font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.6)
-                        }
-                        Text(p.confidence > 0.9 ? "confident" : p.confidence > 0.6 ? "fairly sure" : "a guess")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 8).padding(.vertical, 2)
-                            .background((p.confidence > 0.9 ? Color.green : p.confidence > 0.6 ? .yellow : .orange).opacity(0.25), in: Capsule())
-                    } else {
-                        Label("Waiting for position fix…", systemImage: "location.magnifyingglass")
-                            .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-                        Spacer()
-                    }
-                }
-                .frame(height: 22)
-                if let p {
-                    StationBar(place: p, previous: previous(p), phase: phase(p),
-                               moving: belief.modeP.first.map { $0 > 0.5 } ?? false, units: u)
-                } else {
-                    SegmentBar(progress: 0, moving: false, skeleton: true)
-                    // the same two lines as the station bar's labels
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Station name").font(.subheadline.weight(.semibold))
-                            Text(u.distance(0)).font(.footnote)
-                        }
-                        Spacer(minLength: 8)
-                        VStack(alignment: .trailing, spacing: 1) {
-                            Text("Station name").font(.subheadline.weight(.semibold))
-                            Text(u.distance(0)).font(.footnote)
-                        }
-                    }
-                    .lineLimit(1)
-                    .frame(height: labelHeight, alignment: .top)
-                    .redacted(reason: .placeholder)
-                }
-            }
+        card {
+            StationBar(line: line(Units(metric: metric)), moving: belief.modeP.first.map { $0 > 0.5 } ?? false)
         }
     }
 }
@@ -159,17 +136,55 @@ private struct PlaceCard: View {
 /// a station, shown between the one before and the one after.
 private enum PlacePhase { case between, station }
 
+/// What the position card shows: the stops at the ends of the line, as labelled, and
+/// where the train is between them.
+private struct Line {
+    struct End {
+        let id: String  // what it is, for animating a change of phase
+        let name: String
+        var distance: String?  // from `last`, to `next`
+    }
+    var previous: End?  // the stop before `last`, shown when standing at `last`
+    var last: End
+    var next: End?  // nil at the end of the line
+    var progress: Double  // 0 at `last` ... 1 at `next`
+    var phase = PlacePhase.between
+}
+
 extension PlaceCard {
+    fileprivate func line(_ u: Units) -> Line {
+        guard let p = belief.place, p.confidence > 0.6 else { return counted(u) }
+        let mark = p.confidence > 0.9 ? "" : "?"
+        func end(_ station: String, _ metres: Double? = nil) -> Line.End {
+            Line.End(id: station, name: stationShortName(station) + mark, distance: metres.map(u.distance))
+        }
+        return Line(previous: previous(p).map { end($0) },
+                    last: end(p.last, p.metresFromLast),
+                    next: p.next.map { end($0, p.metresToNext ?? 0) },
+                    progress: p.next == nil ? 0 : p.progress, phase: phase(p))
+    }
+
+    /// Stop n and stop n + 1, n the stops counted so far (the first door chime is stop 1;
+    /// before it the train is taken to stand at stop 1). With no idea how long the leg is,
+    /// the train goes half way in its first 2 km, half the rest in the next 2 km, and so on.
+    private func counted(_ u: Units) -> Line {
+        let n = max(belief.stops, 1)
+        let metres = belief.stops > 0 ? belief.distanceSinceStop : 0
+        return Line(last: Line.End(id: "stop \(n)", name: "Stop \(n)", distance: u.distance(metres)),
+                    next: Line.End(id: "stop \(n + 1)", name: "Stop \(n + 1)", distance: "? \(u.distanceName)"),
+                    progress: 1 - exp2(-metres / 2000))
+    }
+
     /// The station of the real stop before the last one, if it can stand on the line next
     /// to the others.
-    fileprivate func previous(_ p: Belief.Place) -> String? {
+    private func previous(_ p: Belief.Place) -> String? {
         let real = belief.stopLog.compactMap(\.station)
         guard real.count >= 2, real.last == p.last else { return nil }
         let name = real[real.count - 2]
         return name != p.last && name != p.next ? name : nil
     }
 
-    fileprivate func phase(_ p: Belief.Place) -> PlacePhase {
+    private func phase(_ p: Belief.Place) -> PlacePhase {
         guard previous(p) != nil, !belief.modeP.isEmpty else { return .between }
         // Only once the latest stop has been counted (the train has stood for 10 s or so)
         // and taken to be at this station: until then `p` is still the leg being finished.
@@ -179,19 +194,19 @@ extension PlaceCard {
     }
 }
 
-/// The line with its stations and the train. Stations are placed along it by a number:
-/// 0 the left end, 1 the right end, outside that off the card. The three phases differ
-/// only in those numbers, so a change of phase slides the stations to their new places.
+/// The line with its stops and the train. Stops are placed along it by a number:
+/// 0 the left end, 1 the right end, outside that off the card. The two phases differ
+/// only in those numbers, so a change of phase slides the stops to their new places.
 private struct StationBar: View {
-    let place: Belief.Place
-    let previous: String?
-    let phase: PlacePhase
+    let line: Line
     let moving: Bool
-    let units: Units
     @ScaledMetric(relativeTo: .subheadline) private var labelHeight: CGFloat = 38  // a name, a distance under it
 
+    private var phase: PlacePhase { line.phase }
+
     private struct Node: Identifiable {
-        let id: String  // the station's name
+        let id: String
+        let name: String
         let x: CGFloat
         var distance: String?
         var visible: Bool { x >= 0 && x <= 1 }
@@ -201,20 +216,20 @@ private struct StationBar: View {
         var out: [Node] = []
         switch phase {
         case .between:
-            if let previous { out.append(Node(id: previous, x: -1)) }
-            out.append(Node(id: place.last, x: 0, distance: units.distance(place.metresFromLast)))
-            if let next = place.next { out.append(Node(id: next, x: 1, distance: units.distance(place.metresToNext ?? 0))) }
+            if let p = line.previous { out.append(Node(id: p.id, name: p.name, x: -1)) }
+            out.append(Node(id: line.last.id, name: line.last.name, x: 0, distance: line.last.distance))
+            if let n = line.next { out.append(Node(id: n.id, name: n.name, x: 1, distance: n.distance)) }
         case .station:
-            if let previous { out.append(Node(id: previous, x: 0)) }
-            out.append(Node(id: place.last, x: 0.5))
-            if let next = place.next { out.append(Node(id: next, x: 1)) }
+            if let p = line.previous { out.append(Node(id: p.id, name: p.name, x: 0)) }
+            out.append(Node(id: line.last.id, name: line.last.name, x: 0.5))
+            if let n = line.next { out.append(Node(id: n.id, name: n.name, x: 1)) }
         }
         return out
     }
 
     private var trainX: CGFloat {
         switch phase {
-        case .between: place.next == nil ? 0 : CGFloat(place.progress)
+        case .between: CGFloat(line.progress)
         case .station: 0.5
         }
     }
@@ -256,7 +271,7 @@ private struct StationBar: View {
                         let align: HorizontalAlignment = edge == 0 ? .leading : edge == 1 ? .trailing : .center
                         // the name, and under it the distance to it
                         VStack(alignment: align, spacing: 1) {
-                            Text(stationShortName(node.id))
+                            Text(node.name)
                                 .font(side ? .footnote : .subheadline.weight(.semibold))
                                 .foregroundStyle(side ? .secondary : .primary)
                                 .minimumScaleFactor(0.6)
@@ -272,7 +287,7 @@ private struct StationBar: View {
                         .offset(x: (node.x - edge) * g.size.width * 0.5)
                         .opacity(node.visible ? 1 : 0)
                     }
-                    if place.next == nil, phase == .between {
+                    if line.next == nil, phase == .between {
                         Text("end of the line").font(.subheadline).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
@@ -308,9 +323,11 @@ func stationShortName(_ name: String) -> String {
 }
 
 /// The stops so far: when the doors opened and closed at each (the start of each chime;
-/// a dash where none was heard). The latest few, newest first; rows not yet filled are
-/// greyed out. A stop the model takes to be somewhere other than a station (a hold at a
-/// signal) says so.
+/// a dash where none was heard yet). The latest few, newest first. Like the position
+/// card, they are counted ("Stop 1", "Stop 2", ...) until the station is fairly sure, then
+/// named, each marked "?" until it is confident. Before the first door chime the train is
+/// taken to stand at stop 1. A stop the model takes to be somewhere other than a station
+/// (a hold at a signal) says so.
 private struct StopsCard: View {
     let belief: Belief
     let start: Date?
@@ -322,36 +339,36 @@ private struct StopsCard: View {
         return start.addingTimeInterval(Double(second)).formatted(date: .omitted, time: .standard)
     }
 
+    private struct Row: Identifiable {
+        let id: Int  // 1 for the first stop
+        let stop: Belief.Stop?  // nil: stop 1, before any door chime
+    }
+
     var body: some View {
-        // station names are only worth showing once the fix is confident
-        let confident = (belief.place?.confidence ?? 0) > 0.9
-        let stops = confident ? Array(belief.stopLog.suffix(Self.rows).reversed()) : []
+        let confidence = belief.place?.confidence ?? 0
+        let named = confidence > 0.6, mark = confidence > 0.9 ? "" : "?"
+        let rows = belief.stopLog.isEmpty
+            ? [Row(id: 1, stop: nil)]
+            : Array(belief.stopLog.enumerated().map { Row(id: $0.offset + 1, stop: $0.element) }.suffix(Self.rows).reversed())
         return card {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
                 GridRow {
-                    Text("Station")
+                    Text("Stop")
                     Text("Doors opened").gridColumnAlignment(.trailing)
                     Text("Doors closed").gridColumnAlignment(.trailing)
                 }
                 .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                ForEach(0..<Self.rows, id: \.self) { k in
+                ForEach(rows) { row in
                     GridRow {
-                        if k < stops.count {
-                            if let station = stops[k].station {
-                                Text(stationShortName(station)).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                            } else {
-                                Text("Not a station").font(.subheadline).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
-                            }
-                            Text(time(stops[k].opened))
-                            Text(time(stops[k].closed))
+                        if !named || row.stop == nil {
+                            Text("Stop \(row.id)").font(.subheadline.weight(.semibold))
+                        } else if let station = row.stop?.station {
+                            Text(stationShortName(station) + mark).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
                         } else {
-                            Group {
-                                Text("Station name").font(.subheadline.weight(.semibold))
-                                Text("0:00:00 PM")
-                                Text("0:00:00 PM")
-                            }
-                            .redacted(reason: .placeholder).opacity(0.5)
+                            Text("Not a station" + mark).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
                         }
+                        Text(time(row.stop?.opened))
+                        Text(time(row.stop?.closed))
                     }
                     .font(.subheadline.monospacedDigit())
                     .frame(height: 20)
@@ -378,6 +395,7 @@ private struct AccelDialView: View {
     let live: LiveDial?
 
     private static let full = 1.5  // m/s^2 at the rim
+    static let size: CGFloat = 240
 
     private func draw(_ g: inout GraphicsContext, _ size: CGSize, _ belief: [Double], _ on: AccelDial.Screen, _ reading: SIMD2<Double>) {
         let c = CGPoint(x: size.width / 2, y: size.height / 2), R = min(size.width, size.height) / 2
@@ -449,216 +467,58 @@ private struct AccelDialView: View {
             let reading = on.m * (now?.reading ?? d.reading)
             Canvas { g, size in draw(&g, size, d.belief, on, reading) }
         }
-        .frame(width: 132, height: 132)
+        .frame(width: Self.size, height: Self.size)
         .frame(maxWidth: .infinity)
         .accessibilityHidden(true)
     }
 }
 
-/// How good each source of information is right now, as three coloured icons; tap for a
-/// line of explanation each. Green good, yellow fair, red missing, grey not in play.
-private struct SensorRow: View {
+/// What the sensors measure. For now the acceleration dial, once its tracker runs.
+private struct SensorsCard: View {
     let belief: Belief
     let live: LiveDial?
-    @State private var expanded = ProcessInfo.processInfo.arguments.contains("-expandsensors")  // (the flag: for screenshots)
-
-    private struct Item: Identifiable {
-        let id: String  // the name shown
-        let icon: String  // "wheel" and "spring" are our own drawings
-        let color: Color
-        let state: String
-        var number: String?
-    }
-
-    private static func pen(_ size: CGFloat) -> StrokeStyle {
-        StrokeStyle(lineWidth: size * 0.055, lineCap: .round, lineJoin: .round)
-    }
-
-    /// Every sensor looks the same: a disc tinted with its status colour, and on it a plain
-    /// glyph of one weight and size in that colour. The glyph says which sensor; the colour
-    /// alone says how it is doing.
-    private func badge(_ item: Item, size: CGFloat) -> some View {
-        ZStack {
-            Circle().fill(item.color.opacity(item.color == .gray ? 0.15 : 0.2))
-            if item.icon == "wheel" || item.icon == "spring" {
-                Group {
-                    if item.icon == "wheel" { TrainWheel().stroke(item.color, style: Self.pen(size)) } else { MassOnSpring().stroke(item.color, style: Self.pen(size)) }
-                }
-                .frame(width: size * 0.64, height: size * 0.5)
-            } else {
-                Image(systemName: item.icon).font(.system(size: size * 0.46, weight: .semibold)).foregroundStyle(item.color)
-            }
-        }
-        .frame(width: size, height: size)
-    }
-
-    /// Evidence is a log likelihood ratio: how many times likelier this measurement makes
-    /// the believed speed than an average speed. Shown as that factor.
-    private static func grade(_ evidence: Double) -> (Color, String, String) {
-        let factor = exp(evidence)
-        let number = factor >= 10 ? String(format: "%.0f×", factor) : String(format: "%.1f×", factor)
-        return evidence >= 1.5 ? (.green, "clear", number) : evidence >= 0.6 ? (.yellow, "faint", number) : (.red, "not found", number)
-    }
-
-    private var items: [Item] {
-        let b = belief
-        guard b.phoneP.count == 3 else {  // nothing measured yet
-            return [("Steadiness", "iphone"), ("Acceleration", "spring"), ("Motor tone", "waveform"),
-                    ("Wheel vibration", "wheel")].map { Item(id: $0.0, icon: $0.1, color: .gray, state: "waiting") }
-        }
-        let phone = b.phoneP.indices.max { b.phoneP[$0] < b.phoneP[$1] } ?? 2
-        let moving = b.stops > 0 && (b.modeP.first ?? 0) > 0.5
-        var out = [Item(id: "Steadiness", icon: "iphone", color: [.green, .yellow, .red][phone],
-                        state: ["lying still", "held", "moving"][phone],
-                        number: String(format: "%.0f %%", b.phoneP[phone] * 100))]
-
-        let idle = b.stops > 0 ? "stopped" : "waiting"
-        if let a = b.accelReading {
-            out.append(Item(id: "Acceleration", icon: "spring", color: .green, state: "in use",
-                            number: String(format: "%+.2f m/s²", a)))
-        } else {
-            out.append(Item(id: "Acceleration", icon: "spring", color: .yellow, state: "calibrating"))
-        }
-
-        if !moving {
-            out.append(Item(id: "Motor tone", icon: "waveform", color: .gray, state: idle))
-        } else if b.speedMean < 10 {
-            out.append(Item(id: "Motor tone", icon: "waveform", color: .gray, state: "too slow"))
-        } else if let e = b.toneEvidence {
-            let (c, word, number) = Self.grade(e)
-            out.append(Item(id: "Motor tone", icon: "waveform", color: c, state: word, number: number))
-        }
-
-        if !moving {
-            out.append(Item(id: "Wheel vibration", icon: "wheel", color: .gray, state: idle))
-        } else if phone == 2 {
-            out.append(Item(id: "Wheel vibration", icon: "wheel", color: .gray, state: "phone moving"))
-        } else if let e = b.wheelEvidence {
-            let (c, word, number) = Self.grade(e)
-            out.append(Item(id: "Wheel vibration", icon: "wheel", color: c, state: word, number: number))
-        } else {
-            out.append(Item(id: "Wheel vibration", icon: "wheel", color: .gray, state: "no reading yet"))
-        }
-        return out
-    }
 
     var body: some View {
         card {
-            VStack(alignment: .leading, spacing: 8) {
-                Button { withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() } } label: {
-                    HStack(spacing: 0) {
-                        ForEach(items) { item in
-                            badge(item, size: 34)
-                            .frame(maxWidth: .infinity)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("\(item.id): \(item.state)")
-                        }
-                        Image(systemName: "chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                            .rotationEffect(.degrees(expanded ? 180 : 0))
-                            .frame(width: 24)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                if expanded {
-                    ForEach(items) { item in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Circle().fill(item.color).frame(width: 8, height: 8).alignmentGuide(.firstTextBaseline) { $0[.bottom] }
-                            Text("**\(item.id)**: \(item.state)").font(.footnote)
-                            Spacer(minLength: 6)
-                            if let number = item.number {
-                                Text(number).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    if let dial = belief.accelDial {
-                        Divider().padding(.vertical, 2)
-                        AccelDialView(dial: dial, live: live)
-                    }
-                }
+            if let dial = belief.accelDial {
+                AccelDialView(dial: dial, live: live)
+            } else {
+                Text("Waiting for the accelerometer…").font(.subheadline).foregroundStyle(.secondary)
+                    .frame(height: AccelDialView.size).frame(maxWidth: .infinity)
             }
         }
     }
 }
 
-/// A railway wheel on its rail, shaking: one ring for the tyre, a hub, the rail, and
-/// vibration marks to either side. Drawn in the manner of the system's symbols.
-private struct TrainWheel: Shape {
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        let railY = r.maxY
-        let radius = r.height / 2 * 0.72
-        let c = CGPoint(x: r.midX, y: railY - radius - r.height * 0.07)
-        p.addEllipse(in: CGRect(x: c.x - radius, y: c.y - radius, width: 2 * radius, height: 2 * radius))
-        p.addEllipse(in: CGRect(x: c.x - radius * 0.28, y: c.y - radius * 0.28, width: 0.56 * radius, height: 0.56 * radius))
-        p.move(to: CGPoint(x: r.minX, y: railY))
-        p.addLine(to: CGPoint(x: r.maxX, y: railY))
-        // vibration: two short arcs off each side of the tyre, the outer one shorter
-        let arcs: [(reach: CGFloat, half: Double)] = [(1.4, 30), (1.8, 20)]
-        for side in [180.0, 0.0] {
-            for (reach, half) in arcs {
-                let a0 = CGFloat((side - half) * Double.pi / 180)
-                p.move(to: CGPoint(x: c.x + radius * reach * CGFloat(cos(Double(a0))), y: c.y + radius * reach * CGFloat(sin(Double(a0)))))
-                p.addArc(center: c, radius: radius * reach, startAngle: .degrees(side - half), endAngle: .degrees(side + half), clockwise: false)
-            }
-        }
-        return p
-    }
-}
-
-/// A mass on a spring, fixed to a wall on the left: what an accelerometer is.
-private struct MassOnSpring: Shape {
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        let y = r.midY
-        // the wall
-        p.move(to: CGPoint(x: r.minX, y: r.minY + r.height * 0.12))
-        p.addLine(to: CGPoint(x: r.minX, y: r.maxY - r.height * 0.12))
-        // the spring: a zigzag
-        let x0 = r.minX, x1 = r.minX + r.width * 0.6, amp = r.height * 0.2
-        let lead = r.width * 0.07, n = 4
-        p.move(to: CGPoint(x: x0, y: y))
-        p.addLine(to: CGPoint(x: x0 + lead, y: y))
-        for k in 0..<n {
-            let x = x0 + lead + (x1 - x0 - 2 * lead) * (CGFloat(k) + 0.5) / CGFloat(n)
-            p.addLine(to: CGPoint(x: x, y: y + (k % 2 == 0 ? -amp : amp)))
-        }
-        p.addLine(to: CGPoint(x: x1 - lead, y: y))
-        p.addLine(to: CGPoint(x: x1, y: y))
-        // the mass
-        let side = r.height * 0.56
-        p.addRoundedRect(in: CGRect(x: x1, y: y - side / 2, width: min(side, r.maxX - x1), height: side),
-                         cornerSize: CGSize(width: side * 0.18, height: side * 0.18))
-        return p
-    }
-}
-
-/// A line from the last station to the next with the train on it.
-private struct SegmentBar: View {
-    let progress: Double
-    let moving: Bool
-    var skeleton = false  // no train, no progress: just the line
+/// The localiser's top hypotheses: the station of the last real stop and the direction of
+/// travel, each with its probability, most probable first.
+private struct LocaliserCard: View {
+    let belief: Belief
 
     var body: some View {
-        GeometryReader { g in
-            let w = g.size.width - 28
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color(.systemGray4)).frame(height: 6).padding(.horizontal, 14)
-                Capsule().fill(.blue).frame(width: max(w * progress, 0), height: 6).padding(.leading, 14)
-                Circle().fill(skeleton ? Color(.systemGray4) : .blue).frame(width: 12, height: 12).offset(x: 8)
-                Circle().strokeBorder(Color(.systemGray2), lineWidth: 3).background(Circle().fill(Color(.systemBackground)))
-                    .frame(width: 12, height: 12).offset(x: g.size.width - 20)
-                if !skeleton {
-                Image(systemName: "tram.fill")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .background(moving ? Color.blue : .teal, in: Circle())
-                    .offset(x: w * progress)  // (not animated: a jump to another station shouldn't slide)
+        card {
+            if belief.stations.isEmpty {
+                Text("No stops yet").font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
+                    GridRow {
+                        Text("Last stop")
+                        Text("Direction")
+                        Text("Probability").gridColumnAlignment(.trailing)
+                    }
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    ForEach(belief.stations) { s in
+                        GridRow {
+                            Text(stationShortName(s.name)).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                            Text(s.southbound ? "South" : "North")
+                            Text(String(format: "%.1f %%", s.p * 100))
+                        }
+                        .font(.subheadline.monospacedDigit())
+                        .frame(height: 20)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(height: 28)
         }
-        .frame(height: 28)
     }
 }

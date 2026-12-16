@@ -132,7 +132,7 @@ struct ContentView: View {
     }
 
     /// For testing from the command line (the simulator):
-    ///   -autoreplay <recording id> [-replayspeed <x> | max] [-dump] [-causal | -exact] [-replayskips n,n,p] [-expandsensors]
+    ///   -autoreplay <recording id> [-replayspeed <x> | max] [-dump] [-causal | -exact] [-replayskips n,n,p] [-sensors | -belief]
     /// (causal: without the gyro's yaw rate; exact: without acceleration, yaw and heading: Replay.run)
     /// (skips: next / previous stop, one every two seconds, to exercise the controls)
     private func autoReplay() {
