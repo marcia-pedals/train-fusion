@@ -53,8 +53,10 @@ log p(prominence | no partial), made non-decreasing in prominence by isotonic re
 Applied, it sums the tables at ratio × v for every candidate speed v. Where a partial is
 never visible (the motor tone below 10 m/s) the table comes out flat by itself.
 
-**Phone state** (`phone_state.py`). Resting / held / handled from the log gyro RMS: Gaussian
-per state, sticky transitions, forward filter. It decides what else is believed: the yaw
+**Phone state** (`phone_state.py`). Resting / held / handled from the log AC gyroscope RMS
+(each second's 3-axis mean is subtracted first in `frames.gyro_ac_rms`, so hardware DC gyro
+bias and steady train-curve yaw drop out): Gaussian per state, sticky transitions, forward
+filter. It decides what else is believed: the yaw
 rate and the vibration levels describe the train only when the phone is resting (the model
 uses them for a resting phone only), and the wheel lines have tables per state. The train's
 acceleration doesn't depend on it (below).

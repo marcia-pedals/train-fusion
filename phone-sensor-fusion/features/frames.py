@@ -15,7 +15,7 @@ Frame n covers recording time [n, n+1) s. Per recording, features/<id>.frames.np
   rumble_db [T]                audio level, 20..70 Hz (rolling noise), dB
   accel_spec [T, Fa], accel_f  line spectrum of |acceleration|, 0..50 Hz
   vib_db [T, 2]                |acceleration| level in 2..10 Hz and 10..20 Hz, dB
-  gyro_rms [T]                 log10 of the gyroscope RMS (rad/s)
+  gyro_rms [T]                 log10 of the per-second AC gyroscope RMS (rad/s; 1 s mean subtracted)
   acc_mean, gyro_mean [T, 3]   mean specific force (g) and rotation rate (rad/s), phone axes
   acc_frame [T, 3]             mean specific force (g) in the gyro frame: axes that don't turn
                                with the phone (below)
@@ -102,7 +102,7 @@ ACC_POOL_BINS = 2
 
 RUMBLE_BAND = (20.0, 70.0)  # below the pitch of voices
 NEWEST = "live_ok"  # a cache without this array was written by older code: rebuilt (_needs)
-FRAMES_VERSION = 3  # bump when an existing cached array's definition changes (_needs)
+FRAMES_VERSION = 4  # bump when an existing cached array's definition changes (_needs)
 GYRO_QUIET = 0.3  # the gyro's bias is its median over this share of the seconds, those it turned least in
 GYRO_STILL = 0.02  # still_bias: a second with less rotation than this (rad/s rms) shows the bias
 GYRO_STILL_MIN = 10  # ... and after this many of them the bias is known well enough to use the frame
@@ -137,6 +137,13 @@ def per_second(values, per_s, T, how=np.mean):
     if len(v) < n:
         v = np.r_[v, np.repeat(v[-1:], n - len(v), axis=0)]
     return how(v.reshape(T, per_s, *v.shape[1:]), axis=1)
+
+
+def gyro_ac_rms(g: np.ndarray, T: int) -> np.ndarray:
+    """[T] log10 of the per-second AC gyroscope RMS (rad/s): subtracting each second's 3-axis
+    mean removes hardware DC gyro bias and steady train-curve yaw."""
+    var = per_second(g, IMU_FS, T, how=np.var).sum(axis=1)
+    return (0.5 * np.log10(var + 1e-12)).astype(np.float32)
 
 
 def band_db(x, fs, band, T, chunk_s: int = 60):
@@ -312,7 +319,7 @@ def _extract_imu(rec: Recording, T: int) -> dict:
     out["accel_spec"] = prom.T[:T].astype(np.float16)
     out["accel_f"] = f
     out["vib_db"] = np.stack([band_db(mag, IMU_FS, b, T) for b in VIB_BANDS], axis=1).astype(np.float32)
-    out["gyro_rms"] = (0.5 * np.log10(per_second((g**2).sum(axis=1), IMU_FS, T) + 1e-12)).astype(np.float32)
+    out["gyro_rms"] = gyro_ac_rms(g, T)
     out["acc_mean"] = per_second(a, IMU_FS, T).astype(np.float32)
     out["gyro_mean"] = per_second(g, IMU_FS, T).astype(np.float32)
     acc_frame, frame_q = gyro_frame(a, g - whole_bias(g), T)

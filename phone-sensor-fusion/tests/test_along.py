@@ -283,3 +283,26 @@ def test_live_all_dv_false_matches_full_grid():
         fb = b.step(acc[t], 0.2, 0.05, 15.0, w, 0.1, 0.4, all_dv=False)
         assert np.allclose(fa[real] / fa[real].max(), fb[real] / fb[real].max(), atol=1e-12)
         assert np.allclose(a.p, b.p, atol=1e-12) and np.allclose(a.P, b.P, atol=1e-12) and np.allclose(a.up, b.up, atol=1e-12)
+
+
+def test_gyro_ac_rms_invariant_to_dc_bias_and_steady_yaw():
+    rng = np.random.default_rng(11)
+    T = 12
+    n = T * frames.IMU_FS
+    jitter = rng.normal(0.0, 0.005, (n, 3))
+    base = frames.gyro_ac_rms(jitter, T)
+    # Adding a large static hardware gyro bias (50 mrad/s) or a steady per-second curve yaw
+    # (30 mrad/s on z) must leave the AC RMS identical.
+    bias = np.array([0.03, -0.025, 0.031])
+    curve = np.repeat(np.c_[np.zeros(T), np.zeros(T), np.linspace(0.0, 0.04, T)], frames.IMU_FS, axis=0)
+    assert np.allclose(frames.gyro_ac_rms(jitter + bias, T), base, atol=1e-6)
+    assert np.allclose(frames.gyro_ac_rms(jitter + bias + curve, T), base, atol=1e-6)
+    # Known within-second AC oscillation: A sin(2 pi f t) on one axis has RMS = A / sqrt(2)
+    t = np.arange(n) / frames.IMU_FS
+    amp = 0.2
+    osc = np.c_[amp * np.sin(2 * np.pi * 3.0 * t), np.zeros(n), np.zeros(n)]
+    expected = np.log10(amp / np.sqrt(2.0))
+    assert np.allclose(frames.gyro_ac_rms(osc + bias, T), expected, atol=1e-5)
+    # Short input pads the tail cleanly to T frames
+    short = frames.gyro_ac_rms(jitter[:n - 37], T)
+    assert short.shape == (T,) and np.all(np.isfinite(short))
