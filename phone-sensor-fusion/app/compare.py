@@ -82,24 +82,47 @@ def compare_beliefs(rows, settled, counted, mine, scale):
           + ("" if same else f"\n     app      {at}\n     pipeline {theirs}"))
     if not same:
         return
-    # the station layer as each stop was counted: where the last real stop was, and was this one real
+    # the station layer as each stop was counted: where the last real stop was, and was this one real.
+    # Each side lists only its most likely few (station, direction)s, and the order among equally
+    # likely ones means nothing (early on many are tied): a station missing from a list that ends
+    # in a tie with the top may be part of that tie
+    tie = 1e-3
+
+    def p_of(listed, key):
+        """P(key) on one side's list [(key, p)], most likely first; tied with the top if the
+        list is cut off in a tie with it; None if it is less likely than anything listed."""
+        got = dict(listed)
+        if key in got:
+            return got[key]
+        return listed[0][1] if listed and listed[-1][1] >= listed[0][1] - tie else None
+
     line, dp, dreal = [], [], []
     for k in range(len(theirs)):
         if k not in counted:
             break
-        app_top = counted[k]["stations"][0] if counted[k]["stations"] else None
-        their = mine["now"][k][0]
-        agree = app_top is not None and app_top["name"] == names[their[0]] and app_top["south"] == (their[1] == 0)
-        if app_top is not None:
-            dp.append(next((s["p"] for s in counted[k]["stations"] if s["name"] == names[their[0]] and s["south"] == (their[1] == 0)), 0.0)
-                      - their[2])
+        app = [((s["name"], s["south"]), s["p"]) for s in counted[k]["stations"]]
+        pipe = [((names[i], d == 0), p) for i, d, p in mine["now"][k]]
+        agree = False
+        if app:
+            # the app's top is a top for the pipeline too
+            p = p_of(pipe, app[0][0])
+            agree = p is not None and abs(p - pipe[0][1]) <= tie
+            dp.append((p_of(app, pipe[0][0]) or 0.0) - pipe[0][1])
         if counted[k]["p_real"] is not None:
             dreal.append(counted[k]["p_real"] - mine["p_real"][k])
         line.append(f"{k + 1}:{'=' if agree else 'x'}")
     if line:
-        print("   station layer at each stop (= same top station and direction):", " ".join(line))
+        print("   station layer at each stop (= same top station and direction, ties in any order):", " ".join(line))
         show("P(that station)", dp, 0.02 * scale)
         show("P(stop at a station)", dreal, 0.02 * scale)
+    if "pattern_p" in mine and line:
+        # the stop patterns: the same set, and P(pattern | the stops so far) at each stop
+        pattern_names = rows[0].get("patterns")
+        if pattern_names != mine["patterns"]:
+            print(f"   stop patterns: DIFFERENT\n     app      {pattern_names}\n     pipeline {mine['patterns']}")
+        else:
+            dpat = [a - b for k in range(len(line)) for a, b in zip(counted[k]["pattern_p"], mine["pattern_p"][k])]
+            show("P(stop pattern)", dpat, 0.02 * scale, f"   ({len(pattern_names)} patterns)")
     if mine["path"]:
         app_path = [s["station"] for s in log]
         their_path = [names[i] if i >= 0 else None for i in mine["path"]][:len(app_path)]
@@ -177,7 +200,8 @@ def main(args):
         tone_path = Path(path).with_suffix(".tone.f32")
         if variant != "full" and tone_path.exists():
             print(f" beliefs, against the pipeline {how}, run on the app's own features")
-            compare_beliefs(rows, settled, counted, export.beliefs(params, app_features(rid, rows, tone_path), variant), 0.1)
+            compare_beliefs(rows, settled, counted,
+                            export.beliefs(params, app_features(rid, rows, tone_path), variant, pats=export.ride_patterns(rid)), 0.1)
         legs, at = rows[-1]["legs"], [s["at"] for s in rows[-1]["stop_log"]]
 
         # against the labels and the map

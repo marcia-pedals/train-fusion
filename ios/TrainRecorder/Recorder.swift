@@ -98,7 +98,7 @@ final class Recorder {
             let motion = try MotionCapture(dir: dir)
             let audio = AudioCapture(dir: dir)
             // the model runs alongside, fed from the same callbacks that write the files
-            let inference = LiveInference(store: self.inference, startedUptime: now.uptime)
+            let inference = LiveInference(store: self.inference, startedUptime: now.uptime, startedUnix: now.unix)
             audio.onBuffer = { [inference] buffer, uptime in inference.audio(buffer, uptime: uptime) }
             motion.inference = inference
             do {

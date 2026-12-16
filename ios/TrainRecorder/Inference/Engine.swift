@@ -168,7 +168,9 @@ final class InferenceEngine {
     private let stationLayer: StationLayer
 
     /// deviceMotion: whether iOS's device motion will be fed (FeatureExtractor).
-    init(model: Model, options: Options = Options(), deviceMotion: Bool = true) {
+    /// `patterns`: the stop patterns the station layer weighs (Schedule.patterns); nil, only
+    /// the all-stations fallback.
+    init(model: Model, options: Options = Options(), deviceMotion: Bool = true, patterns: [StopPattern]? = nil) {
         self.model = model
         self.options = options
         features = FeatureExtractor(model: model, deviceMotion: deviceMotion)
@@ -212,7 +214,7 @@ final class InferenceEngine {
             (dmus, sDmu, mDmu) = ([], [], [])
         }
         settled = Filter(alpha: model.prior, blind: model.prior, rumble: rumble, noRumble: model.prior)
-        stationLayer = StationLayer(model: model)
+        stationLayer = StationLayer(model: model, patterns: patterns)
     }
 
     /// The belief about every second that has become available since the last call.
@@ -254,6 +256,9 @@ final class InferenceEngine {
         b.legs = legs
         b.distanceSinceStop = since + ahead
         b.stations = stationLayer.top(5)
+        b.patterns = zip(stationLayer.patterns, stationLayer.patternP).map {
+            Belief.Pattern(name: $0.name, route: $0.route, southbound: $0.direction == 0, isUnknown: $0.isUnknown, p: $1)
+        }
         b.pReal = stationLayer.pReal
         b.place = stationLayer.place(metresSinceStop: since + ahead)
         b.stopLog = stopLog()

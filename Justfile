@@ -52,7 +52,8 @@ ios:
     [ -f ios/Config.xcconfig ] || printf 'API_HOST = example.invalid\nIDENTITY_API_KEY =\nGOOGLE_IOS_CLIENT_ID =\nGOOGLE_REVERSED_CLIENT_ID =\nSITE_HOST =\n' > ios/Config.xcconfig
     cd ios && xcodegen && open TrainRecorder.xcodeproj
 
-# write the fitted model where the app bundles it (ios/TrainRecorder/model.json), and the
+# write the fitted model and the timetable where the app bundles them
+# (ios/TrainRecorder/model.json, gtfs.json from the newest static GTFS feed), and the
 # reference features that bin/ios-replay-cli and bin/ios-sim-replay compare the app against
 ios-model:
     cd phone-sensor-fusion && python -m app.export

@@ -6,6 +6,8 @@ import Foundation
 // ios/TrainRecorder/Inference/ (all but the files that need the app or zlib) plus this.
 //
 //   replay-cli <model.json> <recordings folder> <output folder> [-causal | -exact] <recording id | sample> ...
+//
+// The timetable is gtfs.json beside model.json, as in the app's bundle; without it, no stop patterns.
 
 /// The app's reader (GzipCSV.swift) uses zlib; here the file goes through gzip(1).
 enum GzipCSV {
@@ -55,9 +57,11 @@ guard arguments.count >= 4 else {
 }
 let model = try JSONDecoder().decode(Model.self, from: Data(contentsOf: URL(fileURLWithPath: arguments[0])))
 let recordings = URL(fileURLWithPath: arguments[1]), folder = URL(fileURLWithPath: arguments[2])
+let schedule = try? Schedule.load(URL(fileURLWithPath: arguments[0]).deletingLastPathComponent().appendingPathComponent("gtfs.json"))
 for (k, id) in arguments.dropFirst(3).enumerated() {
     let source: ReplaySource = try id == "sample" ? SampleRide(model: model) : FileSource(recordings.appendingPathComponent(id))
-    let engine = InferenceEngine(model: model, options: options, deviceMotion: source.deviceMotion)
+    let engine = InferenceEngine(model: model, options: options, deviceMotion: source.deviceMotion,
+                                 patterns: Schedule.patterns(schedule, startedUnix: source.startedUnix, model: model))
     let dump = try ReplayDump(folder: folder, id: id)
     dump.attach(engine)
     let started = Date()

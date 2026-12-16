@@ -4,7 +4,7 @@ import simd
 /// What the model believes, for someone glancing at their phone on a train: what the
 /// train is doing, and under it three tabs: the trip (where the train is, and where it has
 /// stopped), the sensors (what they measure) and the localiser's belief (where the train
-/// last stopped, as probabilities).
+/// last stopped, and which stop pattern it runs, as probabilities).
 struct BeliefView: View {
     let belief: Belief?
     let start: Date?  // when the recording started, to show door times as clock times
@@ -35,6 +35,7 @@ struct BeliefView: View {
                 SensorsCard(belief: b, live: dial)
             case .belief:
                 LocaliserCard(belief: b)
+                PatternsCard(belief: b)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -490,35 +491,100 @@ private struct SensorsCard: View {
     }
 }
 
+/// Odds against a row of the Belief tab, next to the most likely, at which it is probably
+/// not it, and not in bold: 10 to 1 is "strong evidence" on Jeffreys' scale, ln 10 = 2.3
+/// nats (3.3 bits) of information against it.
+private let ruledOut = 10.0
+
+/// The Belief tab's cards say nothing until a leg has been run: at the first stop all they
+/// have is the prior (any station, the timetable's patterns).
+private func waitingForLeg(_ belief: Belief) -> Bool { belief.stops < 2 }
+
+private func waitingText() -> some View {
+    Text("Waiting for at least 1 leg").font(.subheadline).foregroundStyle(.secondary)
+}
+
 /// The localiser's top hypotheses: the station of the last real stop and the direction of
-/// travel, each with its probability, most probable first.
+/// travel ("Millbrae SB"), each with its probability, most probable first; those the most likely beats by
+/// `ruledOut` to 1 or more not in bold.
 private struct LocaliserCard: View {
     let belief: Belief
 
     var body: some View {
-        card {
-            if belief.stations.isEmpty {
-                Text("No stops yet").font(.subheadline).foregroundStyle(.secondary)
+        let best = belief.stations.map(\.p).max() ?? 0
+        return probabilityTable("Last stop", waiting: waitingForLeg(belief) || belief.stations.isEmpty,
+                                rows: belief.stations.map { s in
+                                    (s.id, stationShortName(s.name) + (s.southbound ? " SB" : " NB"), s.p, s.p * ruledOut > best)
+                                })
+    }
+}
+
+/// A card listing things and their probabilities: the name on the left (bold unless
+/// ruled out), the probability against the right edge, so neither moves with what is in
+/// it; under the header, while `waiting`, the waiting line instead.
+private func probabilityTable(_ title: String, waiting: Bool, rows: [(id: String, name: String, p: Double, bold: Bool)]) -> some View {
+    card {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text("Probability")
+            }
+            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            if waiting {
+                waitingText()
             } else {
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
-                    GridRow {
-                        Text("Last stop")
-                        Text("Direction")
-                        Text("Probability").gridColumnAlignment(.trailing)
+                ForEach(rows, id: \.id) { r in
+                    HStack {
+                        Text(r.name).font(.subheadline.weight(r.bold ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(0.7)
+                        Spacer(minLength: 12)
+                        Text(String(format: "%.1f %%", r.p * 100)).font(.subheadline.monospacedDigit())
                     }
-                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    ForEach(belief.stations) { s in
-                        GridRow {
-                            Text(stationShortName(s.name)).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                            Text(s.southbound ? "South" : "North")
-                            Text(String(format: "%.1f %%", s.p * 100))
-                        }
-                        .font(.subheadline.monospacedDigit())
-                        .frame(height: 20)
-                    }
+                    .frame(height: 20)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// How likely each stop pattern is, given the stops so far, collapsed as psf-view does: patterns of the same route and direction
+/// (however many ways of stopping it has) make one row, their probabilities added.
+/// Northbound first; within a direction, routes in alphabetical order, then Unknown (the
+/// all-stations fallback, for a train the timetable doesn't have). A row the most likely
+/// one beats by `ruledOut` to 1 or more is probably not it, and is not in bold.
+private struct PatternsCard: View {
+    let belief: Belief
+
+    private struct Row: Identifiable {
+        let id: String
+        let name: String
+        let unknown: Bool
+        let northbound: Bool
+        var p = 0.0
+    }
+
+    private var rows: [Row] {
+        var out: [Row] = []
+        for pat in belief.patterns {
+            let name = (pat.route.isEmpty ? (pat.isUnknown ? "Unknown" : "Pattern") : pat.route) + (pat.southbound ? " SB" : " NB")
+            let id = (pat.isUnknown ? "u:" : "k:") + name
+            if let i = out.firstIndex(where: { $0.id == id }) {
+                out[i].p += pat.p
+            } else {
+                out.append(Row(id: id, name: name, unknown: pat.isUnknown, northbound: !pat.southbound, p: pat.p))
+            }
+        }
+        return out.sorted { a, b in
+            if a.northbound != b.northbound { return a.northbound }
+            if a.unknown != b.unknown { return !a.unknown }
+            return a.name.localizedCompare(b.name) == .orderedAscending
+        }
+    }
+
+    var body: some View {
+        let rows = rows, best = rows.map(\.p).max() ?? 0
+        return probabilityTable("Stop pattern", waiting: waitingForLeg(belief) || belief.patterns.isEmpty,
+                                rows: rows.map { ($0.id, $0.name, $0.p, $0.p * ruledOut > best) })
     }
 }

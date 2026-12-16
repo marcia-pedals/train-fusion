@@ -10,6 +10,8 @@ protocol ReplaySource: AnyObject {
     var duration: Double { get }
     /// Whether it feeds iOS's device motion (older recordings have none).
     var deviceMotion: Bool { get }
+    /// When it started (Unix s), which says which trains were running; nil: not a real ride.
+    var startedUnix: Double? { get }
     /// Feed one second of every stream (seconds are asked for in order from 0, and again
     /// from 0 after `rewind`).
     func feed(_ second: Int, into f: FeatureExtractor)
@@ -25,6 +27,7 @@ protocol ReplaySource: AnyObject {
 final class FileSource: ReplaySource {
     let duration: Double
     var deviceMotion: Bool { !fused.isEmpty }
+    let startedUnix: Double?
     private let t0: Double
     /// A run: the decoded file's frames [frame, end) go at `at` and on, in 48 kHz samples since `audioStart`.
     private struct Run { let frame: Int; let end: Int; let at: Int }
@@ -46,6 +49,7 @@ final class FileSource: ReplaySource {
               let name = segment["file"] as? String, let audioStart = segment["first_frame_uptime_s"] as? Double
         else { throw ReplayFailure(errorDescription: "This recording's meta.json is incomplete.") }
         self.t0 = t0
+        startedUnix = Self.unixMinusUptime(dir).map { $0 + t0 }
         duration = ((meta["ended_uptime_s"] as? Double) ?? t0) - t0
         file = try AVAudioFile(forReading: dir.appendingPathComponent(name))
         guard file.processingFormat.sampleRate == 48000,
@@ -128,11 +132,27 @@ final class FileSource: ReplaySource {
     }
 }
 
+extension FileSource {
+    /// Unix time less uptime, from clock.csv: the NTP exchange with the shortest round trip,
+    /// or the phone's own clock if there was none (common/recording.py, unix_minus_uptime).
+    static func unixMinusUptime(_ dir: URL) -> Double? {
+        guard let text = try? String(contentsOf: dir.appendingPathComponent("clock.csv"), encoding: .utf8) else { return nil }
+        // uptime_s, unix_s, ntp_offset_s, ntp_round_trip_s
+        let rows = text.split(whereSeparator: \.isNewline).dropFirst().map { $0.split(separator: ",", omittingEmptySubsequences: false).map { Double($0) } }
+        if let best = rows.filter({ $0.count >= 4 && $0[2] != nil && $0[3] != nil }).min(by: { $0[3]! < $1[3]! }) {
+            return best[1]! + best[2]! - best[0]!
+        }
+        guard let first = rows.first, first.count >= 2, let up = first[0], let unix = first[1] else { return nil }
+        return unix - up
+    }
+}
+
 /// For checking the port (app/compare.py): what the engine made of a replay, as files.
 /// <id>.jsonl: a line per second; <id>.tone.f32, <id>.accel.f32: every second's line
 /// spectra, float32, one after the other (the pipeline is run on them).
 final class ReplayDump {
     private let out: FileHandle, tone: FileHandle, accel: FileHandle
+    private var first = true
 
     init(folder: URL, id: String) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -187,6 +207,8 @@ final class ReplayDump {
         if let e = b.toneEvidence { o["tone_ev"] = e }
         if let e = b.wheelEvidence { o["wheel_ev"] = e }
         if let a = b.accelReading { o["a_long"] = a }
+        o["pattern_p"] = b.patterns.map(\.p)
+        if first { o["patterns"] = b.patterns.map(\.name); first = false }
         var data = (try? JSONSerialization.data(withJSONObject: o)) ?? Data()
         data.append(0x0A)
         out.write(data)

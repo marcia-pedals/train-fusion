@@ -98,6 +98,7 @@ struct Model: Decodable {
     let dsp: DSP
     let track: Track
     let stations: [String: Double]  // the station layer's constants, and the rule for its stops
+    let patterns: [String: Double]  // model/patterns.py's: turning a schedule into stop patterns
 
     var n: Int { n_stopped + n_r * n_v }
 
@@ -157,6 +158,15 @@ struct Belief: Sendable {
     var legs: [Double] = []  // m, distance into each stop after the first, as measured when it was counted
     var pReal: Double?  // how likely the latest stop was at a station, given the stops so far
     var stations: [Station] = []  // where the train last stopped at a station, most probable first; empty before the first stop
+    /// One of the station layer's stop patterns (StopPattern) and P(it | the stops so far).
+    struct Pattern: Sendable {
+        let name: String  // model/patterns.py's
+        let route: String
+        let southbound: Bool
+        let isUnknown: Bool
+        let p: Double
+    }
+    var patterns: [Pattern] = []  // the station layer's order; before the first stop, the priors
     var accelInUse = false  // the direction the train accelerates in is known right now
     var accelReading: Double?  // m/s^2 along the track as the accelerometer has it (direction and zero applied), when in use
     var accelDial: AccelDial?  // what the acceleration's tracker believes, once it runs

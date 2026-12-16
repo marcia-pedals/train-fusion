@@ -58,6 +58,7 @@ final class SampleRide: ReplaySource {
 
     let duration: Double
     let deviceMotion = true
+    let startedUnix: Double? = nil  // made up: no schedule applies
     /// The stops: station and when (s into the sample) the doors open and close.
     let stops: [(station: String, opened: Double, closed: Double)]
 

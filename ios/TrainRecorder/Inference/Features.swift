@@ -256,7 +256,13 @@ final class FeatureExtractor {
         f.accMean = single(f.accMean / 100)
         f.gyroMean = single(f.gyroMean / 100)
         f.accLive = single(f.accLive / 100)
-        f.gyroRms = Float(0.5 * log10(sumSq / 100 + 1e-12))
+        // the AC part only: less each axis's mean over the second, so neither the gyro's bias
+        // nor a curve's steady yaw counts (features/frames.py, gyro_ac_rms)
+        var acSq = 0.0, gm = SIMD3<Double>()
+        for k in (100 * n)..<(100 * n + 100) { gm += gyro[k] }
+        gm /= 100
+        for k in (100 * n)..<(100 * n + 100) { acSq += simd_length_squared(gyro[k] - gm) }
+        f.gyroRms = Float(0.5 * log10(acSq / 100 + 1e-12))
         if deviceMotion {
             // from the next second on: after two quiet seconds running the bias moves towards
             // what this second shows, a little at most, and not at all if that is a jump

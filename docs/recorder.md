@@ -125,10 +125,14 @@ the last real stop's station plus the distance since.
 measurements, with Accelerate for the FFTs), `Along.swift` (the along-track acceleration's
 tracker), `Rumble.swift` (the rumble's gain offset, learnt as the ride goes), `Engine.swift`
 (phone state, the HMM's forward step, stops, the smoothing at each stop), `Heading.swift` (the compass heading of travel), `Stations.swift` (the station
-layer), `LiveDial.swift` (the acceleration dial between beliefs), `Drivers.swift` (live and
+layer), `Patterns.swift` (the stop patterns it weighs, from the timetable), `LiveDial.swift` (the acceleration dial between beliefs), `Drivers.swift` (live and
 replay) and `ReplaySources.swift` (a recording's files as a replay's input, and the dump of
-a replay). The fitted model and the track come from `model.json` in the bundle,
-written by `just ios-model`. Nothing else is shared with the Python code, on purpose (see
+a replay). The fitted model and the track come from `model.json` in the bundle, and the
+timetable from `gtfs.json` (the newest static GTFS feed in the shared data directory, cut
+down to each trip's service, route, span and stations), both written by `just ios-model`.
+The station layer's stop patterns are the trips running within an hour of when the ride
+started; with no `gtfs.json`, on a day the feed has no trips, or for the sample ride, it
+weighs only the all-stations fallback either way. Nothing else is shared with the Python code, on purpose (see
 AGENTS.md).
 
 Cost: one second of data takes a few milliseconds to process, done once a second on a
@@ -198,7 +202,7 @@ Each launch rewrites its meta.json (keeping its date), so its stops follow the g
 ### Checking it against the pipeline
 
 ```sh
-just ios-model            # in the nix shell: model.json + reference features
+just ios-model            # in the nix shell: model.json, gtfs.json + reference features
 bin/ios-replay-cli        # on the Mac, no Xcode: the inference as a command-line program
 just ios                  # generate the Xcode project
 bin/ios-sim-replay        # outside the nix shell: build, load the recordings, replay, compare
@@ -207,7 +211,7 @@ bin/ios-sim-replay        # outside the nix shell: build, load the recordings, r
 Both scripts replay every recording in the shared data directory flat out and run
 `python -m app.compare` on the dumps: feature-by-feature agreement with the Python
 pipeline; the app's beliefs (filtered speed, the acceleration's direction, stops, the
-station layer at each stop, the stations of all of them at the end) against the pipeline's
+station layer at each stop and its stop patterns, the stations of all of them at the end) against the pipeline's
 online model; then, for labelled recordings, the app's online speed, leg distances and
 stations against the labels and the map.
 
@@ -228,7 +232,8 @@ A replay puts the audio on the recording's clock as the pipeline does: by
 `audio_timing.csv.gz`, with silence where capture stopped, and with the encoder's delay
 where the recording states one.
 
-The model isn't on the phone-loading path yet: `model.json` is simply built into the app,
+The model isn't on the phone-loading path yet: `model.json` and `gtfs.json` are simply
+built into the app (so the timetable is as fresh as the last build),
 and replay only sees recordings that are in the app's own Documents folder.
 
 ## Setup

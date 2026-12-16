@@ -30,6 +30,9 @@ final class InferenceStore {
 enum SharedModel {
     /// Loaded once (about a megabyte of JSON).
     static let result = Result { try Model.load() }
+    /// The timetable the app was built with (gtfs.json, from app/export.py), loaded once;
+    /// nil if it isn't in the bundle: the station layer then knows no stop patterns.
+    static let schedule: Schedule? = Bundle.main.url(forResource: "gtfs", withExtension: "json").flatMap { try? Schedule.load($0) }
 }
 
 /// Inference alongside a recording in progress. The sensor callbacks only append to
@@ -51,13 +54,14 @@ final class LiveInference: @unchecked Sendable {
     private var badAudio = false
 
     @MainActor
-    init(store: InferenceStore, startedUptime: Double) {
+    init(store: InferenceStore, startedUptime: Double, startedUnix: Double) {
         self.store = store
         dial = store.dial
         t0 = startedUptime
         store.reset()
         switch SharedModel.result {
-        case .success(let model): engine = InferenceEngine(model: model)
+        case .success(let model):
+            engine = InferenceEngine(model: model, patterns: Schedule.patterns(SharedModel.schedule, startedUnix: startedUnix, model: model))
         case .failure(let error): store.message = "No model: \(error.localizedDescription)"
         }
         guard engine != nil else { return }
@@ -254,7 +258,8 @@ enum Replay {
             folder: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("replay_dump"),
             id: recording.id) : nil
         func makeEngine() -> InferenceEngine {
-            let engine = InferenceEngine(model: model, options: options, deviceMotion: source.deviceMotion)
+            let engine = InferenceEngine(model: model, options: options, deviceMotion: source.deviceMotion,
+                                         patterns: Schedule.patterns(SharedModel.schedule, startedUnix: source.startedUnix, model: model))
             out?.attach(engine)
             if let dial {
                 engine.features.onAccel = { dial.addAccel($0, $1) }
