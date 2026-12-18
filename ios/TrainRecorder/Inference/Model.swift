@@ -140,6 +140,7 @@ struct Belief: Sendable {
         var opened: Int?  // the leading edge of the door-open chime, if one was heard
         var closed: Int?  // ... and of the door-close chime
         var station: String?  // in the most likely explanation of the stops so far; nil: not at a station
+        var left: Int? = nil  // when the train was first moving again after it; nil while still there
         var id: Int { at }
     }
 

@@ -135,8 +135,11 @@ an hour of when the ride started; with no `gtfs.json`, on a day the feed has no 
 for the sample ride, it weighs only the all-stations fallback either way. Once the position
 is confident, the app guesses which of those trips it is (`RideTimetable.trip`): among the
 trips of stop patterns not ruled out, those not scheduled to leave a stop more than 2.5
-minutes after its doors closed, the latest; the Trip tab then shows each door time against
-the schedule, and the stops still to come. Nothing else is shared with the Python code, on purpose (see
+minutes after its doors closed, the latest; the Trip tab then shows how far each departure
+was off the schedule, and the stops still to come. Each stop's departure is the start of
+the door-close chime and its dwell from the start of the door-open chime to that; where a
+chime wasn't heard, they are taken from when the train stood and moved instead, marked
+"?"; while the train is still there, they count up as if it left now. Nothing else is shared with the Python code, on purpose (see
 AGENTS.md).
 
 Cost: one second of data takes a few milliseconds to process, done once a second on a

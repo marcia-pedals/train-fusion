@@ -161,6 +161,7 @@ final class InferenceEngine {
     private var leg = false  // has moved long enough since the last stop for a stand to count
     private var stopTimes: [Int] = []
     private var stopStood: [Int] = []
+    private var stopLeft: [Int?] = []  // the first second moving after each stop; nil while still there
     private var legs: [Double] = []
     private var openEdges: [Int] = [], closeEdges: [Int] = []  // leading edges of the door chimes (settled)
     private var openArmed = true, closeArmed = true
@@ -424,10 +425,12 @@ final class InferenceEngine {
         if stop {
             stopStood.append(stand ? standStart : t)  // (the start of this stand: the counters are reset, not standStart)
             stopTimes.append(t)
+            stopLeft.append(nil)
             localise()
             since = 0
         } else if !stopTimes.isEmpty {
             since += travelled(settled.alpha)
+            if !stand, stopLeft[stopLeft.count - 1] == nil { stopLeft[stopLeft.count - 1] = t }
         }
 
         // the leading edges of the door chimes, for the log of stops
@@ -786,7 +789,7 @@ final class InferenceEngine {
             let opened = openEdges.first { $0 >= lo && $0 < hi }
             let closed = closeEdges.first { $0 >= (opened ?? lo) && $0 < hi }
             return Belief.Stop(at: stopTimes[k], stood: stopStood[k], opened: opened, closed: closed,
-                               station: k < names.count ? names[k] : nil)
+                               station: k < names.count ? names[k] : nil, left: stopLeft[k])
         }
     }
 
