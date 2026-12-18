@@ -39,6 +39,8 @@ struct BeliefView: View {
             case .belief:
                 ScrollView {
                     VStack(spacing: 8) {
+                        StatesChart(belief: b)
+                        SpeedChart(belief: b)
                         LocaliserCard(belief: b)
                         PatternsCard(belief: b)
                     }
@@ -68,7 +70,7 @@ private func tripSection<Content: View>(@ViewBuilder _ content: () -> Content) -
         .frame(maxWidth: .infinity, alignment: .leading)
 }
 
-private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
     content()
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -557,7 +559,7 @@ private struct AccelDialView: View {
     let live: LiveDial?
 
     private static let full = 1.5  // m/s^2 at the rim
-    static let size: CGFloat = 240
+    static let size: CGFloat = 200
 
     private func draw(_ g: inout GraphicsContext, _ size: CGSize, _ belief: [Double], _ on: AccelDial.Screen, _ reading: SIMD2<Double>) {
         let c = CGPoint(x: size.width / 2, y: size.height / 2), R = min(size.width, size.height) / 2
@@ -630,25 +632,55 @@ private struct AccelDialView: View {
             Canvas { g, size in draw(&g, size, d.belief, on, reading) }
         }
         .frame(width: Self.size, height: Self.size)
-        .frame(maxWidth: .infinity)
         .accessibilityHidden(true)
     }
 }
 
-/// What the sensors measure. For now the acceleration dial, once its tracker runs.
+/// What the sensors measure: the acceleration dial (once its tracker runs), and beside it
+/// the accelerometer's two vibration levels and the audio's rumble, each in a card; then the two line spectra the combs read: the motor tone's (audio)
+/// and the wheel lines' (accelerometer).
 private struct SensorsCard: View {
     let belief: Belief
     let live: LiveDial?
+    @AppStorage("rawSpectra") private var raw = true
 
     var body: some View {
-        card {
-            if let dial = belief.accelDial {
-                AccelDialView(dial: dial, live: live)
-            } else {
-                Text("Waiting for the accelerometer…").font(.subheadline).foregroundStyle(.secondary)
-                    .frame(height: AccelDialView.size).frame(maxWidth: .infinity)
+        VStack(spacing: 8) {
+            // three cards in a row: the dial, the accelerometer's levels, the audio's rumble
+            HStack(spacing: 8) {
+                Group {
+                    if let dial = belief.accelDial {
+                        AccelDialView(dial: dial, live: live)
+                    } else {
+                        Text("Waiting for the accelerometer…").font(.subheadline).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(width: AccelDialView.size, height: AccelDialView.size)
+                    }
+                }
+                .padding(8)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                .layoutPriority(1)
+                levelCard(belief.levels.filter { $0.name != "Rumble" })
+                levelCard(belief.levels.filter { $0.name == "Rumble" })
             }
+            // the spectra as the combs read them, or before the steady lines were taken out
+            Picker("Spectra", selection: $raw) {
+                Text("Raw").tag(true)
+                Text("Cleaned").tag(false)
+            }
+            .pickerStyle(.segmented)
+            CombChart(title: "Sound", spectrum: belief.tone, maxHz: 2400, tickHz: 500,
+                      unused: "not weighed", pool: 4, raw: raw)
+            CombChart(title: "Vibrations", spectrum: belief.wheel, maxHz: 50, tickHz: 10,
+                      unused: "not weighed: phone handled", pool: 4, raw: raw)
         }
+    }
+
+    private func levelCard(_ levels: [Belief.Level]) -> some View {
+        LevelBars(levels: levels)
+            .padding(.vertical, 10).padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 }
 

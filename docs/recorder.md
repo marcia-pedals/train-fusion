@@ -185,6 +185,27 @@ second. So the vectors are not what the model used (that is the belief's own rea
 two seconds and with the curve's part handled). A replay does the same from the recording's
 samples, shown over the time each second is given. Each sample costs a few multiplications.
 
+### The other charts
+
+On the Sensors tab, beside the dial: the latest second's vibration levels (low and high
+band, from the accelerometer) and the rumble (from the audio), each a bar filled to its
+reading, with a dashed line where the belief expects it and a band of one sd about that.
+A bar the filter didn't weigh that second is greyed (the vibration levels count only while
+the phone rests; the rumble only once its offset has locked on). Under them, the two line
+spectra the combs read: Sound (the motor tone) and Vibrations (the wheel lines), drawn
+either raw (the power spectrum in dB) or cleaned (what the comb scores: over the local
+floor, steady lines out), each 4 bins to a bar (their maximum). Dashed orange lines are
+where the comb expects its lines at the filter's speed for the second the spectrum
+describes (the Vibrations one is ~3 s behind; none while the train more likely stands);
+solid purple ones at the speed that comb's likelihood alone backs most, faint when it
+backs none much. The switch only changes the bars drawn: the lines are the model's either
+way. At a steady speed the motor tone is itself a steady line, taken out of the cleaned
+spectrum, so its own speed wanders then.
+
+On the Belief tab, above the station and stop-pattern cards: P(state) (the stop cycle's
+five states, then accelerating, cruising and braking) and P(speed) at the filter's
+0.25 m/s, both on a fixed scale of 0 to 1.
+
 ### The sample ride
 
 The first time the app runs it puts a **sample ride** in History, "Sample: San Francisco →

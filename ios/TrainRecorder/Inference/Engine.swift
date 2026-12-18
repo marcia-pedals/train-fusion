@@ -145,6 +145,8 @@ final class InferenceEngine {
     private(set) var lastAccelSpec: (second: Int, spec: [Float], steady: [Float])?
     private(set) var lastSettled: (second: Int, v: Double, moving: Double)?  // what the pipeline calls v_filt
     private(set) var lastTracked: (second: Int, u: SIMD2<Double>, known: Bool, yawCross: Double?)?
+    /// The latest accelerometer spectrum as the wheel comb weighed it, for the Sensors tab.
+    private var lastWheel: Belief.Spectrum?
     /// Also for checking the port: given every second's line spectra as they are made, the
     /// audio's with its prompt frame (`tone`), the accelerometer's when it arrives.
     var spectra: ((_ tone: [Float]?, _ accel: [Float]?) -> Void)?
@@ -239,7 +241,7 @@ final class InferenceEngine {
         // settle every second whose accelerometer spectrum has now arrived
         while features.lateReady, !pending.isEmpty {
             let spec = features.makeAccelSpec()
-            settle(pending.removeFirst(), spec)
+            settle(pending.removeFirst(), spec, raw: features.accelRaw)
         }
         // the current belief: the settled one carried through what is still pending
         var now = settled
@@ -272,7 +274,49 @@ final class InferenceEngine {
         b.toneEvidence = toneRecent.isEmpty ? nil : toneRecent.reduce(0, +) / Double(toneRecent.count)
         let wheel = wheelRecent.compactMap { $0 }
         b.wheelEvidence = wheelRecent.last.flatMap { $0 } == nil || wheel.isEmpty ? nil : wheel.reduce(0, +) / Double(wheel.count)
+        let latest = prepared  // (the second this belief is about)
+        b.levels = levels(frame, alpha: now.alpha, rumble: now.seenChime ? now.rumble?.delta : nil, resting: latest.phoneState == 0)
+        b.tone = Belief.Spectrum(second: frame.second, db: latest.toneSteady, raw: frame.toneRaw, hzPerBin: Double(model.dsp.fs) / Double(model.dsp.tone.nfft),
+                                 lines: combLines(model.tone, speed: b.speedMoving).map { $0 * Double(model.dsp.fs) / Double(model.dsp.tone.nfft) }, speed: b.speedMoving, moving: b.modeP[0], used: true)
+        b.tone?.own(model.tone, latest.toneRel, self)
+        b.wheel = lastWheel
         return b
+    }
+
+    /// The speed (m/s) a comb's likelihood per speed (`addComb`'s) backs most, and that
+    /// likelihood there (log, over its average across speeds).
+    fileprivate func best(_ rel: [Double]) -> (speed: Double, strength: Double)? {
+        guard let i = rel.indices.max(by: { rel[$0] < rel[$1] }) else { return nil }
+        return (model.v[nSt + i], rel[i])
+    }
+
+    /// The vibration levels and the rumble of second `f`, and what the belief `alpha`
+    /// expects of each. `rumble`: the rumble's gain offset, if it is being weighed.
+    private func levels(_ f: Frame, alpha: [Double], rumble: Double?, resting: Bool) -> [Belief.Level] {
+        func level(_ name: String, _ key: String, _ x: Double, offset: Double?, used: Bool) -> Belief.Level? {
+            guard let q = model.level[key] ?? nil else { return nil }
+            let lo = q.mu.min()!, hi = q.mu.max()!
+            guard let offset else {
+                return Belief.Level(name: name, x: x, expected: nil, sd: q.sd, used: false, range: (x - 12)...(x + 12))
+            }
+            var e = 0.0
+            for k in 0..<n { e += alpha[k] * q.mu[k] }
+            return Belief.Level(name: name, x: x, expected: e + offset, sd: q.sd, used: used,
+                                range: (lo + offset - 8)...(hi + offset + 8))
+        }
+        return [
+            level("Low", "vib_low_resting", Double(f.vibDb[0]), offset: 0, used: resting),
+            level("High", "vib_high_resting", Double(f.vibDb[1]), offset: 0, used: resting),
+            level("Rumble", "rumble", Double(f.rumbleDb), offset: rumble, used: rumble != nil),
+        ].compactMap { $0 }
+    }
+
+    /// The spectrum bins where a comb expects its lines at `speed` (m/s, moving).
+    fileprivate func combLines(_ c: Model.Comb, speed: Double) -> [Double] {
+        let v = min(max(Int((speed / model.dv).rounded()) - 1, 0), nV - 1)
+        var bins = c.partials.map { $0.bin[v] }
+        for j in c.joints ?? [] { bins += [j.bin1[v], j.bin2[v]] }
+        return bins.filter { $0 >= 0 }.map(Double.init)
     }
 
     /// Everything about a second that doesn't wait for the accelerometer spectrum.
@@ -319,16 +363,25 @@ final class InferenceEngine {
 
     /// A second's accelerometer spectrum has arrived: finish its emissions and make it
     /// part of the settled belief; find stops and run the station layer at each.
-    private func settle(_ p: Pending, _ accelSpec: [Float]) {
+    /// `raw`: the accelerometer's power spectrum behind `accelSpec`, for display.
+    private func settle(_ p: Pending, _ accelSpec: [Float], raw: [Float]) {
         let t = p.frame.second
         spectra?(nil, accelSpec)
         let steady = accelHistory.removeSteady(accelSpec, model.steady["accel"]!)
         lastAccelSpec = (t, accelSpec, steady)
         var lb = p.lb
         var wheelRel: [Double]?
-        if p.phoneState < 2, let w = model.wheel[p.phoneState == 0 ? "resting" : "held"] ?? nil { wheelRel = addComb(w, steady, &lb) }
+        let comb = p.phoneState < 2 ? model.wheel[p.phoneState == 0 ? "resting" : "held"] ?? nil : nil
+        if let comb { wheelRel = addComb(comb, steady, &lb) }
         let step = advance(&settled, lb, p)
         let b = summarise(settled.alpha, second: t)
+        // the lines where the comb expects them at the speed believed for this very second
+        // (the spectrum is ~3 s behind the current belief)
+        let hzPerBin = 100 / Double(model.dsp.accel.nfft)  // (the IMU at 100 Hz)
+        lastWheel = Belief.Spectrum(second: t, db: steady, raw: raw, hzPerBin: hzPerBin,
+                                    lines: (comb ?? (model.wheel["resting"] ?? nil)).map { combLines($0, speed: b.speedMoving).map { $0 * hzPerBin } } ?? [],
+                                    speed: b.speedMoving, moving: b.modeP[0], used: comb != nil)
+        if let comb, let wheelRel { lastWheel!.own(comb, wheelRel, self) }
         lastSettled = (t, b.speedMean, b.modeP[0])
         if t > 0 {
             seconds[t - 1].yawCross = step.yawCross
@@ -691,18 +744,22 @@ final class InferenceEngine {
         b.modeP = [Double](repeating: 0, count: 6)
         b.regimeP = [Double](repeating: 0, count: nR)
         b.speedHist = [Float](repeating: 0, count: Int((model.v.max()!).rounded(.up)) + 1)
+        b.speedStep = model.dv
+        b.speedP = [Double](repeating: 0, count: Int((model.v.max()! / model.dv).rounded()) + 1)
         for k in 0..<n {
             b.speedMean += alpha[k] * model.v[k]
             m2 += alpha[k] * model.v[k] * model.v[k]
             b.modeP[model.mode[k]] += alpha[k]
+            b.speedP[Int((model.v[k] / model.dv).rounded())] += alpha[k]
             if k >= nSt {
                 b.speedHist[Int(model.v[k])] += Float(alpha[k])
                 b.regimeP[(k - nSt) / nV] += alpha[k]
+                b.speedMoving += alpha[k] * model.v[k]
             }
         }
         b.speedSd = (max(m2 - b.speedMean * b.speedMean, 0)).squareRoot()
         b.pStanding = 1 - b.modeP[0]
-        if b.modeP[0] > 0 { b.regimeP = b.regimeP.map { $0 / b.modeP[0] } }
+        if b.modeP[0] > 0 { b.regimeP = b.regimeP.map { $0 / b.modeP[0] }; b.speedMoving /= b.modeP[0] }
         return b
     }
 
@@ -828,5 +885,14 @@ struct SteadyLines {
         if past.count > s.window + s.gap { past.removeFirst() }
         count += 1
         return out
+    }
+}
+
+extension Belief.Spectrum {
+    /// Fills in the lines at the speed comb `c`'s likelihood `rel` backs most.
+    fileprivate mutating func own(_ c: Model.Comb, _ rel: [Double], _ engine: InferenceEngine) {
+        guard let best = engine.best(rel) else { return }
+        ownLines = engine.combLines(c, speed: best.speed).map { $0 * hzPerBin }
+        ownStrength = best.strength
     }
 }
