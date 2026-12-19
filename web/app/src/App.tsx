@@ -290,17 +290,12 @@ export function App() {
                 <button type="button" className="utility-link" onClick={handleSignOut}>
                   Sign Out
                 </button>
-                <span className="utility-sep" aria-hidden="true">|</span>
               </>
             ) : (
-              <>
-                <button type="button" className="btn btn-default btn-sm" onClick={openSignIn}>
-                  Sign In
-                </button>
-                <span className="utility-sep" aria-hidden="true">|</span>
-              </>
+              <button type="button" className="utility-link" onClick={openSignIn}>
+                Sign In
+              </button>
             )}
-            <a className="utility-link" href="/privacy">Privacy Policy</a>
           </nav>
         </div>
       </header>
@@ -464,6 +459,10 @@ export function App() {
           </div>
         )}
       </main>
+
+      <footer className="foot">
+        <a href="/privacy">Privacy Policy</a>
+      </footer>
 
       {signInOpen && !user && (
         <div
