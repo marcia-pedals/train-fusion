@@ -98,11 +98,12 @@ final class InferenceEngine {
         }
     }
 
-    /// A settled second from the first stop on: what smoothing up to a later stop needs.
+    /// A settled second: what smoothing and exact Layer 1 posterior reconstruction need.
     private struct Kept {
         let alpha: [Float]  // the filter's belief
         let b: [Float]  // the emission likelihoods, scaled to a maximum of 1
         let heard: Bool  // for the step into this second, as the smoothing has it (the first door-open chime only)
+        let heardOnline: Bool  // for the step into this second, as the online filter has it
         let factor: [Float]?  // the acceleration's weight on the step into this second
         let ar: (y: Double, sd: Double)?  // the rumble's AR(1) observation on the step into this second
     }
@@ -167,7 +168,7 @@ final class InferenceEngine {
     private var openEdges: [Int] = [], closeEdges: [Int] = []  // leading edges of the door chimes (settled)
     private var openArmed = true, closeArmed = true
     private var firstHeard: Int?  // the first second a door-open chime was heard in (settled)
-    private var kept: [Kept] = []  // from the first stop on
+    private var kept: [Kept] = []  // every settled second (indexed by second t)
     private var seconds: [Second] = []  // every settled second
     private var since = 0.0  // m since the latest stop, by the settled belief
     private let stationLayer: StationLayer
@@ -403,10 +404,8 @@ final class InferenceEngine {
         // (a chime in the very first second has no step into it)
         if p.heard, t > 0, firstHeard == nil { firstHeard = t }
         let heardSmooth = p.heard && t > 0 && t <= firstHeard! + 20
-        if stop || !kept.isEmpty {
-            kept.append(Kept(alpha: settled.alpha.map { Float($0) }, b: step.b.map { Float($0) }, heard: heardSmooth,
-                             factor: step.factor, ar: step.ar))
-        }
+        kept.append(Kept(alpha: settled.alpha.map { Float($0) }, b: step.b.map { Float($0) },
+                         heard: heardSmooth, heardOnline: p.heard, factor: step.factor, ar: step.ar))
         if stop {
             stopStood.append(stand ? standStart : t)  // (the start of this stand: the counters are reset, not standStart)
             stopTimes.append(t)
@@ -424,12 +423,11 @@ final class InferenceEngine {
         if closeArmed, pClose > 0.5 { closeArmed = false; closeEdges.append(t) } else if pClose < 0.1 { closeArmed = true }
     }
 
-    /// The station layer at the stop just found: smooth the filter's beliefs since the first
-    /// stop given everything up to now, and run the layer over every stop so far on the
-    /// speeds that gives (model/stations.py, localise(causal=True)).
-    private func localise() {
-        let base = stopTimes[0]
-        let m = kept.count  // seconds base ... base + m - 1, the last one this stop
+    /// Backward smoother from `base` through the latest settled second, returning per-second
+    /// mean speed, standing flag, and cumulative distance since `base`.
+    private func smooth(from base: Int) -> (v: [Double], stand: [Bool], dist: [Double]) {
+        guard base < kept.count else { return ([], [], []) }
+        let m = kept.count - base
         let pr = model.p_reanchor, chime = model.open_chime_state
         var v = [Double](repeating: 0, count: m), stand = [Bool](repeating: false, count: m)
         var beta = [Double](repeating: 1, count: n)
@@ -438,7 +436,7 @@ final class InferenceEngine {
         for i in stride(from: m - 1, through: 0, by: -1) {
             if i < m - 1 {
                 // beta_i = A_(i -> i+1) (b_(i+1) * beta_(i+1)), rescaled
-                let k = kept[i + 1]
+                let k = kept[base + i + 1]
                 for s in 0..<n { next[s] = Double(k.b[s]) * beta[s] }
                 for s in 0..<n { beta[s] = 0 }
                 let f = k.factor
@@ -464,7 +462,7 @@ final class InferenceEngine {
                 if top > 0 { for s in 0..<n { beta[s] /= top } }
             }
             var total = 0.0
-            let a = kept[i].alpha
+            let a = kept[base + i].alpha
             for s in 0..<n { gamma[s] = Double(a[s]) * beta[s]; total += gamma[s] }
             var mean = 0.0, moving = 0.0
             for s in 0..<n {
@@ -475,9 +473,98 @@ final class InferenceEngine {
             v[i] = mean
             stand[i] = moving < 0.5
         }
-        // odometry since the first stop: no distance while standing
+        // odometry since `base`: no distance while standing
         var dist = [Double](repeating: 0, count: m)
         for i in 1..<max(m, 1) { dist[i] = dist[i - 1] + (stand[i - 1] ? 0 : v[i - 1]) }
+        return (v, stand, dist)
+    }
+
+    /// Subsampled smoothed trajectory (0.1 Hz = every 10 s), in recording seconds starting at 0.
+    struct Trajectory: Sendable {
+        let stepS: Double
+        let speedMps: [Double]
+        let positionM: [Double]?
+    }
+
+    /// Exact float32 Layer 1 sufficient statistics to reconstruct the full joint posterior
+    /// p(z_0...z_{T-1} | y_{0...T-1}) together with model.json.
+    struct SufficientStats: Sendable {
+        struct Step: Sendable {
+            let flags: UInt8
+            let emit: [Float]  // nStopped + nV scaled emission likelihoods
+            let factor: [Float]?  // nil, realDvIdx.count (normal), or dvs.count (chime)
+            let arY: Float?
+            let arSd: Float?
+        }
+
+        let nStopped: Int
+        let nV: Int
+        let nR: Int
+        let dvs: [Double]
+        let realDvIdx: [Int]
+        let steps: [Step]
+    }
+
+    /// Final smoothed trajectory at `step` seconds (0.1 Hz = 10 s) from second 0 to the end.
+    func smoothedTrajectory(step: Int = 10) -> Trajectory? {
+        guard step > 0, !kept.isEmpty else { return nil }
+        let (v, _, dist) = smooth(from: 0)
+        let pos = stationLayer.positions(stopTimes: stopTimes, dist: dist)
+        var speeds: [Double] = []
+        var positions: [Double]? = pos != nil ? [] : nil
+        for t in stride(from: 0, to: v.count, by: step) {
+            speeds.append((v[t] * 100).rounded() / 100)
+            if let pos { positions?.append((pos[t] * 10).rounded() / 10) }
+        }
+        return Trajectory(stepS: Double(step), speedMps: speeds, positionM: positions)
+    }
+
+    /// Exact float32 Layer 1 sufficient statistics from second 0 to the end.
+    func sufficientStats() -> SufficientStats? {
+        guard !kept.isEmpty else { return nil }
+        let maxDv = model.along["MAX_DV"]!
+        let realDvIdx = dvs.indices.filter { abs(dvs[$0]) <= maxDv }
+        let nEmit = nSt + nV
+        let steps = kept.map { k -> SufficientStats.Step in
+            var flags: UInt8 = 0
+            if k.heard { flags |= 0x01 }
+            if k.heardOnline { flags |= 0x08 }
+            var fac: [Float]? = nil
+            if let f = k.factor {
+                flags |= 0x02
+                if k.heard || k.heardOnline {
+                    flags |= 0x04
+                    fac = f
+                } else {
+                    fac = realDvIdx.map { f[$0] }
+                }
+            }
+            var arY: Float? = nil, arSd: Float? = nil
+            if let ar = k.ar {
+                flags |= 0x10
+                arY = Float(ar.y)
+                arSd = Float(ar.sd)
+            }
+            return SufficientStats.Step(
+                flags: flags,
+                emit: Array(k.b.prefix(nEmit)),
+                factor: fac,
+                arY: arY,
+                arSd: arSd
+            )
+        }
+        return SufficientStats(
+            nStopped: nSt, nV: nV, nR: nR, dvs: dvs, realDvIdx: realDvIdx, steps: steps
+        )
+    }
+
+    /// The station layer at the stop just found: smooth the filter's beliefs since the first
+    /// stop given everything up to now, and run the layer over every stop so far on the
+    /// speeds that gives (model/stations.py, localise(causal=True)).
+    private func localise() {
+        let base = stopTimes[0]
+        let (v, _, dist) = smooth(from: base)
+        let m = v.count
 
         // the yaw rate: the gyro's where the phone rests; elsewhere the one the train's
         // sideways acceleration implies

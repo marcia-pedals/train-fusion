@@ -34,8 +34,9 @@ FILE_NAME = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
 CONTENT_TYPE = r"^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,63}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,63}$"
 DEVICE_SECRET = re.compile(r"[A-Za-z0-9_-]{32,128}")
 URL_LIFETIME = timedelta(hours=12)
-MAX_MEASUREMENT_BODY = 64 * 1024
+MAX_MEASUREMENT_BODY = 256 * 1024
 MAX_UPLOAD_BODY = 64 * 1024
+MAX_POSTERIOR_META_BODY = 4 * 1024
 ROLES = ("member", "admin")
 
 
@@ -105,18 +106,38 @@ class Train(Strict):
 
 class Stop(Strict):
     station: str | None = Field(default=None, max_length=100)
-    doors_opened_unix_s: float
+    first_stationary_unix_s: float | None = None
+    last_stationary_unix_s: float | None = None
+    doors_opened_unix_s: float | None = None
     doors_closed_unix_s: float | None = None
+
+
+class Trajectory(Strict):
+    started_unix_s: float
+    step_s: float = Field(gt=0, le=60)
+    speed_mps: list[float] = Field(max_length=5000)
+    position_m: list[float | None] | None = Field(default=None, max_length=5000)
 
 
 class Measurement(Strict):
     started_unix_s: float
     ended_unix_s: float | None = None
     app_version: str = Field(max_length=64)
+    model_hash: str | None = Field(default=None, max_length=128)
     train: Train | None = None
     direction: str | None = Field(default=None, max_length=32)
     station_confidence: float | None = None
     stops: list[Stop] = Field(max_length=200)
+    trajectory: Trajectory | None = None
+
+
+class PosteriorStart(Strict):
+    size: int = Field(ge=1)
+    content_type: str = Field(default="application/gzip", pattern=CONTENT_TYPE)
+
+
+class PosteriorComplete(Strict):
+    blob: str = Field(min_length=1, max_length=256)
 
 
 class FileSpec(Strict):
@@ -369,6 +390,9 @@ def create_app(deps: Deps | None = None) -> FastAPI:
                         undo_deletion: bool = False):
         path = measurement_path(ride_id, device_hash)
         m = parse(Measurement, raw)
+        if m.trajectory is not None and m.trajectory.position_m is not None:
+            if len(m.trajectory.position_m) != len(m.trajectory.speed_mps):
+                raise bad_request("trajectory.position_m must have the same length as trajectory.speed_mps.")
         now = deps.now()
         existing = docs.get(path)
         linked_to = (existing or {}).get("uid") or uid
@@ -380,8 +404,18 @@ def create_app(deps: Deps | None = None) -> FastAPI:
             # Shared afresh: linked to whoever shares it now (the old account may be deleted).
             # The deletion request still lists it; deleting skips what's no longer marked.
             linked_to = uid
-        doc = {**m.model_dump(), "ride_id": ride_id, "device_hash": device_hash,
-               "uid": linked_to, "shared_at": now, "deletion_requested_at": None}
+        doc = {
+            **m.model_dump(),
+            "ride_id": ride_id,
+            "device_hash": device_hash,
+            "uid": linked_to,
+            "shared_at": now,
+            "deletion_requested_at": None,
+            "posterior_blob": (existing or {}).get("posterior_blob"),
+            "posterior_bytes": (existing or {}).get("posterior_bytes"),
+            "pending_posterior_blob": (existing or {}).get("pending_posterior_blob"),
+            "pending_posterior_bytes": (existing or {}).get("pending_posterior_bytes"),
+        }
         if existing is not None:
             docs.set(path, doc)
             return {"id": ride_id}
@@ -394,6 +428,67 @@ def create_app(deps: Deps | None = None) -> FastAPI:
                            retry_after_s=seconds_to_midnight(now))
         return JSONResponse({"id": ride_id}, status_code=201)
 
+    @app.post("/v1/measurements/{ride_id}/posterior")
+    def start_posterior_upload(ride_id: str, device_hash: str = Depends(device),
+                               uid: str | None = Depends(optional_account),
+                               raw: bytes = Depends(body_reader(MAX_POSTERIOR_META_BODY))):
+        path = measurement_path(ride_id, device_hash)
+        req = parse(PosteriorStart, raw)
+        if req.size > s.max_posterior_bytes:
+            raise ApiError(413, "too_large",
+                           f"The sufficient-stats blob is too large (over {s.max_posterior_bytes // 1_000_000} MB).")
+        existing = docs.get(path)
+        if existing is None:
+            raise ApiError(404, "not_found", "Upload the ride's measurements before its sufficient stats.")
+        if existing.get("deletion_requested_at") is not None:
+            raise ApiError(409, "deletion_pending",
+                           "These measurements are waiting to be deleted, so sufficient stats can't be attached.")
+        now = deps.now()
+        blob = f"measurements/{ride_id}-{device_hash[:16]}-{secrets.token_hex(4)}.psf1.gz"
+        headers = {
+            "Content-Type": req.content_type,
+            "x-goog-content-length-range": f"{req.size},{req.size}",
+            "x-goog-if-generation-match": "0",
+        }
+        url = deps.blobs.signed_put_url(blob, headers, URL_LIFETIME)
+        updates: dict[str, Any] = {"pending_posterior_blob": blob, "pending_posterior_bytes": req.size}
+        if uid is not None and existing.get("uid") is None:
+            updates["uid"] = uid
+        docs.update(path, updates)
+        return {
+            "blob": blob,
+            "expires_unix_s": int((now + URL_LIFETIME).timestamp()),
+            "url": url,
+            "method": "PUT",
+            "headers": headers,
+        }
+
+    @app.post("/v1/measurements/{ride_id}/posterior/complete")
+    def complete_posterior_upload(ride_id: str, device_hash: str = Depends(device),
+                                  _uid: str | None = Depends(optional_account),
+                                  raw: bytes = Depends(body_reader(MAX_POSTERIOR_META_BODY))):
+        path = measurement_path(ride_id, device_hash)
+        req = parse(PosteriorComplete, raw)
+        existing = docs.get(path)
+        if existing is None:
+            raise ApiError(404, "not_found", "There's no such measurement.")
+        uri = f"gs://{s.recordings_bucket}/{req.blob}"
+        if existing.get("posterior_blob") == uri:
+            return {"posterior_blob": uri, "posterior_bytes": existing.get("posterior_bytes")}
+        if existing.get("pending_posterior_blob") != req.blob:
+            raise ApiError(404, "not_found", "There's no pending sufficient-stats upload for that blob.")
+        expected = existing.get("pending_posterior_bytes")
+        sizes = deps.blobs.sizes(req.blob)
+        if sizes.get(req.blob) != expected:
+            raise ApiError(409, "incomplete", "The sufficient-stats blob hasn't arrived (or arrived at the wrong size).")
+        docs.update(path, {
+            "posterior_blob": uri,
+            "posterior_bytes": expected,
+            "pending_posterior_blob": None,
+            "pending_posterior_bytes": None,
+        })
+        return {"posterior_blob": uri, "posterior_bytes": expected}
+
     def my_measurements(device_hash: str | None, uid: str | None) -> dict[str, dict]:
         found: dict[str, dict] = {}
         if device_hash is not None:
@@ -405,8 +500,11 @@ def create_app(deps: Deps | None = None) -> FastAPI:
     @app.get("/v1/measurements")
     def list_measurements(who: tuple = Depends(device_or_account)):
         out = []
-        for _, d in my_measurements(*who).items():
+        for _, raw_doc in my_measurements(*who).items():
+            d = dict(raw_doc)
             d.pop("device_hash", None)
+            d.pop("pending_posterior_blob", None)
+            d.pop("pending_posterior_bytes", None)
             linked = d.pop("uid", None) is not None
             shared = d.pop("shared_at", None)
             deletion_requested = d.pop("deletion_requested_at", None) is not None
@@ -570,6 +668,8 @@ def create_app(deps: Deps | None = None) -> FastAPI:
         for _, raw_doc in docs.query("measurements"):
             d = dict(raw_doc)
             device_hash = d.pop("device_hash", None)
+            d.pop("pending_posterior_blob", None)
+            d.pop("pending_posterior_bytes", None)
             uid = d.pop("uid", None)
             shared = d.pop("shared_at", None)
             deletion_requested = d.pop("deletion_requested_at", None) is not None

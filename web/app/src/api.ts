@@ -16,8 +16,17 @@ export interface TrainInfo {
 
 export interface StopInfo {
   station: string | null;
-  doors_opened_unix_s: number;
+  first_stationary_unix_s?: number | null;
+  last_stationary_unix_s?: number | null;
+  doors_opened_unix_s: number | null;
   doors_closed_unix_s: number | null;
+}
+
+export interface TrajectoryInfo {
+  started_unix_s: number;
+  step_s: number;
+  speed_mps: number[];
+  position_m: (number | null)[] | null;
 }
 
 export interface MeasurementRecord {
@@ -25,10 +34,14 @@ export interface MeasurementRecord {
   started_unix_s: number;
   ended_unix_s: number | null;
   app_version: string;
+  model_hash?: string | null;
   train: TrainInfo | null;
   direction: string | null;
   station_confidence: number | null;
   stops: StopInfo[];
+  trajectory?: TrajectoryInfo | null;
+  posterior_blob?: string | null;
+  posterior_bytes?: number | null;
   linked: boolean;
   shared_at_unix_s: number | null;
   deletion_requested: boolean;

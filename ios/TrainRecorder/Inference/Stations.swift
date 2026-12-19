@@ -480,6 +480,41 @@ final class StationLayer {
     /// The station of every stop in the most likely explanation, nil where it was no station.
     func pathNames() -> [String?] { path.map { $0 >= 0 ? tr.stations[$0] : nil } }
 
+    /// Track position (metres along the travel direction's profile, increasing southwards)
+    /// for each second in `dist`, anchored to every real stop in `path` and scaled between
+    /// consecutive real stops. Nil when the layer has no station path.
+    func positions(stopTimes: [Int], dist: [Double]) -> [Double]? {
+        guard let dir = pathDirection, !dist.isEmpty else { return nil }
+        let step: Double = dir == 0 ? 1 : -1
+        let at = tr.profiles[usual(step)].station_s
+        guard let loS = at.first, let hiS = at.last else { return nil }
+        var anchors: [(t: Int, s: Double, d: Double)] = []
+        for k in 0..<min(path.count, stopTimes.count) where path[k] >= 0 {
+            let t = stopTimes[k]
+            if t >= 0, t < dist.count { anchors.append((t, at[path[k]], dist[t])) }
+        }
+        guard !anchors.isEmpty else { return nil }
+        let clamp = { (x: Double) in min(max(x, loS), hiS) }
+        var out = [Double](repeating: 0, count: dist.count)
+        var j = 0
+        for t in 0..<dist.count {
+            while j + 1 < anchors.count, t >= anchors[j + 1].t { j += 1 }
+            let pos: Double
+            if t <= anchors[0].t {
+                pos = anchors[0].s - step * (anchors[0].d - dist[t])
+            } else if j + 1 >= anchors.count {
+                pos = anchors[j].s + step * (dist[t] - anchors[j].d)
+            } else {
+                let a = anchors[j], b = anchors[j + 1]
+                let span = b.d - a.d
+                let frac = span > 0 ? (dist[t] - a.d) / span : 0
+                pos = a.s + (b.s - a.s) * frac
+            }
+            out[t] = clamp(pos)
+        }
+        return out
+    }
+
     /// For the hypothesis (station a, direction dir) and metres since that stop: the
     /// station behind, the next one ahead that hasn't clearly been passed (an express skips
     /// some), and the position between them.

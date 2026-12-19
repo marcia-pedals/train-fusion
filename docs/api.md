@@ -56,19 +56,32 @@ signed in when they're put); `ride_id` is the recording id (`^[0-9]{8}T[0-9]{6}Z
 
 Auth: device secret required; account optional (links it). Creates or replaces this
 device's measurements of that ride; once linked to an account it stays linked. Body (at
-most 64 KB):
+most 256 KB):
 
 ```json
 {
   "started_unix_s": 1763230502.12,
   "ended_unix_s": 1763233000.5,
   "app_version": "0.2 (3)",
+  "model_hash": "e3b0c442...",
   "train": {"trip_number": 123, "car_number": 312, "car_position": "upper"},
   "direction": "southbound",
   "station_confidence": 0.97,
   "stops": [
-    {"station": "Example", "doors_opened_unix_s": 1763230600.0, "doors_closed_unix_s": 1763230640.0}
-  ]
+    {
+      "station": "Example",
+      "first_stationary_unix_s": 1763230598.0,
+      "last_stationary_unix_s": 1763230645.0,
+      "doors_opened_unix_s": 1763230600.0,
+      "doors_closed_unix_s": 1763230640.0
+    }
+  ],
+  "trajectory": {
+    "started_unix_s": 1763230502.12,
+    "step_s": 10.0,
+    "speed_mps": [0.0, 4.21, 18.75],
+    "position_m": [0.0, 21.4, 184.2]
+  }
 }
 ```
 
@@ -77,15 +90,34 @@ automatic sharing: measurements marked for deletion are then shared again (unmar
 linked to the account signed in now, or to none). The deletion request still lists them;
 `just deletions` skips what's no longer marked.
 
-`ended_unix_s`, `train`, `direction`, `station_confidence`, a stop's `station` and
-`doors_closed_unix_s` may be null. `car_position`: `unspecified` / `upper` / `lower` /
-`vestibule`. At most 200 stops. Unknown fields are refused.
+`ended_unix_s`, `model_hash`, `train`, `direction`, `station_confidence`, `trajectory`,
+`trajectory.position_m`, and every field of a stop may be null. `car_position`:
+`unspecified` / `upper` / `lower` / `vestibule`. At most 200 stops and 5,000 trajectory
+samples. Unknown fields are refused.
 
 - new: `201 {"id": "<ride_id>"}`, counted against today's limit: 10,000 without an account
   (all devices together), 1,000 per account; over it, `429 rate_limited` with
   `retry_after_s`;
 - replaced: `200 {"id": "<ride_id>"}`, not counted;
 - bad body or id: `400 bad_request`.
+
+### `POST /v1/measurements/{ride_id}/posterior`
+
+Auth: device secret required; account optional. Hands out a create-only V4 signed PUT URL
+for this measurement's gzipped float32 Layer 1 sufficient-stats blob
+(`gs://<recordings bucket>/measurements/<ride_id>-<device_hash[:16]>-<8 hex>.psf1.gz`).
+The metadata (`PUT /v1/measurements/{ride_id}`) must be uploaded first.
+
+Body: `{"size": 524288, "content_type": "application/gzip"}` (at most `MAX_POSTERIOR_BYTES`,
+25 MB; over: `413 too_large`). Returns `200 {"blob", "expires_unix_s", "url", "method":
+"PUT", "headers": {...}}`.
+
+### `POST /v1/measurements/{ride_id}/posterior/complete`
+
+Auth: device secret required; account optional. Body: `{"blob": "..."}`. Checks the blob
+arrived in GCS at its declared size, then stores `"posterior_blob": "gs://..."` and
+`"posterior_bytes"` on the measurement document (`200 {"posterior_blob", "posterior_bytes"}`,
+or `409 incomplete` if missing/wrong size).
 
 ### `GET /v1/measurements`
 
@@ -199,7 +231,7 @@ uploads across every account and device, newest first:
 | Collection | Document | Fields |
 |---|---|---|
 | `users` | `<uid>` | `created_at`, `email`, `blocked`, `role` (`member` / `admin`) |
-| `measurements` | `<ride_id>-<first 16 of device_hash>` | the body, `ride_id`, `device_hash`, `uid` (or null), `shared_at`, `deletion_requested_at` |
+| `measurements` | `<ride_id>-<first 16 of device_hash>` | the body (incl. `model_hash`, `stops`, `trajectory`), `ride_id`, `device_hash`, `uid` (or null), `shared_at`, `deletion_requested_at`, `posterior_blob`, `posterior_bytes` |
 | `uploads` | `<upload_id>` | `recording_id`, `uid` (or null), `device_hash`, `files` [{name, size, content_type}], `total_bytes`, `status`, `created_at`, `completed_at`, `deletion_requested_at` |
 | `deletion_requests` | auto id | `requested_at`, `reason` (`requested` / `account_deleted`), `uid`, `device_hash`, `upload_ids`, `measurement_ids`, `done_at` |
 | `counters` | `signups-<YYYY-MM-DD>`, `anon-uploads-<day>`, `user-uploads-<uid>-<day>`, `anon-measurements-<day>`, `user-measurements-<uid>-<day>` | `count` |

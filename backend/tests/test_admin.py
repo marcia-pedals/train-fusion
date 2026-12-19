@@ -38,7 +38,9 @@ def setup():
     d.set("users/u1", {"email": "someone@example.com", "blocked": False})
     marked = {"deletion_requested_at": NOW - timedelta(days=2)}
     d.set("measurements/m1", {"ride_id": "20300101T080000Z", "started_unix_s": 0, "ended_unix_s": 2460,
-                              "stops": [{}, {}, {}], **marked})
+                              "stops": [{}, {}, {}],
+                              "posterior_blob": "gs://train-fusion-recordings/measurements/m1-deadbeef.psf1.gz",
+                              **marked})
     d.set("measurements/m2", {"ride_id": "20300102T080000Z", "started_unix_s": 0, "ended_unix_s": None,
                               "stops": [], "deletion_requested_at": None})  # shared again since
     d.set(f"uploads/{UPLOAD}", {"total_bytes": 5, **marked})
@@ -53,6 +55,7 @@ def setup():
     bucket.put(f"raw/{UPLOAD}/audio_000.m4a", b"x" * 2_000_000)
     bucket.put(f"labels/{UPLOAD}/stops.csv", b"a")
     bucket.put("labels/HIDDEN", f"other-hidden\n{UPLOAD}  # junk\n".encode())
+    bucket.put("measurements/m1-deadbeef.psf1.gz", b"gz")
     return d, bucket
 
 
@@ -82,6 +85,7 @@ def test_delete_does_everything():
     ok, text = run(d, bucket, "delete")
     assert ok, text
     assert d.get("measurements/m1") is None
+    assert "measurements/m1-deadbeef.psf1.gz" not in bucket.objects
     assert d.get("measurements/m2") is not None  # shared again: kept
     assert not [n for n in bucket.objects if UPLOAD in n]
     assert d.get(f"uploads/{UPLOAD}") is None

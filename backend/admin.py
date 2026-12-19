@@ -208,9 +208,22 @@ def show(p: Plan, bucket: Bucket, now: datetime, out: Callable[[str], None]) -> 
 
 # ------------------------------------------------------------------ deleting
 
-def delete_measurement(d, measurement_id: str) -> None:
+def _blob_name(value: str | None) -> str | None:
+    if not value:
+        return None
+    if value.startswith("gs://"):
+        _, _, rest = value[5:].partition("/")
+        return rest or None
+    return value
+
+
+def delete_measurement(d, bucket: Bucket, measurement_id: str) -> None:
     doc = d.get(f"measurements/{measurement_id}")
     if doc is not None and doc.get("deletion_requested_at") is not None:
+        for field_name in ("posterior_blob", "pending_posterior_blob"):
+            blob = _blob_name(doc.get(field_name))
+            if blob:
+                bucket.delete(blob)
         d.delete(f"measurements/{measurement_id}")
 
 
@@ -250,7 +263,7 @@ def carry_out(p: Plan, d, bucket: Bucket, now: datetime, out: Callable[[str], No
     measurements = recordings = 0
     for g in p.groups:
         for m in g.measurements:
-            attempt(m, lambda m=m: delete_measurement(d, m))
+            attempt(m, lambda m=m: delete_measurement(d, bucket, m))
             measurements += m not in failed
         for u in g.uploads:
             attempt(u, lambda u=u: delete_upload(d, bucket, u))

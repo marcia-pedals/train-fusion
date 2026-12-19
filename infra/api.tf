@@ -53,6 +53,7 @@ resource "google_cloud_run_v2_service" "api" {
           GCP_PROJECT               = var.project
           RECORDINGS_BUCKET         = google_storage_bucket.recordings.name
           MAX_UPLOAD_BYTES          = "200000000"
+          MAX_POSTERIOR_BYTES       = "25000000"
           ANON_UPLOADS_PER_DAY      = "100"
           USER_UPLOADS_PER_DAY      = "12"
           SIGNUPS_PER_DAY           = "24"
@@ -80,6 +81,7 @@ resource "google_cloud_run_v2_service" "api" {
     google_project_service.api,
     google_firestore_database.default,
     google_storage_bucket_iam_member.api_recordings_create,
+    google_storage_bucket_iam_member.api_measurements_create,
     google_storage_bucket_iam_member.api_recordings_list,
   ]
 }
@@ -97,6 +99,18 @@ resource "google_storage_bucket_iam_member" "api_recordings_create" {
   condition {
     title      = "raw-only"
     expression = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.recordings.name}/objects/raw/\")"
+  }
+}
+
+# Hand out signed PUT URLs for measurement sufficient-stats blobs under measurements/.
+resource "google_storage_bucket_iam_member" "api_measurements_create" {
+  bucket = google_storage_bucket.recordings.name
+  role   = "roles/storage.objectCreator"
+  member = google_service_account.api.member
+
+  condition {
+    title      = "measurements-only"
+    expression = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.recordings.name}/objects/measurements/\")"
   }
 }
 
