@@ -81,6 +81,11 @@ ios-config:
         > ios/Config.xcconfig
     echo "wrote ios/Config.xcconfig (API at $host, privacy policy at https://$site/privacy)"
 
+# the API on this machine with in-memory fakes and a local bucket (backend/dev.py), for the
+# app in the simulator: launch it with `-TRBackendURL http://127.0.0.1:8090`
+api-dev *args:
+    python backend/dev.py {{args}}
+
 # build backend/ with Cloud Build and deploy it to the Cloud Run service `api` (infra/api.tf)
 api-deploy:
     #!/usr/bin/env bash

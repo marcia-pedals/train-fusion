@@ -62,6 +62,7 @@ struct ContentView: View {
             refresh()
             recorder.checkPermissions()
             autoReplay()
+            finishRide()
             if ProcessInfo.processInfo.arguments.contains("-history") { tab = .recordings }  // for screenshots
             if ProcessInfo.processInfo.arguments.contains("-settings") { tab = .settings }
             if ProcessInfo.processInfo.arguments.contains("-askupload"), let ride = store.rides.first {
@@ -129,6 +130,38 @@ struct ContentView: View {
             measurements = found.filter { $0["linked"] as? Bool == false }.count
         }
         if uploads + measurements > 0 { unlinked = Unlinked(measurements: measurements, uploads: uploads) }
+    }
+
+    /// For testing the end of a ride from the command line (the simulator: SimulatorHarness.swift):
+    ///   -finishride <recording id> [-sharemeasurements]
+    /// (sharemeasurements: turns on sharing every ride's measurements first)
+    private func finishRide() {
+        #if targetEnvironment(simulator)
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-finishride"), i + 1 < args.count else { return }
+        let id = args[i + 1]
+        if args.contains("-sharemeasurements") { (AppSettings.shareMeasurements, AppSettings.askedShareMeasurements) = (true, true) }
+        Task {
+            guard let recording = store.recordings[id] else { return FinishRide.log("no recording \(id)") }
+            do {
+                try await FinishRide.run(recording)
+            } catch {
+                return FinishRide.log("failed: \(error.localizedDescription)")
+            }
+            rideEnded(id)
+            FinishRide.log("ride ended")
+            // how sharing went, once it has settled (or after a minute)
+            for _ in 0..<120 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let ride = store.rides.first(where: { $0.id == id }) else { continue }
+                if let failure = store.shareFailures[id] { return FinishRide.log("share failed: \(failure)") }
+                if ride.sharePending != true, ride.posteriorPending != true {
+                    return FinishRide.log("shared: \(ride.sharedAt != nil), stats: \(ride.posteriorBlob ?? "none")")
+                }
+            }
+            FinishRide.log("timed out waiting for sharing")
+        }
+        #endif
     }
 
     /// For testing from the command line (the simulator):
@@ -299,6 +332,20 @@ private struct TrackScreen: View {
             }
             if args.contains("-editride") { editingRide = true }
             if args.contains("-record") { Task { await recorder.start() } }
+            #if targetEnvironment(simulator)
+            // -recordfor <s>: records that long, then stops as the stop button does (the
+            // simulator has a microphone but no motion sensors)
+            if let i = args.firstIndex(of: "-recordfor"), i + 1 < args.count, let seconds = Double(args[i + 1]) {
+                Task {
+                    await recorder.start()
+                    FinishRide.log("recording: \(recorder.isRecording)")
+                    try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                    let t = Date()
+                    await recorder.stop()
+                    FinishRide.log("stopped in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+                }
+            }
+            #endif
             if args.contains("-askshare") { askingShare = true }
         }
         .sheet(isPresented: $askingShare) {
@@ -319,7 +366,10 @@ private struct TrackScreen: View {
 
     private var recordControls: some View {
         HStack(spacing: 8) {
-            if recorder.isRecording, let started = recorder.startedAt {
+            if recorder.stopping {
+                Circle().fill(Color(.systemGray3)).frame(width: 8, height: 8)
+                Text("Saving…").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+            } else if recorder.isRecording, let started = recorder.startedAt {
                 Circle().fill(.red).frame(width: 8, height: 8)
                 Text("Recording").font(.subheadline.weight(.medium))
                 TimelineView(.periodic(from: started, by: 1)) { context in

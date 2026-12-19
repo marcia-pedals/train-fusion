@@ -10,6 +10,7 @@ class Settings:
     project: str = "train-fusion"
     recordings_bucket: str = "train-fusion-recordings"
     max_upload_bytes: int = 200_000_000
+    max_posterior_bytes: int = 25_000_000
     anon_uploads_per_day: int = 24
     user_uploads_per_day: int = 12
     signups_per_day: int = 24
@@ -34,6 +35,7 @@ class Settings:
             project=get("GCP_PROJECT", d.project),
             recordings_bucket=get("RECORDINGS_BUCKET", d.recordings_bucket),
             max_upload_bytes=get("MAX_UPLOAD_BYTES", d.max_upload_bytes),
+            max_posterior_bytes=get("MAX_POSTERIOR_BYTES", d.max_posterior_bytes),
             anon_uploads_per_day=get("ANON_UPLOADS_PER_DAY", d.anon_uploads_per_day),
             user_uploads_per_day=get("USER_UPLOADS_PER_DAY", d.user_uploads_per_day),
             signups_per_day=get("SIGNUPS_PER_DAY", d.signups_per_day),

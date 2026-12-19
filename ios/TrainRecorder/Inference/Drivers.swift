@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import Foundation
 import Observation
 import simd
@@ -28,8 +29,18 @@ final class InferenceStore {
 }
 
 enum SharedModel {
+    private static let loaded: Result<(model: Model, hash: String), Error> = Result {
+        guard let url = Bundle.main.url(forResource: "model", withExtension: "json") else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "model.json is not in the app bundle"])
+        }
+        let data = try Data(contentsOf: url)
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return (try JSONDecoder().decode(Model.self, from: data), hash)
+    }
     /// Loaded once (about a megabyte of JSON).
-    static let result = Result { try Model.load() }
+    static let result: Result<Model, Error> = loaded.map { $0.model }
+    /// SHA-256 hex digest of the bundled model.json.
+    static let hash: String? = try? loaded.get().hash
     /// The timetable the app was built with (gtfs.json, from app/export.py), loaded once;
     /// nil if it isn't in the bundle: the station layer then knows no stop patterns.
     static let schedule: Schedule? = Bundle.main.url(forResource: "gtfs", withExtension: "json").flatMap { try? Schedule.load($0) }
@@ -72,9 +83,45 @@ final class LiveInference: @unchecked Sendable {
         self.timer = timer
     }
 
+    struct FinalSnapshot: Sendable {
+        let belief: Belief?
+        let trajectory: InferenceEngine.Trajectory?
+        let stats: InferenceEngine.SufficientStats?
+    }
+
     func stop() {
         timer?.cancel()
         timer = nil
+    }
+
+    /// Cancels the timer, drains remaining buffered samples, and computes the final smoothed
+    /// 0.1 Hz trajectory and exact Layer 1 sufficient statistics on the inference queue
+    /// (smoothing an hour takes a second or so: not on the main thread).
+    func finish() async -> FinalSnapshot {
+        timer?.cancel()
+        timer = nil
+        return await withCheckedContinuation { done in
+            queue.async { done.resume(returning: self.finalSnapshot()) }
+        }
+    }
+
+    /// The same, waiting for it: for when the app is being terminated and can't wait for
+    /// anything to come back later.
+    func finishNow() -> FinalSnapshot {
+        timer?.cancel()
+        timer = nil
+        return queue.sync { finalSnapshot() }
+    }
+
+    /// On the inference queue.
+    private func finalSnapshot() -> FinalSnapshot {
+        let (beliefs, _) = drain()
+        guard let engine else { return FinalSnapshot(belief: beliefs.last, trajectory: nil, stats: nil) }
+        return FinalSnapshot(
+            belief: beliefs.last,
+            trajectory: engine.smoothedTrajectory(step: 10),
+            stats: engine.sufficientStats()
+        )
     }
 
     // MARK: from the capture threads
@@ -108,8 +155,8 @@ final class LiveInference: @unchecked Sendable {
 
     // MARK: on the inference queue
 
-    private func pump() {
-        guard let engine else { return }
+    private func drain() -> (beliefs: [Belief], badAudio: Bool) {
+        guard let engine else { return ([], false) }
         lock.lock()
         let (a, ac, gy, fu, bad) = (audio, accel, gyro, fused, badAudio)
         audio.removeAll(keepingCapacity: true); accel.removeAll(keepingCapacity: true); gyro.removeAll(keepingCapacity: true)
@@ -120,7 +167,11 @@ final class LiveInference: @unchecked Sendable {
         for s in ac { f.addAccel(s.0, s.1) }
         for s in gy { f.addGyro(s.0, s.1) }
         for s in fu { f.addDeviceMotion(s.t, attitude: s.q, rotationRate: s.rate, gravity: s.gravity, magAccuracy: s.accuracy) }
-        let beliefs = engine.process()
+        return (engine.process(), bad)
+    }
+
+    private func pump() {
+        let (beliefs, bad) = drain()
         let store = store
         if !beliefs.isEmpty || bad {
             DispatchQueue.main.async {

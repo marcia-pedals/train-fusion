@@ -163,6 +163,86 @@ def test_admin_rides(env):
     assert u["device_id"] == by_id[REC]["device_id"]
 
 
+def test_measurement_extended_metadata_and_posterior_blob(env):
+    env.register("u1")
+    body = {
+        **MEASUREMENT,
+        "model_hash": "a" * 64,
+        "stops": [
+            {
+                "station": "Example",
+                "first_stationary_unix_s": 1763230595.0,
+                "last_stationary_unix_s": 1763230645.0,
+                "doors_opened_unix_s": None,
+                "doors_closed_unix_s": None,
+            },
+        ],
+        "trajectory": {
+            "started_unix_s": 1763230502.12,
+            "step_s": 10.0,
+            "speed_mps": [0.0, 12.5, 0.0],
+            "position_m": [0.0, 85.0, 140.0],
+        },
+    }
+    # posterior before metadata fails with 404
+    r = env.client.post(f"/v1/measurements/{REC}/posterior", headers=env.headers("u1", DEVICE),
+                        json={"size": 1234})
+    assert r.status_code == 404
+
+    # mismatched trajectory lengths rejected
+    bad = {**body, "trajectory": {**body["trajectory"], "position_m": [0.0]}}
+    assert put(env, uid="u1", device=DEVICE, rec=REC, body=bad).status_code == 400
+
+    # upload metadata first
+    assert put(env, uid="u1", device=DEVICE, rec=REC, body=body).status_code == 201
+
+    # over-limit posterior rejected
+    r = env.client.post(f"/v1/measurements/{REC}/posterior", headers=env.headers("u1", DEVICE),
+                        json={"size": 30_000_000})
+    assert r.status_code == 413
+
+    # start posterior upload
+    r = env.client.post(f"/v1/measurements/{REC}/posterior", headers=env.headers("u1", DEVICE),
+                        json={"size": 1234, "content_type": "application/gzip"})
+    assert r.status_code == 200
+    start_body = r.json()
+    blob = start_body["blob"]
+    assert blob.startswith(f"measurements/{REC}-") and blob.endswith(".psf1.gz")
+    assert start_body["headers"]["x-goog-content-length-range"] == "1234,1234"
+    assert start_body["headers"]["x-goog-if-generation-match"] == "0"
+
+    # complete before blob arrives -> 409
+    r = env.client.post(f"/v1/measurements/{REC}/posterior/complete", headers=env.headers("u1", DEVICE),
+                        json={"blob": blob})
+    assert r.status_code == 409
+
+    # put blob in fake GCS, then complete (idempotent)
+    env.deps.blobs.objects[blob] = 1234
+    r = env.client.post(f"/v1/measurements/{REC}/posterior/complete", headers=env.headers("u1", DEVICE),
+                        json={"blob": blob})
+    assert r.status_code == 200
+    uri = f"gs://test-bucket/{blob}"
+    assert r.json() == {"posterior_blob": uri, "posterior_bytes": 1234}
+    assert env.client.post(f"/v1/measurements/{REC}/posterior/complete", headers=env.headers("u1", DEVICE),
+                           json={"blob": blob}).status_code == 200
+
+    # re-putting metadata preserves the posterior pointer
+    assert put(env, uid="u1", device=DEVICE, rec=REC, body=body).status_code == 200
+
+    listed = env.client.get("/v1/measurements", headers=env.headers("u1", DEVICE)).json()["measurements"]
+    assert len(listed) == 1
+    m = listed[0]
+    assert m["model_hash"] == "a" * 64
+    assert m["stops"][0]["first_stationary_unix_s"] == 1763230595.0
+    assert m["stops"][0]["last_stationary_unix_s"] == 1763230645.0
+    assert m["stops"][0]["doors_opened_unix_s"] is None
+    assert m["trajectory"]["step_s"] == 10.0
+    assert m["trajectory"]["speed_mps"] == [0.0, 12.5, 0.0]
+    assert m["posterior_blob"] == uri
+    assert m["posterior_bytes"] == 1234
+    assert "pending_posterior_blob" not in m
+
+
 def test_signup_limit(small_env):
     env = small_env
     env.register("u1")
@@ -236,7 +316,15 @@ def test_measurements_without_an_account(env):
 
     found = env.client.get("/v1/measurements", headers=env.headers(device=DEVICE)).json()["measurements"]
     assert [x["id"] for x in found] == [REC2, REC]  # newest first
-    assert {k: v for k, v in found[1].items() if k not in ("id", "linked", "shared_at_unix_s", "deletion_requested")} == MEASUREMENT
+    expected = {
+        **MEASUREMENT,
+        "model_hash": None,
+        "trajectory": None,
+        "posterior_blob": None,
+        "posterior_bytes": None,
+        "stops": [{**MEASUREMENT["stops"][0], "first_stationary_unix_s": None, "last_stationary_unix_s": None}],
+    }
+    assert {k: v for k, v in found[1].items() if k not in ("id", "linked", "shared_at_unix_s", "deletion_requested")} == expected
     assert found[1]["linked"] is False and found[1]["shared_at_unix_s"] == env.clock.t.timestamp()
 
     # replacing: 200, not counted
@@ -352,7 +440,8 @@ def test_bad_measurements(env):
         {**MEASUREMENT, "started_unix_s": "soon"},
         {**MEASUREMENT, "unknown": 1},
         {k: v for k, v in MEASUREMENT.items() if k != "started_unix_s"},
-        {**MEASUREMENT, "stops": [{"station": "X"}]},
+        {**MEASUREMENT, "stops": [{"station": "X", "first_stationary_unix_s": "soon"}]},
+        {**MEASUREMENT, "trajectory": {"started_unix_s": 1.0, "step_s": 0, "speed_mps": [1.0]}},
     ]
     for body in bad_bodies:
         r = put(env, body=body)
@@ -361,9 +450,9 @@ def test_bad_measurements(env):
     url = f"/v1/measurements/{REC}"
     r = env.client.put(url, headers={**h, "Content-Type": "application/json"}, content=b"{nope")
     assert r.status_code == 400
-    big = json.dumps(MEASUREMENT).encode() + b" " * 64 * 1024
+    big = json.dumps(MEASUREMENT).encode() + b" " * 256 * 1024
     r = env.client.put(url, headers={**h, "Content-Type": "application/json"}, content=big)
-    assert r.status_code == 400  # over 64 KB
+    assert r.status_code == 400  # over 256 KB
     assert env.client.put("/v1/measurements/not-an-id", headers=h, json=MEASUREMENT).status_code == 400
     # a device secret is needed (an account alone isn't enough to put)
     env.register("u1")

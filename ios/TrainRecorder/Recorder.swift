@@ -45,6 +45,7 @@ final class Recorder {
     private(set) var startedAt: Date?
     private(set) var live = Live()
     private(set) var busy = false  // starting or stopping
+    private(set) var stopping = false  // stopped, and saving what it inferred
     private(set) var starting = false  // asking for permissions, starting the sensors
     var error: String?
     /// Microphone access was refused: nothing can be recorded (the Measure screen says so,
@@ -144,12 +145,14 @@ final class Recorder {
 
     func stop() async {
         guard isRecording, !busy else { return }
-        busy = true
-        defer { busy = false }
+        (busy, stopping) = (true, true)
+        defer { (busy, stopping) = (false, false) }
         audio?.stop()
         motion?.stop()
         await clock?.stop(finalNTP: true)
-        finish()
+        poll?.invalidate()
+        let final = await live_?.finish()
+        finish(final)
     }
 
     private func stopNow() {
@@ -157,14 +160,15 @@ final class Recorder {
         audio?.stop()
         motion?.stop()
         clock?.stopNow()
-        finish()
+        poll?.invalidate()
+        finish(live_?.finishNow())
     }
 
-    private func finish() {
+    private func finish(_ final: LiveInference.FinalSnapshot?) {
         guard isRecording else { return }
-        writeMeta(ended: Clock.now())
-        poll?.invalidate()
-        live_?.stop()
+        if let belief = final?.belief { inference.publish([belief]) }
+        if let id = activeID { Self.saveStats(final, id: id, dir: dir, started: started) }
+        writeMeta(ended: Clock.now(), final: final)
         (poll, audio, motion, clock, dir, live_) = (nil, nil, nil, nil, nil, nil)
         activeID = nil
         startedAt = nil
@@ -178,27 +182,52 @@ final class Recorder {
                     baroSamples: motion.baroCount, fusedSamples: motion.fusedCount, ntp: clock?.latestNTP)
     }
 
+    /// Writes the final snapshot's Layer 1 sufficient statistics where the ride's sharing
+    /// finds them (RideStore.posteriorURL), timed by the recording's NTP offset if it has one.
+    static func saveStats(_ final: LiveInference.FinalSnapshot?, id: String, dir: URL?, started: (uptime: Double, unix: Double)) {
+        guard let stats = final?.stats else { return }
+        let startedUnix = dir.flatMap { Ride.ntpOffset($0) }.map { started.uptime + $0 } ?? started.unix
+        try? SufficientStatsWriter.write(stats, modelHash: SharedModel.hash, startedUnix: startedUnix,
+                                         to: RideStore.posteriorURL(for: id))
+    }
+
     /// What the model believed when the recording was stopped: the stops it found, when
-    /// the train stood and the doors opened and closed at each (the start of each chime),
-    /// and its best guess at the stations. Null if it never ran.
-    private func inferred() -> Any {
-        guard let belief = inference.belief else { return NSNull() }
+    /// the train stood, left, and the doors opened and closed at each (the start of each chime),
+    /// its best guess at the stations, and the 0.1 Hz smoothed trajectory. Null if it never ran.
+    private func inferred(_ final: LiveInference.FinalSnapshot?) -> Any {
+        Self.inferred(final?.belief ?? inference.belief, final, startedUptime: started.uptime)
+    }
+
+    /// meta.json's `inferred`, for a recording that started at uptime `startedUptime`.
+    static func inferred(_ belief: Belief?, _ final: LiveInference.FinalSnapshot?, startedUptime: Double) -> Any {
+        guard let belief else { return NSNull() }
         let best = belief.stations.first
+        let trajectory: Any = final?.trajectory.map { tr in
+            [
+                "started_uptime_s": startedUptime,
+                "step_s": tr.stepS,
+                "speed_mps": tr.speedMps,
+                "position_m": tr.positionM ?? NSNull(),
+            ] as [String: Any]
+        } ?? NSNull()
         return [
+            "model_hash": SharedModel.hash ?? NSNull(),
             "direction": best.map { $0.southbound ? "southbound" : "northbound" } ?? NSNull(),
             "station_confidence": best?.p ?? NSNull(),  // of the last stop's station and the direction
             "stops": belief.stopLog.map { stop in
                 [
                     "station": stop.station ?? NSNull(),
-                    "stopped_uptime_s": started.uptime + Double(stop.stood),
-                    "doors_opened_uptime_s": stop.opened.map { started.uptime + Double($0) } ?? NSNull(),
-                    "doors_closed_uptime_s": stop.closed.map { started.uptime + Double($0) } ?? NSNull(),
+                    "stopped_uptime_s": startedUptime + Double(stop.stood),
+                    "left_uptime_s": stop.left.map { startedUptime + Double($0) } ?? NSNull(),
+                    "doors_opened_uptime_s": stop.opened.map { startedUptime + Double($0) } ?? NSNull(),
+                    "doors_closed_uptime_s": stop.closed.map { startedUptime + Double($0) } ?? NSNull(),
                 ] as [String: Any]
             },
+            "trajectory": trajectory,
         ] as [String: Any]
     }
 
-    private func writeMeta(ended: (uptime: Double, unix: Double)?) {
+    private func writeMeta(ended: (uptime: Double, unix: Double)?, final: LiveInference.FinalSnapshot? = nil) {
         guard let dir, let id = activeID else { return }
         var system = utsname()
         uname(&system)
@@ -219,7 +248,7 @@ final class Recorder {
             "audio": audio?.meta ?? [:],
             "motion": motion?.meta ?? [:],
             // typed in by the rider; null if they didn't
-            "inferred": ended == nil ? NSNull() : inferred(),
+            "inferred": ended == nil ? NSNull() : inferred(final),
             "ride": ride.map { ["trip_number": $0.trip, "car_number": $0.car, "car_position": $0.position.rawValue] as [String: Any] } ?? NSNull(),
         ]
         if let data = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]) {
