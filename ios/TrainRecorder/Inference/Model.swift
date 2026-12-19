@@ -12,16 +12,7 @@ struct Model: Decodable {
         let table: [[Double]]  // [speed band][prominence bin] log-likelihood ratio
         let extra: Int  // extra max-pooling (bins each side) before the lookup
     }
-    /// Two partials close enough to collide (the wheel's 1x line and the bogie's
-    /// wheelbase), scored together through one 2-D table.
-    struct Joint: Decodable {
-        let bin1: [Int], bin2: [Int]  // per speed state: spectrum bin of each, -1 = off the end
-        let band: [Int]  // per speed state: first index of `table`
-        let z_edges: [Double]  // prominence bins of this table (coarser than the comb's)
-        let table: [[[Double]]]  // [speed band][bin of partial 1][bin of partial 2] log-likelihood ratio
-        let extra1: Int, extra2: Int
-    }
-    struct Comb: Decodable { let partials: [Partial]; let z_edges: [Double]; let joints: [Joint]? }
+    struct Comb: Decodable { let partials: [Partial]; let z_edges: [Double] }
     struct Level: Decodable {
         let mu: [Double]  // per state
         let sd: Double; let weight: Double
@@ -29,7 +20,9 @@ struct Model: Decodable {
         let ar_phi: Double?; let ar_sd: Double?; let ar_weight: Double?
     }
     struct Accel: Decodable { let outlier: Double; let sd_outlier: Double }
-    struct Phone: Decodable { let mean: [Double]; let sd: [Double]; let `switch`: Double }
+    /// The phone's state from each second's log10 gyro RMS: resting below `resting_max`,
+    /// held below `held_max`, else handled (features/phone_state.py).
+    struct Phone: Decodable { let resting_max: Double; let held_max: Double }
     struct Bins: Decodable { let `in`: [Int]; let side: [Int] }
     struct ChimeDSP: Decodable {
         let nwin: Int; let hop: Int; let db: Float; let min_partials: Int
@@ -51,7 +44,7 @@ struct Model: Decodable {
         let tone: LineDSP
         let accel: LineDSP
         let rumble_sos: [[Double]]
-        let vib_sos: [[[Double]]]
+        let vib_sos: [[Double]]
     }
     /// One track of one section of the line. Positions on it are metres into the section
     /// along this track, increasing southwards; not comparable with another track's.
@@ -148,11 +141,11 @@ struct Belief: Sendable {
     var second = 0  // recording time this belief is about: the latest second that is complete
     var speedMean = 0.0  // m/s
     var speedSd = 0.0
-    var regimeP: [Double] = []  // braking, coasting, accelerating at part / at full traction: P(regime | moving)
+    var regimeP: [Double] = []  // braking, coasting, accelerating: P(regime | moving)
     var speedHist: [Float] = []  // P(speed in [k, k+1) m/s), moving states only
     var pStanding = 0.0
     var modeP: [Double] = []  // moving, stopped before doors, door-open chime, doors open, door-close chime, stopped after doors
-    var phoneP: [Double] = []  // resting, held, handled
+    var phoneState = 0  // resting, held, handled (phoneNames)
     var distanceSinceStop = 0.0  // m, since the latest stop (any, real or not)
     var stops = 0  // 0 until a door chime has been heard: before that nothing is shown
     var legs: [Double] = []  // m, distance into each stop after the first, as measured when it was counted
