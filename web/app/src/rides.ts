@@ -12,15 +12,6 @@ export interface RideItem {
   recordingStatus: "complete" | "pending" | null;
 }
 
-export type SharedFilter = "all" | "measurements" | "recording";
-export type DirectionFilter = "all" | "southbound" | "northbound";
-
-export interface RideFilters {
-  query: string;
-  shared: SharedFilter;
-  direction: DirectionFilter;
-}
-
 const SHORT_STATIONS: Record<string, string> = {
   "San Francisco 4th & King Street": "San Francisco",
   "South San Francisco": "South SF",
@@ -99,32 +90,6 @@ export function mergeRides(
   return rides;
 }
 
-/** Client-side filtering for the catalog table. */
-export function filterRides(rides: RideItem[], filters: RideFilters): RideItem[] {
-  const q = filters.query.trim().toLowerCase();
-  return rides.filter((ride) => {
-    if (filters.shared === "measurements" && !ride.hasMeasurements) return false;
-    if (filters.shared === "recording" && ride.recordingStatus !== "complete") return false;
-    if (
-      filters.direction !== "all" &&
-      (ride.direction ?? "").toLowerCase() !== filters.direction
-    ) {
-      return false;
-    }
-    if (!q) return true;
-    const haystack = [
-      ride.id,
-      rideTitle(ride),
-      ride.direction ?? "",
-      formatTrain(ride.train) ?? "",
-      ...ride.stops.map((s) => s.station ?? ""),
-    ]
-      .join(" ")
-      .toLowerCase();
-    return haystack.includes(q);
-  });
-}
-
 /** Where the localizer heard the ride start and end (matches Ride.title in the iOS app). */
 export function rideTitle(ride: RideItem): string {
   const named = ride.stops
@@ -162,17 +127,6 @@ export function formatTrain(train: TrainInfo | null): string | null {
   if (train.car_number !== null) parts.push(`Car ${train.car_number}`);
   if (train.car_position && train.car_position !== "unspecified") parts.push(train.car_position);
   return parts.length > 0 ? parts.join(" · ") : null;
-}
-
-export function formatSharing(ride: RideItem): string {
-  const shared: string[] = [];
-  if (ride.hasMeasurements) shared.push("Measurements");
-  if (ride.recordingStatus === "complete") shared.push("Recording");
-  const base = shared.length > 0 ? `Shared: ${shared.join(", ")}` : "";
-  if (ride.recordingStatus === "pending") {
-    return base ? `${base} · Recording uploading` : "Recording uploading";
-  }
-  return base;
 }
 
 export function formatDate(unixS: number | null, fallbackId: string): string {

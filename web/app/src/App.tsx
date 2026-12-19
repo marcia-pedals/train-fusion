@@ -1,5 +1,5 @@
 import type {User} from "firebase/auth";
-import {type FormEvent, useCallback, useEffect, useMemo, useState} from "react";
+import {type FormEvent, useCallback, useEffect, useState} from "react";
 import {ApiError, listMeasurements, listUploads, registerAccount} from "./api";
 import {
   authConfigured,
@@ -14,10 +14,7 @@ import {
   subscribeAuth,
 } from "./auth";
 import {
-  type DirectionFilter,
   type RideItem,
-  type SharedFilter,
-  filterRides,
   formatDate,
   formatDirection,
   formatDuration,
@@ -26,6 +23,8 @@ import {
   mergeRides,
   rideTitle,
 } from "./rides";
+
+type BusyProvider = "google" | "apple" | "email" | "confirm-email" | null;
 
 function clearUrlQuery(): void {
   if (window.location.pathname !== "/" || window.location.search || window.location.hash) {
@@ -50,7 +49,7 @@ export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(!authConfigured);
   const [signInOpen, setSignInOpen] = useState(false);
-  const [authBusy, setAuthBusy] = useState(false);
+  const [busyProvider, setBusyProvider] = useState<BusyProvider>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
 
@@ -62,9 +61,7 @@ export function App() {
   const [ridesLoading, setRidesLoading] = useState(false);
   const [ridesError, setRidesError] = useState<string | null>(null);
 
-  const [query, setQuery] = useState("");
-  const [sharedFilter, setSharedFilter] = useState<SharedFilter>("all");
-  const [directionFilter, setDirectionFilter] = useState<DirectionFilter>("all");
+  const authBusy = busyProvider !== null;
 
   useEffect(() => {
     return subscribeAuth((nextUser) => {
@@ -75,9 +72,6 @@ export function App() {
       } else {
         setRides(null);
         setRidesError(null);
-        setQuery("");
-        setSharedFilter("all");
-        setDirectionFilter("all");
       }
     });
   }, []);
@@ -92,7 +86,7 @@ export function App() {
       return;
     }
     let cancelled = false;
-    setAuthBusy(true);
+    setBusyProvider("confirm-email");
     setAuthError(null);
     completeEmailLink(saved, href)
       .then(() => {
@@ -106,7 +100,7 @@ export function App() {
         }
       })
       .finally(() => {
-        if (!cancelled) setAuthBusy(false);
+        if (!cancelled) setBusyProvider(null);
       });
     return () => {
       cancelled = true;
@@ -163,39 +157,8 @@ export function App() {
     void loadAccountAndRides(user);
   }, [user, loadAccountAndRides]);
 
-  const counts = useMemo(() => {
-    const list = rides ?? [];
-    let measurements = 0;
-    let recordings = 0;
-    let southbound = 0;
-    let northbound = 0;
-    let stops = 0;
-    for (const r of list) {
-      if (r.hasMeasurements) measurements++;
-      if (r.recordingStatus === "complete") recordings++;
-      const dir = (r.direction ?? "").toLowerCase();
-      if (dir === "southbound") southbound++;
-      if (dir === "northbound") northbound++;
-      stops += r.stops.length;
-    }
-    return {total: list.length, measurements, recordings, southbound, northbound, stops};
-  }, [rides]);
-
-  const visibleRides = useMemo(() => {
-    if (!rides) return null;
-    return filterRides(rides, {query, shared: sharedFilter, direction: directionFilter});
-  }, [rides, query, sharedFilter, directionFilter]);
-
-  const hasActiveFilter = query.trim().length > 0 || sharedFilter !== "all" || directionFilter !== "all";
-
-  function clearFilters() {
-    setQuery("");
-    setSharedFilter("all");
-    setDirectionFilter("all");
-  }
-
-  async function runSignIn(action: () => Promise<unknown>) {
-    setAuthBusy(true);
+  async function runSignIn(provider: Exclude<BusyProvider, null>, action: () => Promise<unknown>) {
+    setBusyProvider(provider);
     setAuthError(null);
     setAuthNotice(null);
     try {
@@ -203,13 +166,13 @@ export function App() {
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : "Sign-in failed.");
     } finally {
-      setAuthBusy(false);
+      setBusyProvider(null);
     }
   }
 
   function handleEmailSubmit(e: FormEvent) {
     e.preventDefault();
-    void runSignIn(async () => {
+    void runSignIn("email", async () => {
       const sentTo = await sendEmailLink(emailInput);
       setEmailInput("");
       setAuthNotice(`Sign-in link emailed to ${sentTo}. Open it to finish signing in.`);
@@ -219,7 +182,7 @@ export function App() {
   function handleConfirmEmailSubmit(e: FormEvent) {
     e.preventDefault();
     if (!emailLinkUrl) return;
-    void runSignIn(async () => {
+    void runSignIn("confirm-email", async () => {
       await completeEmailLink(confirmEmailInput, emailLinkUrl);
       setEmailLinkUrl(null);
       setConfirmEmailInput("");
@@ -261,25 +224,6 @@ export function App() {
             <span className="brand-name">TRAIN FUSION</span>
           </a>
 
-          {user && (
-            <div className="search-wrap">
-              <label className="sr-only" htmlFor="ride-filter">Filter rides</label>
-              <input
-                id="ride-filter"
-                type="search"
-                className="search-input"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Filter by station, trip, car, or ID"
-              />
-              {query && (
-                <button type="button" className="search-clear" onClick={() => setQuery("")}>
-                  Clear
-                </button>
-              )}
-            </div>
-          )}
-
           <nav className="utility-nav" aria-label="Account">
             {user ? (
               <>
@@ -307,115 +251,35 @@ export function App() {
           </div>
         ) : (
           <div className="catalog-layout">
-            <aside className="rail" aria-label="Ride summary and filters">
-              <div className="rail-block">
-                <div className="rail-head">SUMMARY</div>
-                <dl className="spec-kv">
-                  <div>
-                    <dt>Total Rides</dt>
-                    <dd>{counts.total}</dd>
-                  </div>
-                  <div>
-                    <dt>Measurements</dt>
-                    <dd>{counts.measurements}</dd>
-                  </div>
-                  <div>
-                    <dt>Full Recordings</dt>
-                    <dd>{counts.recordings}</dd>
-                  </div>
-                  <div>
-                    <dt>Stops Recorded</dt>
-                    <dd>{counts.stops}</dd>
-                  </div>
-                </dl>
-              </div>
-
-              <div className="rail-block">
-                <div className="rail-head">SHARED DATA</div>
-                <ul className="facet-list">
-                  <FacetButton
-                    label="All"
-                    count={counts.total}
-                    active={sharedFilter === "all"}
-                    onClick={() => setSharedFilter("all")}
-                  />
-                  <FacetButton
-                    label="Measurements"
-                    count={counts.measurements}
-                    active={sharedFilter === "measurements"}
-                    onClick={() => setSharedFilter("measurements")}
-                  />
-                  <FacetButton
-                    label="Full Recording"
-                    count={counts.recordings}
-                    active={sharedFilter === "recording"}
-                    onClick={() => setSharedFilter("recording")}
-                  />
-                </ul>
-              </div>
-
-              <div className="rail-block">
-                <div className="rail-head">DIRECTION</div>
-                <ul className="facet-list">
-                  <FacetButton
-                    label="All"
-                    count={counts.total}
-                    active={directionFilter === "all"}
-                    onClick={() => setDirectionFilter("all")}
-                  />
-                  <FacetButton
-                    label="Southbound"
-                    count={counts.southbound}
-                    active={directionFilter === "southbound"}
-                    onClick={() => setDirectionFilter("southbound")}
-                  />
-                  <FacetButton
-                    label="Northbound"
-                    count={counts.northbound}
-                    active={directionFilter === "northbound"}
-                    onClick={() => setDirectionFilter("northbound")}
-                  />
-                </ul>
-              </div>
-
-              {hasActiveFilter && (
-                <div className="rail-block">
-                  <button type="button" className="clear-link" onClick={clearFilters}>
-                    Clear All Filters
-                  </button>
-                </div>
-              )}
-            </aside>
+            <nav className="rail" aria-label="Navigation">
+              <ul className="nav-list">
+                <li>
+                  <a className="nav-item nav-item-active" href="/" aria-current="page">
+                    Your Rides
+                  </a>
+                </li>
+              </ul>
+            </nav>
 
             <section className="catalog">
               <div className="catalog-bar">
                 <div className="catalog-heading">
                   <h1>YOUR RIDES</h1>
-                  {visibleRides !== null && (
+                  {rides !== null && (
                     <span className="catalog-count">
-                      {hasActiveFilter
-                        ? `Showing ${visibleRides.length} of ${counts.total}`
-                        : `${counts.total} ${counts.total === 1 ? "ride" : "rides"}`}
+                      {rides.length} {rides.length === 1 ? "ride" : "rides"}
                     </span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-default btn-sm"
-                  disabled={ridesLoading}
-                  onClick={() => void loadAccountAndRides(user)}
-                >
-                  {ridesLoading ? "Refreshing…" : "Refresh"}
-                </button>
               </div>
 
               {ridesError && (
                 <div className="notice notice-error" role="alert">{ridesError}</div>
               )}
 
-              {ridesLoading && visibleRides === null ? (
+              {ridesLoading && rides === null ? (
                 <p className="status-msg">Loading rides…</p>
-              ) : visibleRides !== null && counts.total === 0 ? (
+              ) : rides !== null && rides.length === 0 ? (
                 <div className="empty-box">
                   <strong>No rides linked to this account yet.</strong>
                   <p>
@@ -423,16 +287,7 @@ export function App() {
                     the Train Fusion app will appear here.
                   </p>
                 </div>
-              ) : visibleRides !== null && visibleRides.length === 0 ? (
-                <div className="empty-box">
-                  <strong>No rides match the current filter.</strong>
-                  <p>
-                    <button type="button" className="clear-link" onClick={clearFilters}>
-                      Reset filters
-                    </button>
-                  </p>
-                </div>
-              ) : visibleRides !== null ? (
+              ) : rides !== null ? (
                 <div className="table-wrap">
                   <table className="spec-table">
                     <thead>
@@ -444,11 +299,10 @@ export function App() {
                         <th scope="col" className="num">Duration</th>
                         <th scope="col" className="num">Stops</th>
                         <th scope="col">Train</th>
-                        <th scope="col">Shared</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {visibleRides.map((ride) => (
+                      {rides.map((ride) => (
                         <RideRow key={ride.id} ride={ride} />
                       ))}
                     </tbody>
@@ -511,7 +365,7 @@ export function App() {
                     </label>
                     <div className="btn-row">
                       <button type="submit" className="btn btn-default" disabled={authBusy}>
-                        {authBusy ? "Signing in…" : "Sign In"}
+                        {busyProvider === "confirm-email" ? "Signing in…" : "Sign In"}
                       </button>
                       <button
                         type="button"
@@ -534,17 +388,17 @@ export function App() {
                       type="button"
                       className="btn btn-default"
                       disabled={authBusy}
-                      onClick={() => void runSignIn(signInWithApple)}
+                      onClick={() => void runSignIn("google", signInWithGoogle)}
                     >
-                      Continue with Apple
+                      Continue with Google
                     </button>
                     <button
                       type="button"
                       className="btn btn-default"
                       disabled={authBusy}
-                      onClick={() => void runSignIn(signInWithGoogle)}
+                      onClick={() => void runSignIn("apple", signInWithApple)}
                     >
-                      Continue with Google
+                      Continue with Apple
                     </button>
                   </div>
 
@@ -565,7 +419,7 @@ export function App() {
                       placeholder="you@example.com"
                     />
                     <button type="submit" className="btn btn-default" disabled={authBusy}>
-                      {authBusy ? "Sending…" : "Send Link"}
+                      {busyProvider === "email" ? "Sending…" : "Send Link"}
                     </button>
                   </form>
                 </>
@@ -575,32 +429,6 @@ export function App() {
         </div>
       )}
     </div>
-  );
-}
-
-function FacetButton({
-  label,
-  count,
-  active,
-  onClick,
-}: {
-  label: string;
-  count: number;
-  active: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <li>
-      <button
-        type="button"
-        className={active ? "facet facet-active" : "facet"}
-        aria-pressed={active}
-        onClick={onClick}
-      >
-        <span>{label}</span>
-        <span className="facet-count">{count}</span>
-      </button>
-    </li>
   );
 }
 
@@ -619,13 +447,6 @@ function RideRow({ride}: {ride: RideItem}) {
       <td className="num mono">{duration ?? "—"}</td>
       <td className="num mono">{stops}</td>
       <td className="nowrap train-cell">{train ?? "—"}</td>
-      <td className="nowrap">
-        <span className="tag-group">
-          {ride.hasMeasurements && <span className="tag tag-meas">Measurements</span>}
-          {ride.recordingStatus === "complete" && <span className="tag tag-rec">Recording</span>}
-          {ride.recordingStatus === "pending" && <span className="tag tag-pend">Uploading</span>}
-        </span>
-      </td>
     </tr>
   );
 }

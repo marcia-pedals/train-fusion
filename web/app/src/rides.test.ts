@@ -1,10 +1,8 @@
 import {describe, expect, it} from "vitest";
 import type {MeasurementRecord, UploadRecord} from "./api";
 import {
-  filterRides,
   formatDirection,
   formatDuration,
-  formatSharing,
   formatTrain,
   mergeRides,
   parseRecordingIdUnixS,
@@ -93,36 +91,6 @@ describe("mergeRides", () => {
   });
 });
 
-describe("filterRides", () => {
-  it("filters by shared facet, direction, and text query", () => {
-    const rides = mergeRides(
-      [
-        makeMeasurement({id: "20000101T100000Z", direction: "northbound", train: {trip_number: 204, car_number: 410, car_position: "lower"}}),
-        makeMeasurement({id: "20000102T150000Z", direction: "southbound", train: {trip_number: 101, car_number: 300, car_position: "upper"}}),
-      ],
-      [
-        makeUpload({recording_id: "20000102T150000Z", status: "complete"}),
-        makeUpload({upload_id: "20000103T080000Z-11111111", recording_id: "20000103T080000Z", status: "complete"}),
-      ],
-    );
-
-    expect(filterRides(rides, {query: "", shared: "measurements", direction: "all"}).map((r) => r.id)).toEqual([
-      "20000102T150000Z",
-      "20000101T100000Z",
-    ]);
-    expect(filterRides(rides, {query: "", shared: "recording", direction: "all"}).map((r) => r.id)).toEqual([
-      "20000103T080000Z",
-      "20000102T150000Z",
-    ]);
-    expect(filterRides(rides, {query: "", shared: "all", direction: "northbound"}).map((r) => r.id)).toEqual([
-      "20000101T100000Z",
-    ]);
-    expect(filterRides(rides, {query: "car 410", shared: "all", direction: "all"}).map((r) => r.id)).toEqual([
-      "20000101T100000Z",
-    ]);
-  });
-});
-
 describe("formatting", () => {
   it("builds shortened station titles and flags low confidence", () => {
     const [confident] = mergeRides([makeMeasurement()], []);
@@ -141,7 +109,7 @@ describe("formatting", () => {
     expect(stationShortName("Example")).toBe("Example");
   });
 
-  it("formats durations, train info, direction, sharing, and recording ids", () => {
+  it("formats durations, train info, direction, and recording ids", () => {
     expect(formatDuration(1000, 1000 + 1805)).toBe("30:05");
     expect(formatDuration(1000, 1000 + 3665)).toBe("1:01:05");
     expect(formatDuration(1000, null)).toBeNull();
@@ -153,9 +121,6 @@ describe("formatting", () => {
     expect(formatDirection("southbound")).toBe("SB");
     expect(formatDirection("northbound")).toBe("NB");
     expect(formatDirection(null)).toBe("—");
-
-    const [both] = mergeRides([makeMeasurement()], [makeUpload()]);
-    expect(formatSharing(both)).toBe("Shared: Measurements, Recording");
 
     expect(parseRecordingIdUnixS("20000102T150000Z")).toBe(946825200);
     expect(parseRecordingIdUnixS("not-an-id")).toBeNull();
