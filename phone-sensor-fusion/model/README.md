@@ -4,11 +4,10 @@ Two small HMMs, one on top of the other.
 
 ## Layer 1: mode, regime and speed, once per second (`states.py`, `emissions.py`, `infer.py`)
 
-Hidden state = (mode, regime, speed), 613 states:
+Hidden state = (mode, regime, speed), 461 states:
 
-- **moving** at one of 152 speeds, 0.25 … 38 m/s, in one of four **regimes**: braking,
-  coasting, or accelerating at part or at full traction (how the speed changed over the
-  last second);
+- **moving** at one of 152 speeds, 0.25 … 38 m/s, in one of three **regimes**: braking,
+  coasting, or accelerating (how the speed changed over the last second);
 - or standing, in one of five modes visited in order: **stopped, doors not yet open →
   door-open chime → doors open → door-close chime → stopped, doors closed** → moving.
 
@@ -18,8 +17,7 @@ Transitions (per second):
   changes by a step drawn from P(step | that regime, speed); a step that reaches 0 means
   stopping. Both are tables per speed, learned from the speed labels (below);
 - standing: leave each mode with probability 1 / (its mean duration); from
-  "stopped, doors closed" pull away accelerating (at part or full traction, as often as
-  the labels do), with a positive step. The chimes' durations are learned; the three
+  "stopped, doors closed" pull away accelerating, with a positive step. The chimes' durations are learned; the three
   waits (before the doors open, doors open, after they close) are set to a mean of 1200 s
   (`fit.LONG_WAIT_S`). A train can be held for many minutes, and with the learned means
   (2-21 s) every second of a long hold counted against standing: one that the sensors can't
@@ -27,7 +25,9 @@ Transitions (per second):
   ~0.001 nats, and ending the wait ~7 nats once, which a chime or a departure pays easily;
 - rare escapes: pull away again without the doors having opened (1 %/s), doors re-open
   (0.2 %/s), and from *any* state straight into the door-open chime (10⁻⁶/s). The last one
-  is what lets a chime override a wrong belief.
+  is what lets a chime override a wrong belief (in hindsight smoothing and `smooth_upto`,
+  restricted to the first door-open chime cluster at boarding so later stops cannot bypass
+  braking and poison the accelerometer zero fit).
 
 There is no "not on the train" state. Whether the rider is aboard is labelled
 (`presence.csv`) but not modelled: the recordings hold under a minute of
@@ -44,7 +44,7 @@ Measurements, all conditionally independent given the state:
 | audio line spectrum | speed | `features/comb.py` tables at the motor-tone partials, scaled per second so that it only says *which* speed, never *whether* moving; on the spectrum with its steady lines taken out (`features/README.md`) | always |
 | accelerometer line spectrum | speed | same, wheel-rotation partials; tables per phone state (borrowed from the other state if the training data had none) | phone resting or held |
 | rumble level | mode (stopped) & speed (moving), plus step-to-step change | AR(1) residual around a learned relative curve (separate means for doors-open vs closed-door standing, anchored at 0 dB doors-open), with flat outlier floor; per-recording gain offset estimated robustly for smoothing and causally (`RumbleLive`) for filtering; weight calibrated to preserve steady-state precision `1 / (τ σ²)` while boosting transition evidence by `1 / (1 − φ)²` | always |
-| vibration levels (2 bands) | speed | same | phone resting (in a hand they measure the hand: on the held curves, fitted, a still hand read like a train at 30 m/s) |
+| vibration level (2–10 Hz) | speed | Gaussian + flat outlier floor, discounted for autocorrelation | phone resting (in a hand it measures the hand) |
 | along-track acceleration | the speed *change* over the second | Gaussian around Δv, with an outlier share; its sd grows with how fast the phone is turning (0.05 m/s² still, + 0.15 per rad/s); multiplies the transition | always: phone resting, held or handled |
 
 The Gaussian level terms are raised to a power < 1 (1 ÷ the autocorrelation time of their
@@ -52,20 +52,13 @@ residuals, learned): an HMM takes successive seconds as independent evidence, an
 stretch of track is not thirty independent reports of speed.
 
 The regime is what gives the dynamics a memory. Without it every second's step was drawn
-afresh, so a train braking for a stop could turn into one accelerating at full traction
-for nothing; a single measurement that favoured a higher speed for a while (a tonal sound
-read as the motor tone, with the phone being handled and the other sensors off) could pull
-it there. In the labels a train goes from braking to accelerating, or back, only through
-some seconds of coasting, and below line speed it hardly coasts: switching regime is rare,
-and switching straight from braking to traction never happens. The learned tables say so,
-and such paths now cost what they should.
-
-Accelerating comes in two kinds, so it is two regimes. Full traction is a narrow curve (about
-1 m/s² up to 12 m/s, falling to 0.36 m/s² at line speed); part traction runs below it (about
-0.65 m/s² at low speeds, 0.15 m/s² under the curve higher up). Full traction is very sticky;
-part traction is mostly the build-up to it at low speed and the easing off near line speed,
-and a coast goes into part traction, hardly ever straight into full. The viewer's dynamics
-page draws all of it.
+afresh, so a train braking for a stop could turn into one accelerating for nothing; a single
+measurement that favoured a higher speed for a while (a tonal sound read as the motor tone,
+with the phone being handled and the other sensors off) could pull it there. In the labels a
+train goes from braking to accelerating, or back, only through some seconds of coasting, and
+below line speed it hardly coasts: switching regime is rare, and switching straight from
+braking to accelerating never happens. The learned tables say so, and such paths now cost
+what they should. The viewer's dynamics page draws all of it.
 
 Inference is exact: forward-backward for posteriors (`v`, `mode_p`), the forward pass alone
 for what a live filter would say (`v_filt`), Viterbi for one consistent sequence (stops are
@@ -98,7 +91,7 @@ speed changes and flatten the direction's fit for minutes around them.
 forward pass, in which the direction and the zero are a belief kept up second by second
 (`along.Live`), read in the gyro frame that doesn't look ahead (`acc_live`):
 
-- the direction is one of 72, each with a probability. The acceleration shows at full size,
+- the direction is one of 24, each with a probability. The acceleration shows at full size,
   so only the angle is unknown, and a train pulling away from a stand can only speed up:
   the first departure settles it, sign included. Until then the reading still says *how
   much* the speed is changing, which is enough to see a departure;
@@ -136,17 +129,11 @@ a resting phone's gyro and labelled speeds it is 0.9 of v × w (r 0.93-0.96 on m
 
 - with the phone resting, the gyro has w itself: the direction is kept fixed in the phone's
   own axes (turned as the phone's attitude in the frame turns), and v × w is taken out of
-  the reading before the zero sees it. Against the map's heading at the labelled position,
-  the direction of travel is then off by a median 1.8° (3.2° without; in curves 2.5°, from
-  4.9°; more than 20° off 5.5 % of the time, from 8.1 %);
-- otherwise the direction is turned by the sideways reading over the believed speed, above
-  10 m/s. This is worth little so far: median 4.0° from 5.3°, but more than 20° off 13 % of
-  the time, from 9 %. What is left of the zero across the track turns the direction just as
-  a curve does, and with a phone in a hand there is more of it;
-- the sideways reading over the speed is also a yaw rate that needs no resting phone
-  (`Result.yaw_cross`), which the station layer takes where the gyro's can't be used. In a
-  hand it is off by 7-8 mrad/s against the map (the gyro's, resting: 3) and shows half of
-  the curves' size, so it counts for less (`stations.YAW_CROSS_SD`).
+  the reading before the zero sees it;
+- when not resting, the direction follows curves through its random walk (`AXIS_WALK`),
+  while the sideways reading over the believed speed above 10 m/s is still reported as a
+  yaw rate that needs no resting phone (`Result.yaw_cross`), which the station layer takes
+  where the gyro's can't be used (`stations.YAW_CROSS_SD`).
 
 Taken out again, each for changing nothing or for the worse when removed one at a time: a
 term for the curves as noise across the track, a loosening of the zero at readings that fit
@@ -185,11 +172,10 @@ What a transition a → b is weighed by:
 | yaw rate through the leg | speed × map curvature along a..b | the gyro's with the phone resting; else the sideways acceleration's (Layer 1, Curves), at half the weight |
 
 After the distance + yaw HMM runs, recordings with fused attitude get a **post-hoc compass
-update** (in any phone state, outside the HMM): at each stop, the train's travel direction is
-smoothed over the measurements since the first stop with a 60 s local regression window
-(`HEADING_AXIS_S`, resolving distinct departure and arrival bearings on curves, strictly
-causal in live mode) and turned into true compass degrees (`features/motion.py` `compass()`).
-Three layers guard against uncalibrated or drifting compasses on steel electric trains:
+update** (in any phone state, outside the HMM): Layer 1's already-computed travel direction
+(`res.along.u` in hindsight, `res.live.u_frame` causally) is turned into true compass
+degrees (`features/motion.py` `compass()` / `compass_frame()`). Three layers guard against
+uncalibrated or drifting compasses on steel electric trains:
 
 1. **Sensor accuracy gate** (`MIN_MAG_ACCURACY`): drop frames where magnetometer calibration
    accuracy is below medium (`< 1`).
@@ -199,9 +185,8 @@ Three layers guard against uncalibrated or drifting compasses on steel electric 
    latched off for the rest of the ride.
 3. **Bounded single-shot Bayes update** (`HEADING_SD` = 30°, `HEADING_P_BAD` = 0.1): each
    stop's belief over `(station, direction)` is updated once outside the HMM using the
-   geometric mean of the departure heading match (at the earlier station) and arrival heading
-   match (at the current station), capped by `HEADING_P_BAD` so distances and yaw override
-   even a static backwards compass.
+   arrival heading match at the current stop, capped by `HEADING_P_BAD` so distances and yaw
+   override even a static backwards compass.
 
 **A recording without fused attitude simply contributes nothing for it**: rides without
 device motion get the distance + yaw beliefs unchanged.
@@ -241,18 +226,15 @@ would lift both conditions at ~10⁵ states; nothing in the data so far asks for
 
 ## Fitting (`fit.py`)
 
-Everything is counted or averaged from labelled seconds: no gradient descent, no
-hyper-parameter search (one small EM, below).
+Everything is counted or averaged from labelled seconds: no gradient descent, no EM, no
+hyper-parameter search.
 
 The dynamics: each labelled second gets a regime from the labelled speed change over the
-5 s around it (beyond ±0.15 m/s²: braking or accelerating; within: coasting), and the
-accelerating seconds are split into part and full traction by a two-component Gaussian
-mixture over that acceleration, whose means, sds and shares vary with speed (EM, each step
-kernel-smoothed over speed). Then, per regime and at every speed of the grid, each speed
-borrows from its neighbours through a Gaussian kernel whose width is the narrowest that
-holds 300 labelled seconds (the nearest-neighbour bandwidth rule): about 1 m/s where data
-is plentiful, up to 10 m/s where it is scarce (coasting below line speed, part traction
-above 20 m/s).
+5 s around it (beyond ±0.15 m/s²: braking or accelerating; within: coasting). Then, per
+regime and at every speed of the grid, each speed borrows from its neighbours through a
+Gaussian kernel whose width is the narrowest that holds 300 labelled seconds (the
+nearest-neighbour bandwidth rule): about 1 m/s where data is plentiful, up to 10 m/s where
+it is scarce (coasting below line speed).
 
 - The step tables are centred on a local-linear fit of the mean speed change (a line
   through the nearby seconds, weighted by the kernel, read off at that speed), held flat

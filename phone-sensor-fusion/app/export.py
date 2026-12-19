@@ -79,25 +79,7 @@ def comb_tables(p, f, pooled):
         idx[(idx < 1) | (idx >= len(f))] = -1
         extra = int(np.ceil(ratio * states.DV / (2 * df))) - pooled
         out.append({"ratio": ratio, "bin": idx.tolist(), "band": band.tolist(), "table": r(table, 3), "extra": max(extra, 0)})
-    res = {"partials": out, "z_edges": comb.Z_EDGES.tolist()}
-    if p.get("joints"):
-        joints_out = []
-        for j in p["joints"]:
-            r1, r2 = j["r1"], j["r2"]
-            idx1 = np.round(r1 * states.V_MOVING / df).astype(int)
-            idx2 = np.round(r2 * states.V_MOVING / df).astype(int)
-            idx1[(idx1 < 1) | (idx1 >= len(f))] = -1
-            idx2[(idx2 < 1) | (idx2 >= len(f))] = -1
-            e1 = max(int(np.ceil(r1 * states.DV / (2 * df))) - pooled, 0)
-            e2 = max(int(np.ceil(r2 * states.DV / (2 * df))) - pooled, 0)
-            joints_out.append({
-                "r1": r1, "r2": r2,
-                "bin1": idx1.tolist(), "bin2": idx2.tolist(),
-                "band": band.tolist(), "z_edges": j["z_edges"],
-                "table": r(j["llr"], 3), "extra1": e1, "extra2": e2,
-            })
-        res["joints"] = joints_out
-    return res
+    return {"partials": out, "z_edges": comb.Z_EDGES.tolist()}
 
 
 def steady(key):
@@ -126,7 +108,7 @@ def beliefs(p, f, variant="full", res=None, pats=None):
         res = infer.infer(p, f, use=tuple(u for u in emissions.ALL if not (exact and u == "accel")))
     seen = res
     if variant == "causal":  # no resting phone, as far as the station layer's yaw rate goes
-        seen = dataclasses.replace(res, phone=np.zeros_like(res.phone))
+        seen = dataclasses.replace(res, phone=np.full_like(res.phone, phone_state.HANDLED))
     loc = stations.localise(seen, f, use=() if exact else stations.ALL, causal=True, patterns=pats)
     out = {"v": r(res.v_filt, 3), "mode": r(res.mode_p_filt, 4), "stops": loc.t_stop.tolist(), "legs": r(loc.leg_m, 1),
            "p_real": r(loc.p_real_filt, 4), "now": [top(x) for x in loc.now_filt],
@@ -204,17 +186,16 @@ def main():
         # the rumble's causal gain offset (model/emissions.py RumbleLive)
         "rumble_live": {k: float(getattr(emissions, f"RUMBLE_LIVE_{k}")) for k in ("INIT_N", "MAX_W", "MAX_SD", "INIT_SD", "CRUISE_V")},
         "accel": {"outlier": emissions.ACCEL_OUTLIER[0], "sd_outlier": emissions.ACCEL_OUTLIER[1]},
-        # the acceleration's tracker (model/along.py Live) and the heading's fit (model/stations.py)
+        # the acceleration's tracker (model/along.py Live)
         "along": {k: float(getattr(along, k)) for k in (
             "G", "ACCEL_SD", "ACCEL_SD_PER_RAD_S", "ZERO_WALK", "ZERO_WALK_PER_RAD", "ZERO_SD_PER_RAD_S", "ZERO_DV_SD",
-            "MAX_DV", "MIN_GAIN", "DIRS", "AXIS_WALK", "AXIS_RESET", "SIGN_FORGET", "ZERO_START_SD", "KNOWN", "SIGN_SURE",
+            "MAX_DV", "MIN_GAIN", "DIRS", "AXIS_WALK", "AXIS_RESET", "SIGN_FORGET", "ZERO_START_SD", "KNOWN",
             "CROSS_MIN_V", "CROSS_MAX_TURN")},
         "motion": {"BASE_S": motion.BASE_S, "MIN_STRETCH_S": motion.MIN_STRETCH_S, "EDGE_S": motion.EDGE_S,
                    "GYRO_STILL": frames.GYRO_STILL, "GYRO_STILL_MIN": frames.GYRO_STILL_MIN, "LIVE_QUIET_RMS": frames.LIVE_QUIET_RMS,
                    "LIVE_BIAS_JUMP": frames.LIVE_BIAS_JUMP, "LIVE_BIAS_SLEW": frames.LIVE_BIAS_SLEW,
                    "N_REFINE": infer.N_REFINE},
-        "phone": {"mean": [p["phone"][s]["mean"] for s in phone_state.STATES],
-                  "sd": [p["phone"][s]["sd"] for s in phone_state.STATES], "switch": p["phone"]["switch_per_s"]},
+        "phone": {"resting_max": phone_state.RESTING_MAX, "held_max": phone_state.HELD_MAX},
         "dsp": {
             "fs": frames.FS,
             "decimate_taps": r(signal.firwin(95, 7400.0, fs=48000), 8),  # 48 kHz -> 16 kHz, by 3
@@ -233,7 +214,7 @@ def main():
                       "median": int(frames.ACC_BG_HZ / (f_acc[1] - f_acc[0])) | 1, "pool": 2 * frames.ACC_POOL_BINS + 1,
                       "window": r(signal.get_window(("tukey", 0.25), frames.ACC_NWIN), 7)},
             "rumble_sos": r(signal.butter(4, frames.RUMBLE_BAND, btype="band", fs=frames.FS, output="sos"), 12),
-            "vib_sos": [r(signal.butter(4, b, btype="band", fs=frames.IMU_FS, output="sos"), 12) for b in frames.VIB_BANDS],
+            "vib_sos": r(signal.butter(4, frames.VIB_BAND, btype="band", fs=frames.IMU_FS, output="sos"), 12),
         },
         "track": {
             "stations": list(tr.stations), "profiles": [profile(k) for k in keys],
@@ -243,8 +224,8 @@ def main():
         "stations": {k: float(getattr(stations, k)) for k in (
             "P_SKIP", "LEG_CORE", "LEG_SD", "LEG_OUTLIER_B", "LEG_PRUNE", "P_UNEXPLAINED", "P_FALSE",
             "YAW_SD", "YAW_OUTLIER", "YAW_WEIGHT", "MIN_YAW_SPEED", "YAW_CROSS_SD",
-            "MIN_MAG_ACCURACY", "HEADING_MAX_DRIFT", "HEADING_DRIFT_WINDOW_S", "HEADING_AXIS_S", "HEADING_AXIS_STEP_S",
-            "HEADING_MAX_SLOPE_SD", "HEADING_SD", "HEADING_OUTLIER", "HEADING_P_BAD", "HEADING_VS_ANY",
+            "MIN_MAG_ACCURACY", "HEADING_MAX_DRIFT", "HEADING_DRIFT_WINDOW_S",
+            "HEADING_SD", "HEADING_OUTLIER", "HEADING_P_BAD", "HEADING_VS_ANY",
             "START_CHIME_S", "START_CHIME_MIN", "STAND_AFTER_MOVING_S", "STAND_MIN_S", "TERMINUS_TOL_M")},
         # turning gtfs.json into the station layer's stop patterns (model/patterns.py)
         "patterns": {k: float(getattr(patterns, k)) for k in (
@@ -258,7 +239,7 @@ def main():
         f = frames.load(rid)
         print(rid)
         ref = {"open_chime": r(f["open_chime"], 3), "close_chime": r(f["close_chime"], 3), "rumble_db": r(f["rumble_db"], 2),
-               "vib_low": r(f["vib_db"][:, 0], 2), "vib_high": r(f["vib_db"][:, 1], 2), "gyro_rms": r(f["gyro_rms"], 3),
+               "vib_db": r(f["vib_db"], 2), "gyro_rms": r(f["gyro_rms"], 3),
                "acc_mean": r(f["acc_mean"], 4), "acc_live": r(f["acc_live"], 5), "live_q": r(f["live_q"], 5),
                "tone_spec": {str(b): r(f["tone_spec"][:, b], 2) for b in (150, 300, 475, 700)},
                "accel_spec": {str(b): r(f["accel_spec"][:, b], 2) for b in (100, 250, 500)}}

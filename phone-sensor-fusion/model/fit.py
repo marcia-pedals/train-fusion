@@ -3,16 +3,15 @@
 Input: the per-frame measurements (features/) and per-frame labels (labels/frames.py) of
 the training recordings. Output: one JSON-able dict (written to params/all.json, or to data/ for the leave-one-out fits):
 
-  phone        features/phone_state.py's classifier
   tone, wheel  features/comb.py's tables, for the audio and the accelerometer line spectra
                (wheel: separately for a resting and for a held phone)
   chime        P(chime measurement category | that chime's mode / any other mode)
-  level        rumble_db and vib_db as Gaussians whose mean depends on speed (vib: for a
-               resting phone only), with a weight < 1 that discounts the frame-to-frame
-               correlation of their residuals (an HMM assumes there is none)
-  dynamics     per regime (braking, coasting, accelerating at part or at full traction)
-               and per speed: P(speed change over the next second), P(next second's
-               regime); P(regime | pulling away)
+  level        rumble_db and vib_db (2..10 Hz, resting phone only) as Gaussians whose mean
+               depends on speed, with a weight < 1 that discounts the frame-to-frame
+               correlation of their residuals (rumble: per-ride offset, stopped modes, AR(1))
+  dynamics     per regime (braking, coasting, accelerating) and per speed:
+               P(speed change over the next second), P(next second's regime);
+               P(regime | pulling away)
   dwell        mean time spent in each stopped mode (the chimes; the waits are LONG_WAIT_S)
 
 Every block has a prior (a few pseudo-observations of a sensible default), so a training
@@ -46,11 +45,6 @@ DYN_H_MIN, DYN_H_MAX = 0.25, 10.0  # m/s: kernel sd limits (one grid step; most 
 DYN_H_GRID = np.geomspace(DYN_H_MIN, DYN_H_MAX, 60)
 DYN_PRIOR = 10.0  # pseudo-seconds of the regime's distribution over all speeds
 CLAMP_N = 20  # seconds: a step table's centre isn't extended past the speeds with fewer than this beyond them
-# the part / full traction mixture (fit_split())
-SPLIT_GRID = np.arange(0.0, 38.01, 0.5)  # m/s: where its parameters are kept
-SPLIT_H = 1.5  # m/s: kernel sd of the M step
-SPLIT_SD_MIN = 0.03  # m/s^2
-SPLIT_ITER = 200
 DWELL_PRIOR_S = {OPEN_CHIME: 6.0, CLOSE_CHIME: 8.0}
 DWELL_PRIOR_WEIGHT = 2.0
 # Mean dwell of the three waits (stopped before the doors open, doors open, stopped after
@@ -242,78 +236,15 @@ def regime_accel(v: np.ndarray) -> np.ndarray:
     return a
 
 
-def fit_split(labels: list[FrameLabels]) -> dict:
-    """Accelerating comes in two kinds: full traction, a narrow curve (~1 m/s^2 up to 12 m/s,
-    falling to ~0.36 at line speed), and part traction below it (~0.65 m/s^2 at low speeds,
-    ~0.15 below the curve higher up). A two-component Gaussian mixture over the accelerating
-    seconds' regime_accel(), whose means, sds and shares vary with speed: EM, each M step
-    kernel-smoothed over speed (sd SPLIT_H), started from the 35th and 85th percentiles.
-    Returns its parameters on SPLIT_GRID, per component (part, full)."""
-    vs, as_ = [], []
-    for l in labels:
-        c = l.confident & np.isfinite(l.v)
-        a = regime_accel(np.where(l.confident, l.v, np.nan))
-        m = (a > A_COAST) & c
-        vs.append(l.v[m]); as_.append(a[m])
-    V, A = np.concatenate(vs), np.concatenate(as_)
-    W = np.exp(-0.5 * ((SPLIT_GRID[:, None] - V[None, :]) / SPLIT_H) ** 2)
-    W_sum = W.sum(axis=1)
-    A2 = A * A
-    mu = np.zeros((2, len(SPLIT_GRID)))
-    for k, q in ((0, 35), (1, 85)):
-        for j, u in enumerate(SPLIT_GRID):
-            near = np.abs(V - u) < 2
-            mu[k, j] = np.percentile(A[near], q) if near.sum() > 5 else np.nan
-    mu = np.array([np.interp(SPLIT_GRID, SPLIT_GRID[np.isfinite(m)], m[np.isfinite(m)]) for m in mu])
-    sd, share = np.full_like(mu, 0.1), np.full_like(mu, 0.5)
-    pos = np.clip((V - SPLIT_GRID[0]) / (SPLIT_GRID[1] - SPLIT_GRID[0]), 0.0, len(SPLIT_GRID) - 1.0)
-    idx = np.minimum(pos.astype(int), len(SPLIT_GRID) - 2)
-    frac = pos - idx
-    for _ in range(SPLIT_ITER):
-        m = mu[:, idx] + frac * (mu[:, idx + 1] - mu[:, idx])
-        s = sd[:, idx] + frac * (sd[:, idx + 1] - sd[:, idx])
-        p = share[:, idx] + frac * (share[:, idx + 1] - share[:, idx])
-        lik = p * np.exp(-0.5 * ((A - m) / s) ** 2) / s
-        R = lik / np.maximum(lik.sum(axis=0, keepdims=True), 1e-300)
-        # (W * R[k]) @ x == W @ (R[k] * x): one BLAS matmul instead of two [77, N] temporaries
-        S = W @ np.stack([R[0], R[0] * A, R[0] * A2, R[1], R[1] * A, R[1] * A2], axis=1)
-        prev = (mu.copy(), sd.copy(), share.copy())
-        for k in range(2):
-            n, s1, s2 = S[:, 3 * k], S[:, 3 * k + 1], S[:, 3 * k + 2]
-            mu[k] = s1 / n
-            sd[k] = np.sqrt(np.maximum(s2 / n - mu[k] ** 2, SPLIT_SD_MIN**2))
-            share[k] = n / W_sum
-        if max(np.max(np.abs(mu - prev[0])), np.max(np.abs(sd - prev[1])), np.max(np.abs(share - prev[2]))) < 1e-7:
-            break
-    return {"speeds": SPLIT_GRID.tolist(), "mean": mu.round(4).tolist(), "sd": sd.round(4).tolist(),
-            "share": share.round(4).tolist()}
-
-
-def _split_resp(V, A, mu, sd, share) -> np.ndarray:
-    """[2, n] P(part, full traction | speed, acceleration)."""
-    at = lambda x: np.array([np.interp(V, SPLIT_GRID, row) for row in x])
-    m, s, p = at(mu), at(sd), at(share)
-    lik = p * np.exp(-0.5 * ((A - m) / s) ** 2) / s
-    return lik / np.maximum(lik.sum(axis=0, keepdims=True), 1e-300)
-
-
-def regime_labels(split: dict):
-    """A function (v, confident) -> per frame t, the regime (states.REGIMES) of the step from
-    t to t + 1, -1 where the labels can't tell: regime_accel() against +-A_COAST, with
-    accelerating split into part and full traction by the mixture fit_split() returned."""
-    mu, sd, share = (np.asarray(split[k]) for k in ("mean", "sd", "share"))
-
-    def label(v: np.ndarray, confident: np.ndarray) -> np.ndarray:
-        a = regime_accel(np.where(confident, v, np.nan))
-        g = np.full(len(v), -1)
-        g[a < -A_COAST] = states.BRAKING
-        g[np.abs(a) <= A_COAST] = states.COASTING
-        acc = np.flatnonzero(a > A_COAST)
-        if len(acc):
-            R = _split_resp(v[acc], a[acc], mu, sd, share)
-            g[acc] = np.where(R[1] > 0.5, states.ACCEL_FULL, states.ACCEL_PART)
-        return g
-    return label
+def regime_labels(v: np.ndarray, confident: np.ndarray) -> np.ndarray:
+    """Per frame t, the regime (states.REGIMES: braking / coasting / accelerating) of the
+    step from t to t + 1, -1 where the labels can't tell: regime_accel() against +-A_COAST."""
+    a = regime_accel(np.where(confident, v, np.nan))
+    g = np.full(len(v), -1)
+    g[a < -A_COAST] = states.BRAKING
+    g[np.abs(a) <= A_COAST] = states.COASTING
+    g[a > A_COAST] = states.ACCEL
+    return g
 
 
 def _kernel_weights_unique(x: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -437,7 +368,6 @@ def centred_steps(obs: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.nda
 def fit_dynamics(labels: list[FrameLabels]) -> dict:
     """Per regime (states.REGIMES) and per speed (the grid, and 0 for pulling away):
 
-      split     the part / full traction mixture the regimes were labelled with (fit_split())
       p_step    P(speed change over the next second, in steps of DV | regime of that
                 second, speed) (centred_steps())
       p_regime  P(regime of the next second | regime of the last one, speed) (_switch_table())
@@ -447,8 +377,7 @@ def fit_dynamics(labels: list[FrameLabels]) -> dict:
     From consecutive, confidently labelled frames of which at least one is moving, each
     step labelled by regime_labels()."""
     grid = np.r_[0.0, states.V_MOVING]
-    split = fit_split(labels)
-    step_obs, switch_obs = dynamics_observations(labels, regime_labels(split))
+    step_obs, switch_obs = dynamics_observations(labels)
     p_step, p_regime, h_step, h_regime, n = [], [], [], [], []
     for r in range(states.N_R):
         so, wo = step_obs[r], switch_obs[r]
@@ -458,14 +387,13 @@ def fit_dynamics(labels: list[FrameLabels]) -> dict:
         h_step.append(hs.tolist()); h_regime.append(hr.tolist())
         n.append({"steps": len(so), "switches": int((wo[:, 1] != r).sum()), "of": len(wo)})
     launches = np.array([np.sum((so[:, 0] == 0) & (so[:, 1] > 0)) for so in step_obs]) + 0.5
-    return {"max_step": DYN_MAX_STEP, "a_coast": A_COAST, "split": split, "p_step": p_step, "p_regime": p_regime,
+    return {"max_step": DYN_MAX_STEP, "a_coast": A_COAST, "p_step": p_step, "p_regime": p_regime,
             "p_launch": (launches / launches.sum()).round(5).tolist(),
             "bandwidth": {"step": h_step, "regime": h_regime}, "n": n}
 
 
-def dynamics_observations(labels: list[FrameLabels], label_regimes):
-    """What fit_dynamics() counts, per regime, with the regimes `label_regimes` gives
-    (regime_labels()):
+def dynamics_observations(labels: list[FrameLabels]):
+    """What fit_dynamics() counts, per regime, with regime_labels():
       steps     [n, 3]: speed, speed change over the next second in steps of DV (clipped to
                 +-DYN_MAX_STEP), and the same unrounded, in m/s per second
       switches  [n, 2]: speed, the regime of the next second
@@ -475,7 +403,7 @@ def dynamics_observations(labels: list[FrameLabels], label_regimes):
     switch_obs = [[] for _ in range(states.N_R)]
     for l in labels:
         v, c = np.nan_to_num(l.v), l.confident & np.isfinite(l.v)
-        g = label_regimes(l.v, l.confident)
+        g = regime_labels(l.v, l.confident)
         ok = c[:-1] & c[1:] & ((v[:-1] > 0) | (v[1:] > 0)) & (g[:-1] >= 0)
         dv = (v[1:] - v[:-1]) / states.DT
         step = np.clip(np.round(dv * states.DT / states.DV), -M, M)
@@ -505,10 +433,10 @@ def fit_dwell(labels: list[FrameLabels]) -> dict:
 
 
 def fit(frames: list[dict], labels: list[FrameLabels]) -> dict:
-    p = {"phone": phone_state.fit(frames, labels)}
-    phones = [phone_state.apply(p["phone"], f) for f in frames]
+    p = {}
+    phones = [phone_state.classify(f) for f in frames]
     # learn each phone-dependent block from frames that are labelled, and classified, as that state
-    rest, held = ([(ph.argmax(axis=1) == k) & (l.phone == k) for ph, l in zip(phones, labels)]
+    rest, held = ([(ph == k) & (l.phone == k) for ph, l in zip(phones, labels)]
                   for k in (phone_state.RESTING, phone_state.HELD))
     vs = [np.nan_to_num(l.v) for l in labels]
     known = [l.confident & np.isfinite(l.v) for l in labels]
@@ -516,29 +444,24 @@ def fit(frames: list[dict], labels: list[FrameLabels]) -> dict:
     # the tables are fitted on what they are applied to: line spectra with steady lines taken out
     p["tone"] = comb.fit([comb.steady_removed(f, "tone_spec") for f in frames], frames[0]["tone_f"], vs, known,
                          ratio_range=(12.0, 66.0), ratio_step=0.05)
-    # wheel-rotation and bogie-geometry lines: one set of tables per phone state they can be
-    # seen in (a hand damps and adds to what the phone feels, so the same line is fainter
-    # there). Resting phones see both the 1x wheel fundamental (~0.350) and the bogie
-    # wheelbase (~0.369) plus fainter car-geometry lines (~0.43, 0.49); joint_wheel_1x models
-    # the two colliding 1x lines with a joint 2-D isotonic LLR table over (z_wheel, z_wb).
+    # wheel-rotation lines: one set of 1-D comb tables per phone state they can be seen in
+    # (a hand damps and adds to what the phone feels, so the same line is fainter there).
     acc_specs = [comb.steady_removed(f, "accel_spec") for f in frames]
     p["wheel"] = {
         "resting": comb.fit(acc_specs, frames[0]["accel_f"], vs, [k & m for k, m in zip(known, rest)],
-                            ratio_range=(0.2, 1.38), ratio_step=0.0025,
-                            peak_prominence=comb.WHEEL_PEAK_PROMINENCE_DB,
-                            max_partials=comb.WHEEL_MAX_PARTIALS, joint_wheel_1x=True),
+                            ratio_range=(0.2, 1.38), ratio_step=0.0025),
         "held": comb.fit(acc_specs, frames[0]["accel_f"], vs, [k & m for k, m in zip(known, held)],
                          ratio_range=(0.2, 1.38), ratio_step=0.0025),
     }
     p["chime"] = {"open": fit_chime([f["open_chime"] for f in frames], labels, OPEN_CHIME),
                   "close": fit_chime([f["close_chime"] for f in frames], labels, CLOSE_CHIME)}
-    p["level"] = {"rumble": fit_level([f["rumble_db"] for f in frames], labels,
-                                      [np.ones(len(l.v), bool) for l in labels],
-                                      per_ride_offset=True, stopped_modes=True, ar1=True)}
-    # vibration only for a resting phone: in a hand it measures the hand (a still hand
-    # reads like a train at 30 m/s on the held curves, which barely change with speed)
-    for i, band in enumerate(("vib_low", "vib_high")):
-        p["level"][f"{band}/resting"] = fit_level([f["vib_db"][:, i] for f in frames], labels, rest)
+    p["level"] = {
+        "rumble": fit_level([f["rumble_db"] for f in frames], labels,
+                            [np.ones(len(l.v), bool) for l in labels],
+                            per_ride_offset=True, stopped_modes=True, ar1=True),
+        # vibration (2..10 Hz) only for a resting phone: in a hand it measures the hand
+        "vib": fit_level([f["vib_db"] for f in frames], labels, rest),
+    }
     p["dynamics"] = fit_dynamics(labels)
     p["dwell"] = fit_dwell(labels)
     return p

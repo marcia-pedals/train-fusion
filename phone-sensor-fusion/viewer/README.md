@@ -23,10 +23,10 @@ greyed out, and keep it):
   log-likelihood over speed, the very term the HMM gets (red: favoured, blue: against; the
   labelled speed on top, switchable), the door tones (the fraction of each second the
   door-open and door-close chimes are heard, with lines where the model cuts them into
-  categories), and the rumble and two vibration levels against the
+  categories), and the rumble and vibration levels against the
   curve the model expects them on (grey: at the labelled speed ± sd; dashed: at the model's
   speed; the measured line faint where the model doesn't use it); the filtered and smoothed beliefs over speed (m/s) and the most likely path's speed; mode
-  (labelled, filtered, smoothed, and the most likely path); regime (braking, coasting, part or full traction: filtered,
+  (labelled, filtered, smoothed, and the most likely path); regime (braking, coasting, accel: filtered,
   smoothed, and the most likely path's); the stops (`stations.stops`), an x at each with the
   distance between each two written between them: the labelled ones (the same rule applied
   to the labelled modes and chimes) with the map distance, and the ones the localiser is

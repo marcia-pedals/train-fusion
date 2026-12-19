@@ -31,8 +31,7 @@ export interface RideMeta {
   comb: {tone: string; wheel: string; ll_max: number};  // same layout as speed_post
   levels: {
     rumble: {x: (number | null)[]; curve: LevelCurve | null; offset?: number | null; offset_live?: (number | null)[]};
-    vib_low: {x: (number | null)[]; curves: {resting: LevelCurve | null; held: LevelCurve | null}};
-    vib_high: {x: (number | null)[]; curves: {resting: LevelCurve | null; held: LevelCurve | null}};
+    vib?: {x: (number | null)[]; curve: LevelCurve | null};
   };
   phone_states: string[];  // resting, held, handled
   mode_names: string[];

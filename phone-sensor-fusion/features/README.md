@@ -5,8 +5,8 @@ what the previous ones produced:
 
 | stage | module | learned? | output per second |
 |---|---|---|---|
-| 1 | `frames.py` | no | door-chime presence (open, close); audio line spectrum; accelerometer line spectrum; rumble level; vibration levels; gyro RMS; mean acceleration and rotation; the acceleration in the gyro frame, and the phone's attitude in it (twice: for hindsight, and without looking ahead). If the recording has it: fused attitude and magnetometer accuracy |
-| 2 | `phone_state.py` | yes: 3-state HMM on gyro RMS | P(phone resting / held / handled) |
+| 1 | `frames.py` | no | door-chime presence (open, close); audio line spectrum; accelerometer line spectrum; rumble level; vibration level (2–10 Hz); gyro RMS; mean acceleration and rotation; the acceleration in the gyro frame, and the phone's attitude in it (twice: for hindsight, and without looking ahead). If the recording has it: fused attitude and magnetometer accuracy |
+| 2 | `phone_state.py` | no: thresholds on gyro RMS | phone resting / held / handled |
 | 3 | `motion.py` | no | the horizontal acceleration in the gyro frame, in any phone state (the model finds the train's along-track acceleration in it); the yaw rate, where the phone is resting |
 | – | `comb.py` | yes: which lines are ∝ speed, and likelihood-ratio tables | log-likelihood of each candidate speed, from a line spectrum with its steady lines taken out |
 
@@ -53,12 +53,12 @@ log p(prominence | no partial), made non-decreasing in prominence by isotonic re
 Applied, it sums the tables at ratio × v for every candidate speed v. Where a partial is
 never visible (the motor tone below 10 m/s) the table comes out flat by itself.
 
-**Phone state** (`phone_state.py`). Resting / held / handled from the log AC gyroscope RMS
-(each second's 3-axis mean is subtracted first in `frames.gyro_ac_rms`, so hardware DC gyro
-bias and steady train-curve yaw drop out): Gaussian per state, sticky transitions, forward
-filter. It decides what else is believed: the yaw
-rate and the vibration levels describe the train only when the phone is resting (the model
-uses them for a resting phone only), and the wheel lines have tables per state. The train's
+**Phone state** (`phone_state.py`). Resting / held / handled from each second's log10 AC
+gyroscope RMS (`frames.gyro_ac_rms`, subtracting each second's 3-axis mean so hardware DC
+gyro bias and steady train-curve yaw drop out) against two thresholds (`-1.7` and `-0.6`).
+Instantaneous and causal, with no transition lag when the phone is picked up or put down.
+It decides what else is believed: the yaw rate and the vibration level describe the train
+only when the phone is resting, and the wheel lines have tables per state. The train's
 acceleration doesn't depend on it (below).
 
 **The gyro frame** (`frames.py`, `acc_frame`). The accelerometer's readings turned back by
