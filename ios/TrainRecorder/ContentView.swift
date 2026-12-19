@@ -62,6 +62,7 @@ struct ContentView: View {
             refresh()
             recorder.checkPermissions()
             autoReplay()
+            finishRide()
             if ProcessInfo.processInfo.arguments.contains("-history") { tab = .recordings }  // for screenshots
             if ProcessInfo.processInfo.arguments.contains("-settings") { tab = .settings }
             if ProcessInfo.processInfo.arguments.contains("-askupload"), let ride = store.rides.first {
@@ -129,6 +130,38 @@ struct ContentView: View {
             measurements = found.filter { $0["linked"] as? Bool == false }.count
         }
         if uploads + measurements > 0 { unlinked = Unlinked(measurements: measurements, uploads: uploads) }
+    }
+
+    /// For testing the end of a ride from the command line (the simulator: SimulatorHarness.swift):
+    ///   -finishride <recording id> [-sharemeasurements]
+    /// (sharemeasurements: turns on sharing every ride's measurements first)
+    private func finishRide() {
+        #if targetEnvironment(simulator)
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-finishride"), i + 1 < args.count else { return }
+        let id = args[i + 1]
+        if args.contains("-sharemeasurements") { (AppSettings.shareMeasurements, AppSettings.askedShareMeasurements) = (true, true) }
+        Task {
+            guard let recording = store.recordings[id] else { return FinishRide.log("no recording \(id)") }
+            do {
+                try await FinishRide.run(recording)
+            } catch {
+                return FinishRide.log("failed: \(error.localizedDescription)")
+            }
+            rideEnded(id)
+            FinishRide.log("ride ended")
+            // how sharing went, once it has settled (or after a minute)
+            for _ in 0..<120 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let ride = store.rides.first(where: { $0.id == id }) else { continue }
+                if let failure = store.shareFailures[id] { return FinishRide.log("share failed: \(failure)") }
+                if ride.sharePending != true, ride.posteriorPending != true {
+                    return FinishRide.log("shared: \(ride.sharedAt != nil), stats: \(ride.posteriorBlob ?? "none")")
+                }
+            }
+            FinishRide.log("timed out waiting for sharing")
+        }
+        #endif
     }
 
     /// For testing from the command line (the simulator):

@@ -16,8 +16,19 @@ enum BackendConfig {
     /// The public site (infra/hosting.tf), where the privacy policy is.
     static let siteHost = info("TRSiteHost")
 
-    static var configured: Bool { host != nil && identityAPIKey != nil }
-    static var baseURL: URL? { host.flatMap { URL(string: "https://\($0)") } }
+    /// In the simulator, `-TRBackendURL http://127.0.0.1:8090` (a launch argument) points
+    /// the app at a local server instead (`just api-dev`); sign-in still goes to Identity
+    /// Platform, so it won't work there.
+    private static let override: URL? = {
+        #if targetEnvironment(simulator)
+        return UserDefaults.standard.string(forKey: "TRBackendURL").flatMap(URL.init(string:))
+        #else
+        return nil
+        #endif
+    }()
+
+    static var configured: Bool { override != nil || (host != nil && identityAPIKey != nil) }
+    static var baseURL: URL? { override ?? host.flatMap { URL(string: "https://\($0)") } }
     /// https://<site>/privacy, or the API's own /privacy if the site isn't configured.
     static var privacyPolicy: URL? {
         (siteHost.flatMap { URL(string: "https://\($0)") } ?? baseURL)?.appendingPathComponent("privacy")
