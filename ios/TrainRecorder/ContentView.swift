@@ -332,6 +332,20 @@ private struct TrackScreen: View {
             }
             if args.contains("-editride") { editingRide = true }
             if args.contains("-record") { Task { await recorder.start() } }
+            #if targetEnvironment(simulator)
+            // -recordfor <s>: records that long, then stops as the stop button does (the
+            // simulator has a microphone but no motion sensors)
+            if let i = args.firstIndex(of: "-recordfor"), i + 1 < args.count, let seconds = Double(args[i + 1]) {
+                Task {
+                    await recorder.start()
+                    FinishRide.log("recording: \(recorder.isRecording)")
+                    try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                    let t = Date()
+                    await recorder.stop()
+                    FinishRide.log("stopped in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+                }
+            }
+            #endif
             if args.contains("-askshare") { askingShare = true }
         }
         .sheet(isPresented: $askingShare) {
@@ -352,7 +366,10 @@ private struct TrackScreen: View {
 
     private var recordControls: some View {
         HStack(spacing: 8) {
-            if recorder.isRecording, let started = recorder.startedAt {
+            if recorder.stopping {
+                Circle().fill(Color(.systemGray3)).frame(width: 8, height: 8)
+                Text("Saving…").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+            } else if recorder.isRecording, let started = recorder.startedAt {
                 Circle().fill(.red).frame(width: 8, height: 8)
                 Text("Recording").font(.subheadline.weight(.medium))
                 TimelineView(.periodic(from: started, by: 1)) { context in

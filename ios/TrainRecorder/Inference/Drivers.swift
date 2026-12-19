@@ -95,19 +95,33 @@ final class LiveInference: @unchecked Sendable {
     }
 
     /// Cancels the timer, drains remaining buffered samples, and computes the final smoothed
-    /// 0.1 Hz trajectory and exact Layer 1 sufficient statistics on the inference queue.
-    func finish() -> FinalSnapshot {
+    /// 0.1 Hz trajectory and exact Layer 1 sufficient statistics on the inference queue
+    /// (smoothing an hour takes a second or so: not on the main thread).
+    func finish() async -> FinalSnapshot {
         timer?.cancel()
         timer = nil
-        return queue.sync {
-            let (beliefs, _) = drain()
-            guard let engine else { return FinalSnapshot(belief: beliefs.last, trajectory: nil, stats: nil) }
-            return FinalSnapshot(
-                belief: beliefs.last,
-                trajectory: engine.smoothedTrajectory(step: 10),
-                stats: engine.sufficientStats()
-            )
+        return await withCheckedContinuation { done in
+            queue.async { done.resume(returning: self.finalSnapshot()) }
         }
+    }
+
+    /// The same, waiting for it: for when the app is being terminated and can't wait for
+    /// anything to come back later.
+    func finishNow() -> FinalSnapshot {
+        timer?.cancel()
+        timer = nil
+        return queue.sync { finalSnapshot() }
+    }
+
+    /// On the inference queue.
+    private func finalSnapshot() -> FinalSnapshot {
+        let (beliefs, _) = drain()
+        guard let engine else { return FinalSnapshot(belief: beliefs.last, trajectory: nil, stats: nil) }
+        return FinalSnapshot(
+            belief: beliefs.last,
+            trajectory: engine.smoothedTrajectory(step: 10),
+            stats: engine.sufficientStats()
+        )
     }
 
     // MARK: from the capture threads

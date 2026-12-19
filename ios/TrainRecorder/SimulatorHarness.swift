@@ -32,8 +32,13 @@ enum FinishRide {
                 source.feed(second, into: engine.features)
                 while let b = engine.processNext() { last = b }
             }
-            return LiveInference.FinalSnapshot(belief: last, trajectory: engine.smoothedTrajectory(step: 10),
-                                               stats: engine.sufficientStats())
+            let t = Date()
+            let trajectory = engine.smoothedTrajectory(step: 10)
+            let t1 = Date()
+            let stats = engine.sufficientStats()
+            let t2 = Date()
+            FinishRide.logOff("smoothing \(String(format: "%.2f", t1.timeIntervalSince(t))) s, stats \(String(format: "%.2f", t2.timeIntervalSince(t1))) s")
+            return LiveInference.FinalSnapshot(belief: last, trajectory: trajectory, stats: stats)
         }.value
         log("inferred \(final.belief?.stops ?? 0) stops, trajectory \(final.trajectory?.speedMps.count ?? 0) samples, "
             + "stats \(final.stats?.steps.count ?? 0) s")
@@ -45,6 +50,8 @@ enum FinishRide {
         let bytes = (try? RideStore.posteriorURL(for: recording.id).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         log("saved stats \(bytes) bytes")
     }
+
+    nonisolated static func logOff(_ line: String) { DispatchQueue.main.async { log(line) } }
 
     static func log(_ line: String) {
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("finishride.log")

@@ -45,6 +45,7 @@ final class Recorder {
     private(set) var startedAt: Date?
     private(set) var live = Live()
     private(set) var busy = false  // starting or stopping
+    private(set) var stopping = false  // stopped, and saving what it inferred
     private(set) var starting = false  // asking for permissions, starting the sensors
     var error: String?
     /// Microphone access was refused: nothing can be recorded (the Measure screen says so,
@@ -144,12 +145,14 @@ final class Recorder {
 
     func stop() async {
         guard isRecording, !busy else { return }
-        busy = true
-        defer { busy = false }
+        (busy, stopping) = (true, true)
+        defer { (busy, stopping) = (false, false) }
         audio?.stop()
         motion?.stop()
         await clock?.stop(finalNTP: true)
-        finish()
+        poll?.invalidate()
+        let final = await live_?.finish()
+        finish(final)
     }
 
     private func stopNow() {
@@ -157,13 +160,12 @@ final class Recorder {
         audio?.stop()
         motion?.stop()
         clock?.stopNow()
-        finish()
+        poll?.invalidate()
+        finish(live_?.finishNow())
     }
 
-    private func finish() {
+    private func finish(_ final: LiveInference.FinalSnapshot?) {
         guard isRecording else { return }
-        poll?.invalidate()
-        let final = live_?.finish()
         if let belief = final?.belief { inference.publish([belief]) }
         if let id = activeID { Self.saveStats(final, id: id, dir: dir, started: started) }
         writeMeta(ended: Clock.now(), final: final)
