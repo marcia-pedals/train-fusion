@@ -204,6 +204,31 @@ resource "google_apikeys_key" "ios" {
   depends_on = [google_project_service.api]
 }
 
+# The web app's key for Identity Platform (sign-in and token refresh). Not a secret (it
+# ships in the web bundle), restricted to those two APIs, from the site and localhost.
+resource "google_apikeys_key" "web" {
+  name         = "recorder-web"
+  display_name = "Web app: Identity Platform"
+
+  restrictions {
+    browser_key_restrictions {
+      allowed_referrers = [
+        "https://${local.hosting_site}.web.app/*",
+        "https://${local.hosting_site}.firebaseapp.com/*",
+        "http://localhost:*/*",
+      ]
+    }
+    api_targets {
+      service = "identitytoolkit.googleapis.com"
+    }
+    api_targets {
+      service = "securetoken.googleapis.com"
+    }
+  }
+
+  depends_on = [google_project_service.api]
+}
+
 # ------------------------------------------------------------------ building (`just api-deploy`)
 
 resource "google_artifact_registry_repository" "api" {
