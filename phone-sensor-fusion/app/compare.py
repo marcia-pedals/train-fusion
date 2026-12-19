@@ -146,9 +146,8 @@ def app_features(rid, rows, tone_path):
     g["tone_spec"] = tone[:T]
     g["accel_spec"] = g["accel_spec"].astype(np.float32)  # (the cache keeps spectra as float16; the app's are float32)
     g["accel_spec"][:min(len(acc), T)] = acc[:T]  # (the app's last 3 s never get theirs: the pipeline's stand in)
-    for key in ("open_chime", "close_chime", "rumble_db", "gyro_rms", "acc_mean", "acc_live", "live_q"):
+    for key in ("open_chime", "close_chime", "rumble_db", "vib_db", "gyro_rms", "acc_mean", "acc_live", "live_q"):
         g[key] = np.array([r[key] for r in rows[:T]], np.float32)
-    g["vib_db"] = np.array([[r["vib_low"], r["vib_high"]] for r in rows[:T]], np.float32)
     return g
 
 
@@ -169,7 +168,7 @@ def main(args):
             return np.array([(r[key] if sub is None else r[key][sub]) for r in rows[:T]], float)
 
         print(" features")
-        for key, tol in (("open_chime", 0.05), ("close_chime", 0.05), ("rumble_db", 0.3), ("vib_low", 0.3), ("vib_high", 0.3),
+        for key, tol in (("open_chime", 0.05), ("close_chime", 0.05), ("rumble_db", 0.3), ("vib_db", 0.3),
                          ("gyro_rms", 0.01)):
             show(key, col(key) - np.asarray(ref[key], float)[:T], tol)
         show("acc_mean (x)", col("acc_mean", 0) - np.array(ref["acc_mean"])[:T, 0], 0.002)

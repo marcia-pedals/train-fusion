@@ -178,7 +178,7 @@ final class ReplayDump {
     func write(_ b: Belief, _ engine: InferenceEngine) {
         guard let f = engine.lastFrame else { return }
         var o: [String: Any] = [
-            "n": b.second, "v": b.speedMean, "v_sd": b.speedSd, "mode": b.modeP, "phone": b.phoneP,
+            "n": b.second, "v": b.speedMean, "v_sd": b.speedSd, "mode": b.modeP, "phone": b.phoneState,
             "dist": b.distanceSinceStop, "stops": b.stops, "legs": b.legs, "p_real": b.pReal ?? NSNull(),
             "stations": b.stations.map { ["name": $0.name, "south": $0.southbound, "p": $0.p] as [String: Any] },
             "stop_log": b.stopLog.map {
@@ -186,7 +186,7 @@ final class ReplayDump {
                  "station": $0.station ?? NSNull()] as [String: Any]
             },
             "open_chime": f.openChime, "close_chime": f.closeChime, "rumble_db": f.rumbleDb,
-            "vib_low": f.vibDb[0], "vib_high": f.vibDb[1], "gyro_rms": f.gyroRms,
+            "vib_db": f.vibDb, "gyro_rms": f.gyroRms,
             "acc_mean": [f.accMean.x, f.accMean.y, f.accMean.z],
             "acc_live": [f.accLive.x, f.accLive.y, f.accLive.z],
             "live_q": [f.liveQ.x, f.liveQ.y, f.liveQ.z, f.liveQ.w],
