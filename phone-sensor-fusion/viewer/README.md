@@ -56,7 +56,8 @@ greyed out, and keep it):
 - **Train dynamics** (`#/dynamics?run=`): the dynamics the run
   learned (`../model/dynamics_view.py`), fitted on every labelled ride. Acceleration against
   speed, with every labelled second as a dot in its regime's colour and each regime's learned
-  mean and middle 50% over them; how likely each regime is to switch to each other, per second, on a
+  mean and middle 50% over them; under it, each regime's smoothed kernel-weighted acceleration
+  histogram at the speed under the cursor (empty when no speed is hovered); how likely each regime is to switch to each other, per second, on a
   log scale; and how wide a kernel each speed's tables were smoothed with. Pointing at any
   plot puts a cursor at that speed on all of them. Runs from before the current dynamics have none to show.
 

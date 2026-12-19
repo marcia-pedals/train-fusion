@@ -36,6 +36,16 @@ const A_LIM = [-1.6, 1.6] as const;
 const M = {l: 46, r: 158, t: 10, b: 30};  // plot margins; the right one holds the direct labels
 
 const BAND = 0.5;  // the central share of each step table the bands cover
+const HIST_BIN = 0.05;  // m/s² per bin in the hovered-speed acceleration histograms
+const HIST_HALF = 32;  // bins -32..+32 centred on multiples of HIST_BIN (-1.6..+1.6 m/s²)
+const HIST_N = 2 * HIST_HALF + 1;
+const HIST_SMOOTH = 1.0;  // Gaussian smoothing sd across adjacent bins (in bins)
+const HIST_KERNEL = (() => {
+  const r = Math.ceil(3 * HIST_SMOOTH);
+  const w = Array.from({length: 2 * r + 1}, (_, i) => Math.exp(-0.5 * ((i - r) / HIST_SMOOTH) ** 2));
+  const s = w.reduce((a, b) => a + b, 0);
+  return {r, w: w.map((v) => v / s)};
+})();
 
 /** Per regime and speed: mean and the central BAND of the acceleration over the next
  * second, each step of the table taken as spread evenly over its width. */
@@ -63,6 +73,167 @@ const ticks = (lo: number, hi: number, step: number) => {
   return out;
 };
 const pathOf = (xs: number[], ys: number[]) => xs.map((x, i) => `${i ? "L" : "M"}${x.toFixed(1)},${ys[i].toFixed(1)}`).join("");
+
+function nearestSpeedIdx(speeds: number[], v: number): number {
+  let best = 0, bestDist = Math.abs(speeds[0] - v);
+  for (let i = 1; i < speeds.length; i++) {
+    const dist = Math.abs(speeds[i] - v);
+    if (dist < bestDist) {
+      best = i;
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
+function lowerBound(xs: Float64Array, target: number): number {
+  let lo = 0, hi = xs.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (xs[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Per regime, observation speeds and deviations from that regime's mean curve, sorted by
+ * speed so each hover slice only scans observations within ±4 kernel sd. */
+interface RegimeResiduals { v: Float64Array; e: Float64Array }
+
+function prepareResiduals(d: Dynamics, sum: ReturnType<typeof summarise>): RegimeResiduals[] {
+  const buckets: {v: number; e: number}[][] = d.regimes.map(() => []);
+  const {v, a, regime} = d.points;
+  const maxIdx = d.speeds.length - 1;
+  for (let i = 0; i < v.length; i++) {
+    const r = regime[i];
+    if (r < 0 || r >= buckets.length) continue;
+    const vi = v[i];
+    const pos = Math.max(0, Math.min(maxIdx, vi / d.dv));
+    const i0 = Math.floor(pos), i1 = Math.min(i0 + 1, maxIdx), f = pos - i0;
+    const meanAtV = sum[r][i0].mean * (1 - f) + sum[r][i1].mean * f;
+    buckets[r].push({v: vi, e: a[i] - meanAtV});
+  }
+  return buckets.map((pts) => {
+    pts.sort((p, q) => p.v - q.v);
+    const vs = new Float64Array(pts.length), es = new Float64Array(pts.length);
+    for (let i = 0; i < pts.length; i++) {
+      vs[i] = pts[i].v;
+      es[i] = pts[i].e;
+    }
+    return {v: vs, e: es};
+  });
+}
+
+/** Kernel-weighted acceleration histogram for one regime at speed `sp`,
+ * centred around that speed's learned mean (mirroring model/fit.py's centred_steps). */
+function regimeHistogram(pts: RegimeResiduals, sp: number, h: number, centre: number): number[] {
+  const bins = new Array<number>(HIST_N).fill(0);
+  const aLo = -(HIST_HALF + 0.5) * HIST_BIN;
+  const inv2h2 = 0.5 / (h * h);
+  const start = lowerBound(pts.v, sp - 4 * h);
+  const end = lowerBound(pts.v, sp + 4 * h);
+  let tot = 0;
+  for (let i = start; i < end; i++) {
+    const dv = pts.v[i] - sp;
+    const w = Math.exp(-dv * dv * inv2h2);
+    const b = Math.floor((centre + pts.e[i] - aLo) / HIST_BIN);
+    if (b >= 0 && b < HIST_N) bins[b] += w;
+    tot += w;
+  }
+  if (tot > 0) for (let b = 0; b < HIST_N; b++) bins[b] /= tot;
+  const out = new Array<number>(HIST_N).fill(0);
+  const {r, w} = HIST_KERNEL;
+  for (let i = 0; i < HIST_N; i++) {
+    let s = 0;
+    for (let j = -r; j <= r; j++) {
+      const k = i + j;
+      if (k >= 0 && k < HIST_N) s += bins[k] * w[j + r];
+    }
+    out[i] = s;
+  }
+  return out;
+}
+
+/** Monotone cubic Hermite (Fritsch–Carlson) SVG path through `(xs, ys)`, staying within
+ * each segment's y-range so probabilities never dip below 0 or overshoot peaks. */
+function monotoneCubicPath(xs: number[], ys: number[], y0: number): string {
+  const n = xs.length;
+  if (n === 0) return "";
+  if (n === 1) return `M${xs[0].toFixed(1)},${ys[0].toFixed(1)}`;
+  const dx = new Array<number>(n - 1);
+  const d = new Array<number>(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    dx[i] = xs[i + 1] - xs[i];
+    d[i] = dx[i] !== 0 ? (ys[i + 1] - ys[i]) / dx[i] : 0;
+  }
+  const m = new Array<number>(n).fill(0);
+  m[0] = ys[0] === y0 ? 0 : d[0];
+  m[n - 1] = ys[n - 1] === y0 ? 0 : d[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    if (d[i - 1] * d[i] > 0) {
+      const w1 = 2 * dx[i] + dx[i - 1], w2 = dx[i] + 2 * dx[i - 1];
+      m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+    }
+  }
+  for (let i = 0; i < n - 1; i++) {
+    if (d[i] === 0) {
+      m[i] = 0;
+      m[i + 1] = 0;
+    } else {
+      const a = m[i] / d[i], b = m[i + 1] / d[i], h = Math.hypot(a, b);
+      if (h > 3) {
+        const t = 3 / h;
+        m[i] = t * a * d[i];
+        m[i + 1] = t * b * d[i];
+      }
+    }
+  }
+  let path = `M${xs[0].toFixed(1)},${ys[0].toFixed(1)}`;
+  for (let i = 0; i < n - 1; i++) {
+    const h3 = dx[i] / 3;
+    path += `C${(xs[i] + h3).toFixed(1)},${(ys[i] + m[i] * h3).toFixed(1)} `
+      + `${(xs[i + 1] - h3).toFixed(1)},${(ys[i + 1] - m[i + 1] * h3).toFixed(1)} `
+      + `${xs[i + 1].toFixed(1)},${ys[i + 1].toFixed(1)}`;
+  }
+  return path;
+}
+
+/** Smooth SVG paths for contiguous nonzero runs of a bin probability vector. */
+function smoothHistogramPaths(p: number[], maxStep: number, dv: number, x: (a: number) => number, y: (prob: number) => number): string[] {
+  const y0 = y(0);
+  const out: string[] = [];
+  let s = 0;
+  while (s < p.length) {
+    if (p[s] < 1e-4) {
+      s++;
+      continue;
+    }
+    const s0 = s;
+    while (s < p.length && p[s] >= 1e-4) s++;
+    const s1 = s - 1;
+    const xs: number[] = [], ys: number[] = [];
+    if (s0 > 0) {
+      xs.push(x((s0 - 1 - maxStep) * dv));
+      ys.push(y0);
+    } else {
+      xs.push(x((s0 - maxStep - 0.5) * dv));
+      ys.push(y0);
+    }
+    for (let k = s0; k <= s1; k++) {
+      xs.push(x((k - maxStep) * dv));
+      ys.push(y(p[k]));
+    }
+    if (s1 + 1 < p.length) {
+      xs.push(x((s1 + 1 - maxStep) * dv));
+      ys.push(y0);
+    } else {
+      xs.push(x((s1 - maxStep + 0.5) * dv));
+      ys.push(y0);
+    }
+    out.push(monotoneCubicPath(xs, ys, y0));
+  }
+  return out;
+}
 
 interface Frame { w: number; h: number; x: (v: number) => number; y: (a: number) => number }
 
@@ -163,6 +334,60 @@ function AccelPlot({d, sum, width, cursor, onCursor}: {d: Dynamics; sum: ReturnT
   );
 }
 
+function AccelHistPlot({d, sum, residuals, width, cursor}: {
+  d: Dynamics; sum: ReturnType<typeof summarise>; residuals: RegimeResiduals[]; width: number; cursor: number | null;
+}) {
+  const height = 190;
+  const aLo = -(HIST_HALF + 0.5) * HIST_BIN, aHi = (HIST_HALF + 0.5) * HIST_BIN;
+  const x = lin(aLo, aHi, M.l, width - M.r);
+  const y = lin(0, 0.4, height - M.b, M.t);
+  const xTicks = ticks(-1.5, 1.5, 0.5);
+  const yTicks = [0, 0.1, 0.2, 0.3, 0.4];
+  const si = cursor != null ? nearestSpeedIdx(d.speeds, cursor) : null;
+  const speed = si != null ? d.speeds[si] : null;
+  const segs = si != null && speed != null
+    ? d.regimes.map((_, r) => {
+      const hist = regimeHistogram(residuals[r], speed, d.bandwidth.step[r][si], sum[r][si].mean);
+      return smoothHistogramPaths(hist, HIST_HALF, HIST_BIN, x, y);
+    })
+    : null;
+
+  return (
+    <div className="dyn-sub">
+      <h3 className="dyn-hist-head">
+        Acceleration histograms{speed != null ? ` at ${speed.toFixed(2)} m/s` : ""}
+      </h3>
+      <svg className="dyn-plot no-cursor" width={width} height={height}>
+        {yTicks.map((t) => <g key={t}>
+          <line x1={M.l} x2={width - M.r} y1={y(t)} y2={y(t)} className={t === 0 ? "axis0" : "grid"} />
+          <text x={M.l - 6} y={y(t)} className="tick" textAnchor="end" dominantBaseline="middle">{t.toFixed(1)}</text>
+        </g>)}
+        {xTicks.map((t) => <g key={t}>
+          <line x1={x(t)} x2={x(t)} y1={M.t} y2={height - M.b} className={t === 0 ? "axis0" : "grid"} />
+          <text x={x(t)} y={height - M.b + 14} className="tick" textAnchor="middle">{t.toFixed(1)}</text>
+        </g>)}
+        <text x={width - M.r} y={height - 4} className="axis-label" textAnchor="end">acceleration (m/s²)</text>
+        <text x={10} y={M.t + 4} className="axis-label" transform={`rotate(-90 10 ${M.t + 4})`} textAnchor="end">probability</text>
+        {segs && segs.map((paths, r) => (
+          <g key={`fill-${r}`}>
+            {paths.map((seg, i) => <path key={i} className="band" style={{fill: STYLES[r].color}} d={`${seg}Z`} />)}
+          </g>
+        ))}
+        {segs && segs.map((paths, r) => (
+          <g key={`stroke-${r}`}>
+            {paths.map((seg, i) => <path key={i} className="mean" style={{stroke: STYLES[r].color}} d={seg} />)}
+          </g>
+        ))}
+        {d.regimes.map((name, r) => (
+          <text key={name} x={width - M.r + 6} y={M.t + 10 + r * 16} className="end-label" dominantBaseline="middle">
+            <tspan style={{fill: STYLES[r].color}}>■</tspan> {name}
+          </text>
+        ))}
+      </svg>
+    </div>
+  );
+}
+
 function SwitchPlot({d, r, width, cursor, onCursor}: {d: Dynamics; r: number; width: number;
   cursor: number | null; onCursor: (v: number | null) => void}) {
   const height = 190;
@@ -214,6 +439,7 @@ function Dyn({runs}: {runs: RunMeta[]}) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const d = data.status === "ok" && data.value.regimes?.length === 4 ? data.value : null;
   const sum = useMemo(() => d && summarise(d), [d]);
+  const residuals = useMemo(() => (d && sum ? prepareResiduals(d, sum) : null), [d, sum]);
   const w = Math.max(600, width - 40);
 
   return (
@@ -223,7 +449,7 @@ function Dyn({runs}: {runs: RunMeta[]}) {
       {(data.status === "error" || (data.status === "ok" && !d)) && <div className="status error">
         <p>This run has no dynamics, or an older form of them: rerun the pipeline.</p>
         {data.status === "error" && <pre>{data.error}</pre>}</div>}
-      {d && sum && <>
+      {d && sum && residuals && <>
         <Section title="Acceleration against speed">
           <AccelPlot d={d} sum={sum} width={w} cursor={cursor} onCursor={setCursor} />
           <div className="dyn-legend">
@@ -231,6 +457,7 @@ function Dyn({runs}: {runs: RunMeta[]}) {
             <span className="key"><span className="ln" />mean</span>
             <span className="key"><span className="bd" />middle {Math.round(100 * BAND)}%</span>
           </div>
+          <AccelHistPlot d={d} sum={sum} residuals={residuals} width={w} cursor={cursor} />
         </Section>
         <Section title="Switching regime">
           {d.regimes.map((name, r) => <div key={name} className="dyn-sub">
