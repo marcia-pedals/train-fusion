@@ -137,6 +137,10 @@ deletions:
 block-account uid:
     python backend/admin.py block {{uid}}
 
+# set an account's role (`member` or `admin`); account may be a uid or email address
+set-role account role:
+    python backend/admin.py set-role {{account}} {{role}}
+
 # phone recordings: download new ones from the bucket's raw/, sync labels/ both ways, in
 # ~/data/train-fusion/recordings, shared by every worktree (phone-sensor-fusion/common/sync.py);
 # e.g. `just sync-recordings --dry-run`

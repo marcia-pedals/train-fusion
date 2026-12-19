@@ -198,6 +198,7 @@ which cuts those builds off.
 | `gcloud run services logs tail api --region us-west1` | its logs (never tokens or device secrets) |
 | `just deletions` | pending deletion requests (recordings and Train Measurements); type `delete` to carry them all out |
 | `just block-account <uid>` | refuse an account |
+| `just set-role <uid-or-email> <member\|admin>` | set an account's role |
 | `just test` | includes the backend's tests (against in-memory fakes, no GCP) |
 
 **Deletion requests** (someone asked for their recordings or Train Measurements to be

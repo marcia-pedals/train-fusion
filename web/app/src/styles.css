@@ -3,6 +3,7 @@
    (#0d9488) over cool steel-tinted catalog chrome (#f2f5fa / #d9e2ef) and crisp white paper. */
 
 :root {
+  --header-h: 40px;
   --bg: #ffffff;
   --chrome: #f2f5fa;
   --chrome-deep: #e4ebf5;
@@ -46,17 +47,22 @@ body {
 /* ------------------------------------------------------------------ masthead */
 
 .masthead {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  height: var(--header-h);
   background: var(--bg);
   border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
 }
 
 .masthead-inner {
   width: 100%;
-  padding: 8px 14px;
+  padding: 0 14px;
   display: flex;
   align-items: center;
   gap: 16px;
-  flex-wrap: wrap;
 }
 
 .brand {
@@ -315,13 +321,14 @@ body {
 .rail {
   border-right: 1px solid var(--border);
   background: var(--chrome);
-  padding: 10px 0;
 }
 
 .nav-list {
+  position: sticky;
+  top: var(--header-h);
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 10px 0;
 }
 
 .nav-item {
@@ -412,8 +419,6 @@ body {
 }
 
 .spec-table thead th {
-  position: sticky;
-  top: 0;
   background: var(--chrome);
   color: var(--navy);
   font-size: 10.5px;
@@ -515,11 +520,31 @@ body {
 @media (max-width: 780px) {
   .catalog-layout {
     grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
   }
 
   .rail {
+    position: sticky;
+    top: var(--header-h);
+    z-index: 15;
     border-right: 0;
     border-bottom: 1px solid var(--border);
-    padding: 6px 0;
+  }
+
+  .nav-list {
+    position: static;
+    display: flex;
+    padding: 0;
+  }
+
+  .nav-item {
+    border-left: 0;
+    border-bottom: 3px solid transparent;
+    padding: 8px 14px;
+  }
+
+  .nav-item-active {
+    border-left-color: transparent;
+    border-bottom-color: var(--teal);
   }
 }

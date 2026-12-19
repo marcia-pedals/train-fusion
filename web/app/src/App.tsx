@@ -1,6 +1,6 @@
 import type {User} from "firebase/auth";
-import {type FormEvent, useCallback, useEffect, useState} from "react";
-import {ApiError, listMeasurements, listUploads, registerAccount} from "./api";
+import {type FormEvent, type MouseEvent, useCallback, useEffect, useState} from "react";
+import {type AccountRole, ApiError, listMeasurements, listUploads, registerAccount} from "./api";
 import {
   authConfigured,
   completeEmailLink,
@@ -25,6 +25,11 @@ import {
 } from "./rides";
 
 type BusyProvider = "google" | "apple" | "email" | "confirm-email" | null;
+type SignedInPage = "rides" | "admin";
+
+function pageFromPath(pathname: string): SignedInPage {
+  return pathname === "/admin" ? "admin" : "rides";
+}
 
 function clearUrlQuery(): void {
   if (window.location.pathname !== "/" || window.location.search || window.location.hash) {
@@ -47,6 +52,8 @@ async function withFreshToken<T>(user: User, run: (token: string) => Promise<T>)
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
+  const [role, setRole] = useState<AccountRole>("member");
+  const [page, setPage] = useState<SignedInPage>(() => pageFromPath(window.location.pathname));
   const [authReady, setAuthReady] = useState(!authConfigured);
   const [signInOpen, setSignInOpen] = useState(false);
   const [busyProvider, setBusyProvider] = useState<BusyProvider>(null);
@@ -62,6 +69,15 @@ export function App() {
   const [ridesError, setRidesError] = useState<string | null>(null);
 
   const authBusy = busyProvider !== null;
+  const activePage: SignedInPage = role === "admin" && page === "admin" ? "admin" : "rides";
+
+  useEffect(() => {
+    function onPopState() {
+      setPage(pageFromPath(window.location.pathname));
+    }
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   useEffect(() => {
     return subscribeAuth((nextUser) => {
@@ -70,6 +86,8 @@ export function App() {
       if (nextUser) {
         setSignInOpen(false);
       } else {
+        setRole("member");
+        setPage("rides");
         setRides(null);
         setRidesError(null);
       }
@@ -120,7 +138,8 @@ export function App() {
     setRidesLoading(true);
     setRidesError(null);
     try {
-      await withFreshToken(currentUser, (token) => registerAccount(token));
+      const account = await withFreshToken(currentUser, (token) => registerAccount(token));
+      setRole(account.role);
     } catch (err) {
       if (err instanceof ApiError && (err.status === 403 || err.status === 429 || err.status === 401)) {
         setAuthError(err.message);
@@ -156,6 +175,16 @@ export function App() {
     if (!user) return;
     void loadAccountAndRides(user);
   }, [user, loadAccountAndRides]);
+
+  function navigate(next: SignedInPage, e: MouseEvent<HTMLAnchorElement>) {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    const targetPath = next === "admin" ? "/admin" : "/";
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState(null, "", targetPath);
+    }
+    setPage(next);
+  }
 
   async function runSignIn(provider: Exclude<BusyProvider, null>, action: () => Promise<unknown>) {
     setBusyProvider(provider);
@@ -213,6 +242,9 @@ export function App() {
   async function handleSignOut() {
     setAuthError(null);
     setAuthNotice(null);
+    if (window.location.pathname !== "/") {
+      window.history.replaceState(null, "", "/");
+    }
     await signOut();
   }
 
@@ -220,7 +252,13 @@ export function App() {
     <div className="page">
       <header className="masthead">
         <div className="masthead-inner">
-          <a className="brand" href="/">
+          <a
+            className="brand"
+            href="/"
+            onClick={(e) => {
+              if (user) navigate("rides", e);
+            }}
+          >
             <span className="brand-name">TRAIN FUSION</span>
           </a>
 
@@ -245,22 +283,58 @@ export function App() {
       </header>
 
       <main className="workspace">
-        {!user ? (
-          <div className="home">
-            <p className="home-text">Hear and feel trains.</p>
-          </div>
-        ) : (
-          <div className="catalog-layout">
-            <nav className="rail" aria-label="Navigation">
-              <ul className="nav-list">
+        <div className="catalog-layout">
+          <nav className="rail" aria-label="Navigation">
+            <ul className="nav-list">
+              {!user ? (
                 <li>
                   <a className="nav-item nav-item-active" href="/" aria-current="page">
-                    Your Rides
+                    Introduction
                   </a>
                 </li>
-              </ul>
-            </nav>
+              ) : (
+                <>
+                  <li>
+                    <a
+                      className={activePage === "rides" ? "nav-item nav-item-active" : "nav-item"}
+                      href="/"
+                      aria-current={activePage === "rides" ? "page" : undefined}
+                      onClick={(e) => navigate("rides", e)}
+                    >
+                      Your Rides
+                    </a>
+                  </li>
+                  {role === "admin" && (
+                    <li>
+                      <a
+                        className={activePage === "admin" ? "nav-item nav-item-active" : "nav-item"}
+                        href="/admin"
+                        aria-current={activePage === "admin" ? "page" : undefined}
+                        onClick={(e) => navigate("admin", e)}
+                      >
+                        Admin
+                      </a>
+                    </li>
+                  )}
+                </>
+              )}
+            </ul>
+          </nav>
 
+          {!user ? (
+            <section className="home">
+              <p className="home-text">Hear and feel trains.</p>
+            </section>
+          ) : activePage === "admin" ? (
+            <section className="catalog">
+              <div className="catalog-bar">
+                <div className="catalog-heading">
+                  <h1>ADMIN</h1>
+                </div>
+              </div>
+              <p className="home-text">Admin tools will live here.</p>
+            </section>
+          ) : (
             <section className="catalog">
               <div className="catalog-bar">
                 <div className="catalog-heading">
@@ -310,8 +384,8 @@ export function App() {
                 </div>
               ) : null}
             </section>
-          </div>
-        )}
+          )}
+        </div>
       </main>
 
       <footer className="foot">

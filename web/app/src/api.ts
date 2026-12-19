@@ -1,6 +1,13 @@
 // Backend API client (docs/api.md). Calls go same-origin to /v1/... (rewritten to Cloud Run
 // by firebase.json in production and proxied by vite.config.ts in local dev).
 
+export type AccountRole = "member" | "admin";
+
+export interface RegisterResult {
+  created: boolean;
+  role: AccountRole;
+}
+
 export interface TrainInfo {
   trip_number: number | null;
   car_number: number | null;
@@ -82,8 +89,14 @@ async function apiFetch<T>(path: string, token: string, init?: RequestInit): Pro
   return body as T;
 }
 
-export function registerAccount(token: string): Promise<{created: boolean}> {
-  return apiFetch("/v1/account", token, {method: "POST"});
+export async function registerAccount(token: string): Promise<RegisterResult> {
+  const data = await apiFetch<{created: boolean; role?: string}>("/v1/account", token, {
+    method: "POST",
+  });
+  return {
+    created: Boolean(data.created),
+    role: data.role === "admin" ? "admin" : "member",
+  };
 }
 
 export async function listMeasurements(token: string): Promise<MeasurementRecord[]> {

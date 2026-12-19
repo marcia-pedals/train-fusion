@@ -36,6 +36,12 @@ DEVICE_SECRET = re.compile(r"[A-Za-z0-9_-]{32,128}")
 URL_LIFETIME = timedelta(hours=12)
 MAX_MEASUREMENT_BODY = 64 * 1024
 MAX_UPLOAD_BODY = 64 * 1024
+ROLES = ("member", "admin")
+
+
+def role_of(user: dict | None) -> Literal["member", "admin"]:
+    role = (user or {}).get("role")
+    return role if role in ROLES else "member"
 
 
 @dataclass
@@ -270,32 +276,41 @@ def create_app(deps: Deps | None = None) -> FastAPI:
 
     # -------------------------------------------------------------- account
 
+    @app.get("/v1/account")
+    def get_account(uid: str = Depends(account)):
+        user = docs.get(f"users/{uid}")
+        return {"uid": uid, "email": (user or {}).get("email"), "role": role_of(user)}
+
     @app.post("/v1/account")
     def register(claims: dict = Depends(token_claims)):
         uid = claims["sub"]
         now = deps.now()
 
-        def run(tx) -> str:
+        def run(tx) -> tuple[str, str]:
             user = tx.get(f"users/{uid}")
             if user is not None:
-                return "blocked" if user.get("blocked") else "exists"
+                if user.get("blocked"):
+                    return "blocked", role_of(user)
+                return "exists", role_of(user)
             counter = f"signups-{day(now)}"
             c = tx.get(f"counters/{counter}")
             n = c["count"] if c else 0
             if n >= s.signups_per_day:
-                return "full"
-            tx.set(f"users/{uid}", {"created_at": now, "email": claims.get("email"), "blocked": False})
+                return "full", "member"
+            tx.set(f"users/{uid}", {
+                "created_at": now, "email": claims.get("email"), "blocked": False, "role": "member",
+            })
             tx.set(f"counters/{counter}", {"count": n + 1})
-            return "created"
+            return "created", "member"
 
-        outcome = docs.run_transaction(run)
+        outcome, role = docs.run_transaction(run)
         if outcome == "blocked":
             raise ApiError(403, "blocked", "This account has been blocked.")
         if outcome == "exists":
-            return JSONResponse({"created": False}, status_code=200)
+            return JSONResponse({"created": False, "role": role}, status_code=200)
         if outcome == "created":
             log.info("registered a new account")
-            return JSONResponse({"created": True}, status_code=201)
+            return JSONResponse({"created": True, "role": role}, status_code=201)
         # full: undo the sign-in, which created the Identity Platform user
         try:
             deps.identity.delete_user(uid)
