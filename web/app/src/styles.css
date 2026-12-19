@@ -68,15 +68,9 @@ body {
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
   text-decoration: none;
   color: var(--ink);
   flex-shrink: 0;
-}
-
-.brand img {
-  display: block;
-  border: 1px solid var(--border);
 }
 
 .brand-name {

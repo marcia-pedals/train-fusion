@@ -258,7 +258,6 @@ export function App() {
       <header className="masthead">
         <div className="masthead-inner">
           <a className="brand" href="/">
-            <img src="/icon-192.png" alt="" width={22} height={22} />
             <span className="brand-name">TRAIN FUSION</span>
           </a>
 
