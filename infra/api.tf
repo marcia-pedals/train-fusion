@@ -205,19 +205,14 @@ resource "google_apikeys_key" "ios" {
 }
 
 # The web app's key for Identity Platform (sign-in and token refresh). Not a secret (it
-# ships in the web bundle), restricted to those two APIs, from the site and localhost.
+# ships in the web bundle), restricted to those two APIs. No HTTP referrer restriction:
+# browsers and OAuth redirects (e.g. Apple's form_post) can omit or change Referer, and
+# Identity Platform already enforces authorized_domains above.
 resource "google_apikeys_key" "web" {
   name         = "recorder-web"
   display_name = "Web app: Identity Platform"
 
   restrictions {
-    browser_key_restrictions {
-      allowed_referrers = [
-        "https://${local.hosting_site}.web.app/*",
-        "https://${local.hosting_site}.firebaseapp.com/*",
-        "http://localhost:*/*",
-      ]
-    }
     api_targets {
       service = "identitytoolkit.googleapis.com"
     }
