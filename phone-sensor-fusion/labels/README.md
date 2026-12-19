@@ -88,9 +88,16 @@ is never tested on a recording whose labels it was fitted to.
 
 `trace_tone.py` follows the tone by dynamic programming: the path through the spectrogram
 that collects the most line prominence (at the tone and at its 2.2× partial), is smooth in
-its second difference like a train's speed, and is at 0 Hz when the closing chime ends and
-again when the next opening chime starts. Below 250 Hz there is no evidence, and the path
-crosses that zone as a straight ramp.
+its second difference like a train's speed, and is at 0 Hz when the wheels start (else when
+the closing chime ends) and again when they stop (else when the next opening chime starts).
+Below 250 Hz there is no evidence, and the path crosses that zone as a straight ramp.
+
+Other tones in the car hold one frequency: a steady line near 490 Hz, and a pulsed series on
+~378 Hz (755 Hz is the one that matters, near cruising speed). Where one is louder than the
+motor's ridge, a path free to follow it dives onto it and runs along it. The tracer finds
+them per ride (lit at one frequency, a few Hz wide, through a good share of the legs, which
+the motor's ridge never is) and counts them as no evidence; the overlays mark them with
+dashed green lines.
 
 
 How good:
