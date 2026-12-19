@@ -103,12 +103,64 @@ def test_neither_device_nor_account_is_401(env):
 
 def test_register_is_idempotent(env):
     r = env.client.post("/v1/account", headers=env.headers("u1"))
-    assert r.status_code == 201 and r.json() == {"created": True}
+    assert r.status_code == 201 and r.json() == {"created": True, "role": "member"}
     r = env.client.post("/v1/account", headers=env.headers("u1"))
-    assert r.status_code == 200 and r.json() == {"created": False}
+    assert r.status_code == 200 and r.json() == {"created": False, "role": "member"}
     user = env.docs.get("users/u1")
-    assert user["email"] == "u1@example.com" and user["blocked"] is False
+    assert user["email"] == "u1@example.com" and user["blocked"] is False and user["role"] == "member"
     assert env.docs.get("counters/signups-2030-01-02") == {"count": 1}
+
+
+def test_account_roles(env):
+    env.register("u1")
+    r = env.client.get("/v1/account", headers=env.headers("u1"))
+    assert r.status_code == 200 and r.json() == {"uid": "u1", "email": "u1@example.com", "role": "member"}
+
+    env.docs.update("users/u1", {"role": "admin"})
+    assert env.client.post("/v1/account", headers=env.headers("u1")).json() == {"created": False, "role": "admin"}
+    assert env.client.get("/v1/account", headers=env.headers("u1")).json()["role"] == "admin"
+
+    # legacy user document without a role field defaults to member
+    env.docs.set("users/u2", {"created_at": env.clock(), "email": "u2@example.com", "blocked": False})
+    assert env.client.post("/v1/account", headers=env.headers("u2")).json() == {"created": False, "role": "member"}
+    assert env.client.get("/v1/account", headers=env.headers("u2")).json()["role"] == "member"
+
+
+def test_admin_rides(env):
+    env.register("u1")
+    env.register("u2")
+    env.docs.update("users/u1", {"role": "admin"})
+
+    # unauthenticated or non-admin is refused
+    assert env.client.get("/v1/admin/rides").status_code == 401
+    r = env.client.get("/v1/admin/rides", headers=env.headers("u2"))
+    assert r.status_code == 403 and r.json()["error"] == "forbidden"
+
+    # share one linked ride (u2) and one anonymous ride (OTHER_DEVICE)
+    assert put(env, uid="u2", device=DEVICE, rec=REC).status_code == 201
+    assert start(env, uid="u2", device=DEVICE, rec=REC).status_code == 201
+    assert put(env, uid=None, device=OTHER_DEVICE, rec=REC2).status_code == 201
+
+    r = env.client.get("/v1/admin/rides", headers=env.headers("u1"))
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["measurements"]) == 2
+    assert len(body["uploads"]) == 1
+
+    by_id = {m["id"]: m for m in body["measurements"]}
+    assert by_id[REC]["uid"] == "u2"
+    assert by_id[REC]["email"] == "u2@example.com"
+    assert len(by_id[REC]["device_id"]) == 16
+    assert by_id[REC2]["uid"] is None
+    assert by_id[REC2]["email"] is None
+    assert len(by_id[REC2]["device_id"]) == 16
+    assert by_id[REC]["device_id"] != by_id[REC2]["device_id"]
+
+    u = body["uploads"][0]
+    assert u["recording_id"] == REC
+    assert u["uid"] == "u2"
+    assert u["email"] == "u2@example.com"
+    assert u["device_id"] == by_id[REC]["device_id"]
 
 
 def test_signup_limit(small_env):
@@ -124,7 +176,7 @@ def test_signup_limit(small_env):
     assert env.deps.identity.deleted == ["u3"]
     assert env.docs.get("users/u3") is None
     # existing accounts still register fine
-    assert env.client.post("/v1/account", headers=env.headers("u1")).json() == {"created": False}
+    assert env.client.post("/v1/account", headers=env.headers("u1")).json() == {"created": False, "role": "member"}
     # the next UTC day
     env.clock.t += timedelta(hours=2)
     assert env.client.post("/v1/account", headers=env.headers("u3")).status_code == 201

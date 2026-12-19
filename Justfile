@@ -94,6 +94,40 @@ api-deploy:
     gcloud run services update api --project train-fusion --region us-west1 --image "$image"
     curl -fsS "$(tf api_url)/health" && echo " <- $(tf api_url)"
 
+# write web/app/.env.local (gitignored): the web Identity Platform API key and API proxy
+# target for local dev, from terraform's outputs.
+web-config:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    key=$(terraform -chdir=infra output -raw web_identity_api_key)
+    url=$(terraform -chdir=infra output -raw api_url)
+    printf '%s\n' \
+        "VITE_FIREBASE_API_KEY=$key" \
+        "VITE_FIREBASE_PROJECT_ID=train-fusion" \
+        "VITE_FIREBASE_AUTH_DOMAIN=train-fusion.firebaseapp.com" \
+        "VITE_API_TARGET=$url" \
+        > web/app/.env.local
+    echo "wrote web/app/.env.local (API proxy -> $url)"
+
+# web app dev server on http://localhost:3050 (proxies /v1 and /privacy to VITE_API_TARGET)
+web-dev:
+    cd web/app && npm install --no-audit --no-fund && npm run dev
+
+# web app unit tests and typecheck
+web-test:
+    cd web/app && npm run check && npm test
+
+# build web/app/ and deploy it to Firebase Hosting (https://train-fusion.web.app)
+web-deploy: web-config
+    #!/usr/bin/env bash
+    set -euo pipefail
+    (cd web/app && npm install --no-audit --no-fund && npm run build)
+    if command -v firebase >/dev/null 2>&1; then
+        firebase deploy --only hosting
+    else
+        npx --yes firebase-tools deploy --only hosting
+    fi
+
 # backend/admin.py: what people asked to have deleted, in the bucket and Firestore
 # list pending deletion requests, then delete all of it if you type "delete"
 deletions:
@@ -102,6 +136,10 @@ deletions:
 # refuse an account: disable it in Identity Platform and mark it blocked in the API
 block-account uid:
     python backend/admin.py block {{uid}}
+
+# set an account's role (`member` or `admin`); account may be a uid or email address
+set-role account role:
+    python backend/admin.py set-role {{account}} {{role}}
 
 # phone recordings: download new ones from the bucket's raw/, sync labels/ both ways, in
 # ~/data/train-fusion/recordings, shared by every worktree (phone-sensor-fusion/common/sync.py);

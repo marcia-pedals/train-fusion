@@ -26,12 +26,16 @@ the next one.
 
 ## Account
 
+### `GET /v1/account`
+
+Auth: account. Returns `200 {"uid": "...", "email": "..." | null, "role": "member" | "admin"}`.
+
 ### `POST /v1/account`: register
 
 Auth: account token (registration not needed, obviously). Idempotent.
 
-- already registered: `200 {"created": false}`;
-- new, under today's signup limit (24): stores the user, `201 {"created": true}`;
+- already registered: `200 {"created": false, "role": "member" | "admin"}`;
+- new, under today's signup limit (24): stores the user with role `member`, `201 {"created": true, "role": "member"}`;
 - new, over the limit: deletes the Identity Platform user that the sign-in just created,
   and `429 signups_full` with `retry_after_s`.
 
@@ -170,6 +174,17 @@ the account, not already marked, for deletion, and records a deletion request fo
 developer (`just deletions`). Query `recording_id=<id>`: only that recording's uploads.
 `200 {"requested": n}` (0 if there was nothing).
 
+## Admin
+
+### `GET /v1/admin/rides`
+
+Auth: account with role `admin` (non-admin: `403 forbidden`). Lists all measurements and
+uploads across every account and device, newest first:
+
+`200 {"measurements": [...as GET /v1/measurements, plus "uid", "email", "device_id"...], "uploads": [...as GET /v1/uploads, plus "uid", "email", "device_id"...]}`
+
+`device_id` is the first 16 hex characters of `device_hash` (matching measurement document ids).
+
 ## Pages
 
 - `GET /auth/email-link`: where an emailed sign-in link lands. The link goes through
@@ -183,7 +198,7 @@ developer (`just deletions`). Query `recording_id=<id>`: only that recording's u
 
 | Collection | Document | Fields |
 |---|---|---|
-| `users` | `<uid>` | `created_at`, `email`, `blocked` |
+| `users` | `<uid>` | `created_at`, `email`, `blocked`, `role` (`member` / `admin`) |
 | `measurements` | `<ride_id>-<first 16 of device_hash>` | the body, `ride_id`, `device_hash`, `uid` (or null), `shared_at`, `deletion_requested_at` |
 | `uploads` | `<upload_id>` | `recording_id`, `uid` (or null), `device_hash`, `files` [{name, size, content_type}], `total_bytes`, `status`, `created_at`, `completed_at`, `deletion_requested_at` |
 | `deletion_requests` | auto id | `requested_at`, `reason` (`requested` / `account_deleted`), `uid`, `device_hash`, `upload_ids`, `measurement_ids`, `done_at` |

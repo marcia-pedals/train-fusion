@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.6"
+  required_version = ">= 1.7"
 
   # Created once by hand (it can't manage itself): see docs/deploy.md.
   backend "gcs" {

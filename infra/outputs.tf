@@ -44,6 +44,12 @@ output "identity_api_key" {
   sensitive   = true
 }
 
+output "web_identity_api_key" {
+  description = "The web app's Identity Platform API key (`just web-config`)."
+  value       = google_apikeys_key.web.key_string
+  sensitive   = true
+}
+
 output "google_ios_client_id" {
   value = var.google_ios_client_id
 }
