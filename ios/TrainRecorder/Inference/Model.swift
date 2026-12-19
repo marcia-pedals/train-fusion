@@ -195,7 +195,7 @@ struct Belief: Sendable {
         let used: Bool  // whether the filter weighed it this second
         let range: ClosedRange<Double>  // what a bar of it spans
     }
-    var levels: [Level] = []  // low and high vibration, the rumble
+    var levels: [Level] = []  // the vibration (2..10 Hz), the rumble
 
     /// A line spectrum the filter weighed (dB over the floor, steady lines out) and where
     /// the comb expects its lines at the speed believed for the second it describes.

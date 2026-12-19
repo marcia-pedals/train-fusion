@@ -293,7 +293,7 @@ final class InferenceEngine {
         return (model.v[nSt + i], rel[i])
     }
 
-    /// The vibration levels and the rumble of second `f`, and what the belief `alpha`
+    /// The vibration level and the rumble of second `f`, and what the belief `alpha`
     /// expects of each. `rumble`: the rumble's gain offset, if it is being weighed.
     private func levels(_ f: Frame, alpha: [Double], rumble: Double?, resting: Bool) -> [Belief.Level] {
         func level(_ name: String, _ key: String, _ x: Double, offset: Double?, used: Bool) -> Belief.Level? {
@@ -308,8 +308,7 @@ final class InferenceEngine {
                                 range: (lo + offset - 8)...(hi + offset + 8))
         }
         return [
-            level("Low", "vib_low_resting", Double(f.vibDb[0]), offset: 0, used: resting),
-            level("High", "vib_high_resting", Double(f.vibDb[1]), offset: 0, used: resting),
+            level("Vibration", "vib", Double(f.vibDb), offset: 0, used: resting),
             level("Rumble", "rumble", Double(f.rumbleDb), offset: rumble, used: rumble != nil),
         ].compactMap { $0 }
     }
@@ -317,9 +316,7 @@ final class InferenceEngine {
     /// The spectrum bins where a comb expects its lines at `speed` (m/s, moving).
     fileprivate func combLines(_ c: Model.Comb, speed: Double) -> [Double] {
         let v = min(max(Int((speed / model.dv).rounded()) - 1, 0), nV - 1)
-        var bins = c.partials.map { $0.bin[v] }
-        for j in c.joints ?? [] { bins += [j.bin1[v], j.bin2[v]] }
-        return bins.filter { $0 >= 0 }.map(Double.init)
+        return c.partials.map { $0.bin[v] }.filter { $0 >= 0 }.map(Double.init)
     }
 
     /// Everything about a second that doesn't wait for the accelerometer spectrum.

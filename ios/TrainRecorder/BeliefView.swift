@@ -683,7 +683,7 @@ private struct AccelDialView: View {
 }
 
 /// What the sensors measure: the acceleration dial (once its tracker runs), and beside it
-/// the accelerometer's two vibration levels and the audio's rumble, each in a card; then the two line spectra the combs read: the motor tone's (audio)
+/// the accelerometer's vibration level and the audio's rumble, each in a card; then the two line spectra the combs read: the motor tone's (audio)
 /// and the wheel lines' (accelerometer).
 private struct SensorsCard: View {
     let belief: Belief
@@ -692,7 +692,7 @@ private struct SensorsCard: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            // three cards in a row: the dial, the accelerometer's levels, the audio's rumble
+            // three cards in a row: the dial, the accelerometer's level, the audio's rumble
             HStack(spacing: 8) {
                 Group {
                     if let dial = belief.accelDial {

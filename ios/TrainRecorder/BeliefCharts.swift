@@ -15,8 +15,7 @@ private func chartHeader(_ title: String, _ note: String? = nil) -> some View {
 
 // MARK: Belief tab
 
-/// P(state): the stop cycle's five states, then the three ways of moving (accelerating at
-/// part and at full traction together), one vertical bar each on a fixed scale of 0 to 1,
+/// P(state): the stop cycle's five states, then the three ways of moving, one vertical bar each on a fixed scale of 0 to 1,
 /// with the state's icon under it.
 struct StatesChart: View {
     let belief: Belief
@@ -31,14 +30,14 @@ struct StatesChart: View {
 
     private var states: [State] {
         let m = belief.modeP, r = belief.regimeP
-        guard m.count == 6, r.count == 4 else { return [] }
+        guard m.count == 6, r.count == 3 else { return [] }
         return [
             State(name: "Stopped", icon: "pause.fill", p: m[1], color: .teal),
             State(name: "Doors opening", icon: "arrow.left.and.line.vertical.and.arrow.right", p: m[2], color: .green),
             State(name: "Doors open", icon: "door.left.hand.open", p: m[3], color: .green),
             State(name: "Doors closing", icon: "arrow.right.and.line.vertical.and.arrow.left", p: m[4], color: .orange),
             State(name: "Doors closed", icon: "door.left.hand.closed", p: m[5], color: .teal),
-            State(name: "Accelerating", icon: "arrow.up.right", p: m[0] * (r[2] + r[3]), color: .green),
+            State(name: "Accelerating", icon: "arrow.up.right", p: m[0] * r[2], color: .green),
             State(name: "Cruising", icon: "arrow.right", p: m[0] * r[1], color: .blue),
             State(name: "Braking", icon: "arrow.down.right", p: m[0] * r[0], color: .red),
         ]
@@ -152,7 +151,7 @@ private func waitingText(_ text: String) -> some View {
 
 /// The latest second's level measurements as vertical bars (filled up to the reading),
 /// each with a line where the belief expects it and a band of one sd about that line. A
-/// bar the filter didn't weigh this second is greyed out (the vibration levels count only
+/// bar the filter didn't weigh this second is greyed out (the vibration level counts only
 /// while the phone rests; the rumble only once its offset has locked on, and then has no
 /// expectation before that).
 struct LevelBars: View {

@@ -191,10 +191,10 @@ samples, shown over the time each second is given. Each sample costs a few multi
 
 ### The other charts
 
-On the Sensors tab, beside the dial: the latest second's vibration levels (low and high
-band, from the accelerometer) and the rumble (from the audio), each a bar filled to its
+On the Sensors tab, beside the dial: the latest second's vibration level (2 to 10 Hz,
+from the accelerometer) and the rumble (from the audio), each a bar filled to its
 reading, with a dashed line where the belief expects it and a band of one sd about that.
-A bar the filter didn't weigh that second is greyed (the vibration levels count only while
+A bar the filter didn't weigh that second is greyed (the vibration level counts only while
 the phone rests; the rumble only once its offset has locked on). Under them, the two line
 spectra the combs read: Sound (the motor tone) and Vibrations (the wheel lines), drawn
 either raw (the power spectrum in dB) or cleaned (what the comb scores: over the local
