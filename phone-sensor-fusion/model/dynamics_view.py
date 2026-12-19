@@ -12,7 +12,6 @@ were fitted from.
       bandwidth     {"step", "regime"}: [regime][speed], the kernel sd each row was smoothed
                     with, m/s
       n             per regime: seconds behind its step table, switches seen out of it
-      split         the part / full traction mixture the regimes were labelled with
       points        {"v", "a", "regime"}: every labelled second used, its speed, its speed
                     change over the next second (m/s^2) and its regime
 
@@ -33,7 +32,7 @@ from model import fit, states
 
 def export(labels: list[FrameLabels], run: Path) -> None:
     d = fit.fit_dynamics(labels)
-    step_obs, _ = fit.dynamics_observations(labels, fit.regime_labels(d["split"]))
+    step_obs, _ = fit.dynamics_observations(labels)
     v_pts = np.concatenate([so[:, 0] for so in step_obs])
     a_pts = np.concatenate([so[:, 2] for so in step_obs])
     r_pts = np.concatenate([np.full(len(so), r, dtype=int) for r, so in enumerate(step_obs)])
@@ -41,7 +40,7 @@ def export(labels: list[FrameLabels], run: Path) -> None:
         "dv": states.DV, "max_step": d["max_step"], "a_coast": d["a_coast"], "regimes": list(states.REGIMES),
         "speeds": np.r_[0.0, states.V_MOVING].tolist(),
         "p_step": np.round(d["p_step"], 6).tolist(), "p_regime": d["p_regime"],
-        "bandwidth": {k: np.round(v, 3).tolist() for k, v in d["bandwidth"].items()}, "n": d["n"], "split": d["split"],
+        "bandwidth": {k: np.round(v, 3).tolist() for k, v in d["bandwidth"].items()}, "n": d["n"],
         "points": {"v": np.round(v_pts, 2).tolist(), "a": np.round(a_pts, 3).tolist(), "regime": r_pts.tolist()},
     }
     (run / "dynamics.json").write_text(json.dumps(out, separators=(",", ":")))

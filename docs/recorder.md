@@ -151,14 +151,15 @@ about 18 MB an hour.
 The model is the pipeline's, step for step: the train's acceleration is read in any phone
 state, from the accelerometer turned into a frame that the gyro keeps still, with a
 direction and a zero that the tracker finds as it goes; the yaw rate comes from the sideways
-acceleration that goes with it; and at each stop the compass heading of travel over the
-ride so far is set against the track's (`phone-sensor-fusion/model/README.md`). The
-rumble's level is relative to standing: each recording's gain offset (phones and pockets
-differ by several dB) is learnt from the first door chime on, from seconds that a filter
-run alongside without the rumble is sure of, and the rumble then weighs each step by how
-it changed (an AR(1) residual) rather than each second by its level. The wheel's 1×
-line and the bogie's wheelbase line, too close to tell apart at low speed, are scored
-together through one 2-D table. There is no barometer in it (the app still records one).
+acceleration that goes with it; and at each stop the compass heading of the direction the
+tracker believes, over the half minute the train arrived in, is set against the track's
+(`phone-sensor-fusion/model/README.md`). The phone's state (resting, held, handled) is the
+second's gyro level against two thresholds. The rumble's level is relative to standing:
+each recording's gain offset (phones and pockets differ by several dB) is learnt from the
+first door chime on, from seconds the filter is sure of, and the rumble then weighs each
+step by how it changed (an AR(1) residual) rather than each second by its level. The
+smoothing at each stop lets only the first door-open chime re-anchor the belief. There is
+no barometer in it (the app still records one).
 
 One thing the online version can't have as the offline pipeline does: the gyro's yaw rate
 while the phone rests is about the resting stretch's vertical and less its median, which

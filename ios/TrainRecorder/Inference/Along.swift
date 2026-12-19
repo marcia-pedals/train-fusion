@@ -179,6 +179,13 @@ struct AlongLive {
         return (-m / max(r, 1e-9), r > c["KNOWN"]!)
     }
 
+    /// The direction believed as a unit vector in the gyro frame, nil while not known
+    /// (model/along.py, Live.u_frame): what the station layer's compass reads.
+    var uFrame: SIMD3<Double>? {
+        let (u2, known) = u
+        return known ? u2.x * e1 + u2.y * e2 : nil
+    }
+
     /// The belief for showing (AccelDial). attitude: the phone's in the gyro frame at
     /// `time`, seconds into the recording.
     func dial(attitude: Quat, time: Double) -> AccelDial {
@@ -259,21 +266,15 @@ struct AlongLive {
                        wNone: Double, dq: Quat?, allDv: Bool) -> [Double] {
         var y = SIMD2(g * simd_dot(acc, e1), g * simd_dot(acc, e2))
         self.y = y
-        // the curve: how far u turns over this step, and with a resting phone the sideways
-        // acceleration that goes with it, taken out
-        let m = mean, r = simd_length(m)
-        let across = SIMD2(-m.y, m.x) / max(r, 1e-9)
-        let maxTurn = c["CROSS_MAX_TURN"]!
+        // the curve: with a resting phone, turn u with the phone's attitude in the frame and
+        // take out the sideways acceleration that goes with it, v x w (otherwise u follows
+        // curves only through its random walk)
         var turnU = 0.0
-        var other: [Bool]?
         if let dq {
             let then = quatRotate(dq, e1)
             turnU = atan2(simd_dot(then, e2), simd_dot(then, e1))
-            if r > c["KNOWN"]!, abs(turnU) < maxTurn { y -= (v * turnU) * across }
-        } else if v > c["CROSS_MIN_V"]!, r > c["SIGN_SURE"]!, axis > c["KNOWN"]! {
-            // the likelier end of the axis; the other turns the other way (below)
-            turnU = max(-maxTurn, min(maxTurn, simd_dot(y, across) / v))
-            other = (0..<dirs).map { n0[$0] * m.x + n1[$0] * m.y < 0 }
+            let m = mean, r = simd_length(m)
+            if r > c["KNOWN"]!, abs(turnU) < c["CROSS_MAX_TURN"]! { y -= (v * turnU) * SIMD2(-m.y, m.x) / r }
         }
 
         let (dvUse, dv2Use) = allDv ? (dv, dv2) : (dvReal, dv2Real)
@@ -377,14 +378,6 @@ struct AlongLive {
         let forget = c["SIGN_FORGET"]!
         for k in 0..<dirs { p[k] = (1 - forget) * q[k] + forget * q[(k + dirs / 2) % dirs] }
         if turnU != 0 {
-            if let other {
-                // the end of the axis taken for the back turns the other way
-                let bins = -2 * turnU / (2 * Double.pi / Double(dirs))
-                let k = Int(bins.rounded(.down)), frac = bins - bins.rounded(.down)
-                let moved = (0..<dirs).map { other[$0] ? p[$0] : 0 }
-                func at(_ i: Int) -> Double { moved[((i % dirs) + dirs) % dirs] }
-                for i in 0..<dirs { p[i] = (other[i] ? 0 : p[i]) + (1 - frac) * at(i - k) + frac * at(i - k - 1) }
-            }
             turned += turnU
             directions()
         }

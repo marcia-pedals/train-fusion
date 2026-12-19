@@ -11,7 +11,7 @@ struct Frame {
     var toneRaw: [Float] = []  // the audio's power spectrum (dB), averaged over the second: for display only
     var rumbleDb: Float = 0
     var accelSpec: [Float] = []  // accelerometer line spectrum
-    var vibDb: [Float] = [0, 0]
+    var vibDb: Float = 0  // |acceleration| level in 2..10 Hz, dB
     var gyroRms: Float = 0  // log10 rad/s
     var accMean = SIMD3<Double>()  // g
     var gyroMean = SIMD3<Double>()  // rad/s
@@ -92,8 +92,8 @@ final class FeatureExtractor {
     private var stillBias = SIMD3<Double>()
     private var mag: [Float] = []  // |accel|, aligned with accel.out
     private var firstMag: Float?
-    private var vib: [SOSFilter]
-    private var vibSum: [[Double]] = [[], []]
+    private var vib: SOSFilter
+    private var vibSum: [Double] = []
     private let accelSpec: SegmentSpectrum
     private var accDb: [Float], accMed: [Float], accSeg: [Float]
     /// The accelerometer's power spectrum (dB) behind the latest `makeAccelSpec`, before
@@ -123,7 +123,7 @@ final class FeatureExtractor {
         gyroStillMin = Int(model.motion["GYRO_STILL_MIN"]!)
         decimator = Decimator(taps: d.decimate_taps)
         rumble = SOSFilter(d.rumble_sos)
-        vib = d.vib_sos.map(SOSFilter.init)
+        vib = SOSFilter(d.vib_sos)
         chimeSpec = SegmentSpectrum(window: d.chime.window, nfft: d.chime.nwin, fs: Float(d.fs))
         toneSpec = SegmentSpectrum(window: d.tone.window, nfft: d.tone.nfft, fs: Float(d.fs))
         accelSpec = SegmentSpectrum(window: d.accel.window, nfft: d.accel.nfft, fs: 100)
@@ -187,11 +187,9 @@ final class FeatureExtractor {
             if firstMag == nil { firstMag = Float(m) }
             mag.append(Float(m))
             let k = accel.base + i
-            for b in 0..<2 {
-                let y = vib[b].step(m)
-                if k / 100 >= vibSum[b].count { vibSum[b].append(0) }
-                vibSum[b][k / 100] += y * y
-            }
+            let y = vib.step(m)
+            if k / 100 >= vibSum.count { vibSum.append(0) }
+            vibSum[k / 100] += y * y
         }
     }
 
@@ -233,7 +231,7 @@ final class FeatureExtractor {
             tone(n, audio, &f)
         }
         f.rumbleDb = Float(10 * log10(rumbleSum[n] / Double(fs) + 1e-16))
-        for b in 0..<2 { f.vibDb[b] = Float(10 * log10(vibSum[b][n] / 100 + 1e-16)) }
+        f.vibDb = Float(10 * log10(vibSum[n] / 100 + 1e-16))
 
         // the gyro frame (features/frames.py, gyro_frame): each accelerometer sample turned
         // back by the rotation integrated up to it

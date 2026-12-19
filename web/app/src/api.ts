@@ -1,0 +1,128 @@
+// Backend API client (docs/api.md). Calls go same-origin to /v1/... (rewritten to Cloud Run
+// by firebase.json in production and proxied by vite.config.ts in local dev).
+
+export type AccountRole = "member" | "admin";
+
+export interface RegisterResult {
+  created: boolean;
+  role: AccountRole;
+}
+
+export interface TrainInfo {
+  trip_number: number | null;
+  car_number: number | null;
+  car_position: "unspecified" | "upper" | "lower" | "vestibule";
+}
+
+export interface StopInfo {
+  station: string | null;
+  doors_opened_unix_s: number;
+  doors_closed_unix_s: number | null;
+}
+
+export interface MeasurementRecord {
+  id: string;
+  started_unix_s: number;
+  ended_unix_s: number | null;
+  app_version: string;
+  train: TrainInfo | null;
+  direction: string | null;
+  station_confidence: number | null;
+  stops: StopInfo[];
+  linked: boolean;
+  shared_at_unix_s: number | null;
+  deletion_requested: boolean;
+}
+
+export interface UploadRecord {
+  upload_id: string;
+  recording_id: string;
+  status: "pending" | "complete";
+  linked: boolean;
+  created_unix_s: number;
+  deletion_requested: boolean;
+}
+
+export interface OwnerFields {
+  uid: string | null;
+  email: string | null;
+  device_id: string | null;
+}
+
+export type AdminMeasurementRecord = MeasurementRecord & OwnerFields;
+export type AdminUploadRecord = UploadRecord & OwnerFields;
+
+export interface AdminRidesResponse {
+  measurements: AdminMeasurementRecord[];
+  uploads: AdminUploadRecord[];
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function apiFetch<T>(path: string, token: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+        ...init?.headers,
+      },
+    });
+  } catch {
+    throw new ApiError(0, "network", "Couldn't reach the server. Check your connection and try again.");
+  }
+
+  let body: Record<string, unknown> | null = null;
+  try {
+    body = (await response.json()) as Record<string, unknown>;
+  } catch {
+    body = null;
+  }
+
+  if (!response.ok) {
+    const code = typeof body?.error === "string" ? body.error : "http_error";
+    const message =
+      typeof body?.message === "string"
+        ? body.message
+        : `Request failed (HTTP ${response.status}).`;
+    throw new ApiError(response.status, code, message);
+  }
+
+  return body as T;
+}
+
+export async function registerAccount(token: string): Promise<RegisterResult> {
+  const data = await apiFetch<{created: boolean; role?: string}>("/v1/account", token, {
+    method: "POST",
+  });
+  return {
+    created: Boolean(data.created),
+    role: data.role === "admin" ? "admin" : "member",
+  };
+}
+
+export async function listMeasurements(token: string): Promise<MeasurementRecord[]> {
+  const data = await apiFetch<{measurements: MeasurementRecord[]}>("/v1/measurements", token);
+  return data.measurements;
+}
+
+export async function listUploads(token: string): Promise<UploadRecord[]> {
+  const data = await apiFetch<{uploads: UploadRecord[]}>("/v1/uploads", token);
+  return data.uploads;
+}
+
+export function listAdminRides(token: string): Promise<AdminRidesResponse> {
+  return apiFetch<AdminRidesResponse>("/v1/admin/rides", token);
+}

@@ -20,15 +20,18 @@ import simd
 /// (`AlongLive`) keeps a belief about. A second filter runs alongside without the
 /// acceleration (`blind`); the tracker learns from the speed changes the two agree on.
 ///
-/// The rumble is weighed by the gain offset `RumbleLive` learns as it goes, from a third
-/// filter without the rumble (`noRumble`), on each step (its AR(1) residual).
+/// The rumble is weighed by the gain offset `RumbleLive` learns as it goes from the
+/// filter's own belief, on each step (its AR(1) residual).
+///
+/// The phone's state is read off each second's gyro level against two thresholds.
 ///
 /// Stops and the station layer are model/stations.py's, run causally (`localise(causal=True)`):
 ///  - the first stop is when a door chime, opening or closing, has been heard for 1 s;
 ///    after it, each time the filter has had the train standing for 10 s after moving for
 ///    20 s;
 ///  - at each stop the filter's beliefs since the first stop are smoothed given
-///    everything up to then (a backward pass), and the station layer is run again over
+///    everything up to then (a backward pass, in which only the first door-open chime
+///    may re-anchor), and the station layer is run again over
 ///    all the stops so far on those speeds, with the yaw rate along each leg (the gyro's
 ///    where the phone rests, else the one the sideways acceleration implies) and the
 ///    compass heading of travel. Any stop may be false (not at a station).
@@ -64,10 +67,9 @@ final class InferenceEngine {
         var blind: [Double]  // the same filter without the acceleration
         var tracker: AlongLive?  // (not before the gyro frame can be used)
         var from: From?  // the second this belief is about; nil before the first
-        // the rumble's gain offset (nil: no rumble in the model), learnt from a filter
-        // without the rumble, from the first door chime heard on
+        // the rumble's gain offset (nil: no rumble in the model), learnt from the first
+        // door chime heard on
         var rumble: RumbleLive?
-        var noRumble: [Double]
         var seenChime = false
     }
 
@@ -75,6 +77,7 @@ final class InferenceEngine {
     private struct Step {
         var factor: [Float]?  // the acceleration's weight on each speed change (nil: none)
         var yawCross: Double?  // the yaw rate the sideways acceleration implied in the second stepped from
+        var uFrame: SIMD3<Double>?  // the direction of travel the tracker believes after the step, gyro frame (nil: not known)
         var reading: Double?  // m/s^2 along the track, where the direction is known
         var b: [Double]  // the emission likelihoods used, scaled to a maximum of 1 (the rumble's included)
         var ar: (y: Double, sd: Double)?  // the rumble's AR(1) observation on the step, if it weighed it
@@ -84,15 +87,14 @@ final class InferenceEngine {
     private struct Pending {
         let frame: Frame
         var lb: [Double]  // log emissions from everything prompt
-        let phone: [Double]
-        let phoneState: Int
+        let phoneState: Int  // resting, held, handled
         let toneRel: [Double]  // the motor tone's relative log-likelihood per speed
         let toneSteady: [Float]  // the audio line spectrum with its steady lines out
         let heard: Bool  // a door-open chime is heard: the step into this second may re-anchor
         let anyChime: Bool  // a door chime, opening or closing, is heard
         var from: From {
             From(accLive: frame.accLive, liveQ: frame.liveQ, turning: pow(10, Double(frame.gyroRms)),
-                 resting: phone[0] > 0.5, liveOK: frame.liveOK, rumbleDb: Double(frame.rumbleDb))
+                 resting: phoneState == 0, liveOK: frame.liveOK, rumbleDb: Double(frame.rumbleDb))
         }
     }
 
@@ -100,7 +102,7 @@ final class InferenceEngine {
     private struct Kept {
         let alpha: [Float]  // the filter's belief
         let b: [Float]  // the emission likelihoods, scaled to a maximum of 1
-        let heard: Bool  // for the step into this second
+        let heard: Bool  // for the step into this second, as the smoothing has it (the first door-open chime only)
         let factor: [Float]?  // the acceleration's weight on the step into this second
         let ar: (y: Double, sd: Double)?  // the rumble's AR(1) observation on the step into this second
     }
@@ -108,8 +110,8 @@ final class InferenceEngine {
     /// A settled second, from the start: what the station layer's measurements are made from.
     private struct Second {
         let accMean: SIMD3<Double>, gyroMean: SIMD3<Double>
-        let pRest: Double
-        let heading: TravelHeading.Second
+        let resting: Bool
+        var heading: TravelHeading.Second  // (its direction known once the next second is settled)
         var yawCross: Double?  // known once the next second is settled
     }
 
@@ -131,7 +133,6 @@ final class InferenceEngine {
     private let dmus: [Double], sDmu: [Int], mDmu: [Int]
     private var settled: Filter
     private var pending: [Pending] = []
-    private var phone = [1.0 / 3, 1.0 / 3, 1.0 / 3]
     private var lastPrepared: Pending?
     private var toneRecent: [Double] = []  // evidence over the last few seconds, for the status display
     private var wheelRecent: [Double?] = []
@@ -165,6 +166,7 @@ final class InferenceEngine {
     private var legs: [Double] = []
     private var openEdges: [Int] = [], closeEdges: [Int] = []  // leading edges of the door chimes (settled)
     private var openArmed = true, closeArmed = true
+    private var firstHeard: Int?  // the first second a door-open chime was heard in (settled)
     private var kept: [Kept] = []  // from the first stop on
     private var seconds: [Second] = []  // every settled second
     private var since = 0.0  // m since the latest stop, by the settled belief
@@ -218,7 +220,7 @@ final class InferenceEngine {
         } else {
             (dmus, sDmu, mDmu) = ([], [], [])
         }
-        settled = Filter(alpha: model.prior, blind: model.prior, rumble: rumble, noRumble: model.prior)
+        settled = Filter(alpha: model.prior, blind: model.prior, rumble: rumble)
         stationLayer = StationLayer(model: model, patterns: timetable?.patterns)
     }
 
@@ -253,7 +255,7 @@ final class InferenceEngine {
             ahead += travelled(now.alpha)
         }
         var b = summarise(now.alpha, second: frame.second)
-        b.phoneP = phone
+        b.phoneState = prepared.phoneState
         b.accelInUse = now.tracker?.u.known ?? false
         b.accelReading = b.accelInUse ? reading : nil
         b.accelDial = now.tracker?.dial(attitude: frame.liveQ, time: Double(frame.second) + 0.5)  // (liveQ: at the second's middle)
@@ -322,24 +324,9 @@ final class InferenceEngine {
 
     /// Everything about a second that doesn't wait for the accelerometer spectrum.
     private func prepare(_ f: Frame) -> Pending {
-        // phone state (forward filter on the gyro level)
-        let ph = model.phone
-        let q = ph.switch
-        var best = -Double.infinity
-        var ll = [0.0, 0.0, 0.0]
-        for s in 0..<3 {
-            let z = (Double(f.gyroRms) - ph.mean[s]) / ph.sd[s]
-            ll[s] = -0.5 * z * z - log(ph.sd[s])
-            best = max(best, ll[s])
-        }
-        let total = phone[0] + phone[1] + phone[2]
-        var next = [0.0, 0.0, 0.0], sum = 0.0
-        for s in 0..<3 {
-            next[s] = (phone[s] * (1 - q) + (total - phone[s]) * 0.5 * q) * exp(ll[s] - best)
-            sum += next[s]
-        }
-        phone = next.map { $0 / sum }
-        let state = phone.indices.max { phone[$0] < phone[$1] }!
+        // phone state (features/phone_state.py): the gyro level against two thresholds
+        let g = Double(f.gyroRms)
+        let state = g < model.phone.resting_max ? 0 : g < model.phone.held_max ? 1 : 2
 
         // emissions from the prompt measurements
         var lb = [Double](repeating: 0, count: n)
@@ -352,12 +339,8 @@ final class InferenceEngine {
         let toneSteady = toneHistory.removeSteady(f.toneSpec, model.steady["tone"]!)
         let toneRel = addComb(model.tone, toneSteady, &lb)
         // (the rumble is weighed in each step, by the gain offset learnt so far: advance)
-        if state == 0 {  // vibration levels: a resting phone only
-            for (b, name) in ["vib_low", "vib_high"].enumerated() {
-                if let v = model.level["\(name)_resting"] ?? nil { addLevel(v, Double(f.vibDb[b]), &lb) }
-            }
-        }
-        return Pending(frame: f, lb: lb, phone: phone, phoneState: state, toneRel: toneRel, toneSteady: toneSteady,
+        if state == 0, let v = model.level["vib"] ?? nil { addLevel(v, Double(f.vibDb), &lb) }  // a resting phone only
+        return Pending(frame: f, lb: lb, phoneState: state, toneRel: toneRel, toneSteady: toneSteady,
                        heard: Double(f.openChime) >= model.chime_edges[0],
                        anyChime: Double(f.openChime) >= model.chime_edges[0] || Double(f.closeChime) >= model.chime_edges[0])
     }
@@ -386,14 +369,14 @@ final class InferenceEngine {
         lastSettled = (t, b.speedMean, b.modeP[0])
         if t > 0 {
             seconds[t - 1].yawCross = step.yawCross
+            seconds[t - 1].heading.uFrame = step.uFrame
             if let u = settled.tracker?.u { lastTracked = (t - 1, u.u, u.known, step.yawCross) }
         }
         wheelRecent.append(wheelRel.map { evidence($0, at: b.speedMean) })
         if wheelRecent.count > Self.evidenceSpan { wheelRecent.removeFirst() }
         let f = p.frame
-        seconds.append(Second(accMean: f.accMean, gyroMean: f.gyroMean, pRest: p.phone[0],
-                              heading: .init(accLive: f.accLive, liveQ: f.liveQ, turning: p.from.turning,
-                                             attitude: f.attitude, magAccuracy: f.magAccuracy)))
+        seconds.append(Second(accMean: f.accMean, gyroMean: f.gyroMean, resting: p.phoneState == 0,
+                              heading: .init(liveQ: f.liveQ, attitude: f.attitude, magAccuracy: f.magAccuracy)))
 
         // stops (model/stations.py: start, stops_from)
         let stand = b.modeP[0] < 0.5
@@ -418,8 +401,13 @@ final class InferenceEngine {
                 leg = false
             }
         }
+        // the smoothing re-anchors only at the first door-open chime (within 20 s of the
+        // first second one is heard in: model/infer.py, _first_chime_only)
+        // (a chime in the very first second has no step into it)
+        if p.heard, t > 0, firstHeard == nil { firstHeard = t }
+        let heardSmooth = p.heard && t > 0 && t <= firstHeard! + 20
         if stop || !kept.isEmpty {
-            kept.append(Kept(alpha: settled.alpha.map { Float($0) }, b: step.b.map { Float($0) }, heard: p.heard,
+            kept.append(Kept(alpha: settled.alpha.map { Float($0) }, b: step.b.map { Float($0) }, heard: heardSmooth,
                              factor: step.factor, ar: step.ar))
         }
         if stop {
@@ -506,9 +494,9 @@ final class InferenceEngine {
                 (yaw[i], yawSd[i]) = (y, model.stations["YAW_CROSS_SD"]!)
             }
         }
-        let heading = options.heading ? TravelHeading.measure(seconds[base...].map(\.heading)[...], v: v, model: model) : nil
+        let heading = options.heading ? TravelHeading.measure(seconds[base...].map(\.heading)[...], model: model) : nil
         stationLayer.run(stops: stopTimes.map { $0 - base },
-                         .init(dist: dist, v: v, stand: stand, yaw: yaw, yawSd: yawSd, heading: heading))
+                         .init(dist: dist, v: v, yaw: yaw, yawSd: yawSd, heading: heading))
         if let leg = stationLayer.lastLeg { legs.append(leg) }
     }
 
@@ -522,9 +510,9 @@ final class InferenceEngine {
         var out = [Double?](repeating: nil, count: T)
         var t = 0
         while t < T {
-            guard seconds[t].pRest > 0.5 else { t += 1; continue }
+            guard seconds[t].resting else { t += 1; continue }
             var end = t
-            while end < T, seconds[end].pRest > 0.5 { end += 1 }
+            while end < T, seconds[end].resting { end += 1 }
             let (a, b) = (t + edge, end - edge)
             t = end
             guard b - a >= least else { continue }
@@ -552,9 +540,8 @@ final class InferenceEngine {
         guard let from = f.from else {  // the first second: the prior times its emissions
             f.alpha = normalised(zip(f.alpha, bBase).map { $0 * $1 })
             f.blind = f.alpha
-            f.noRumble = f.alpha
             f.seenChime = p.anyChime
-            if f.seenChime { f.rumble?.update(x, post: f.noRumble, v: model.v) }
+            if f.seenChime { f.rumble?.update(x, post: f.alpha, v: model.v) }
             return step
         }
         // the rumble, about the gain offset learnt so far: on the step (AR(1) residual) or
@@ -578,12 +565,13 @@ final class InferenceEngine {
             }
         }
         let b = step.b
-        let noRumble = f.noRumble
         let pr = model.p_reanchor, chime = model.open_chime_state
         guard options.accel, from.liveOK else {
-            f.alpha = normalised(weighed(f.alpha, b, heard: p.heard, sp: sp, mp: mp).a)
+            let (a, jumped) = weighed(f.alpha, b, heard: p.heard, sp: sp, mp: mp)
+            let total = a.reduce(0, +)
+            f.alpha = normalised(a)
             if options.accel { f.blind = normalised(weighed(f.blind, b, heard: p.heard, sp: sp, mp: mp).a) }
-            learnRumble(&f, noRumble, bBase, p, factor: nil)
+            learnRumble(&f, jumped: pr * jumped * b[chime] / total, p)
             return step
         }
         let to = p.from
@@ -656,6 +644,7 @@ final class InferenceEngine {
             if v > model.along["CROSS_MIN_V"]! { step.yawCross = -(y.x * before.u.y - y.y * before.u.x) / v }
         }
         step.factor = factor.map { Float($0) }
+        step.uFrame = f.tracker!.uFrame
 
         // this filter's step, weighed
         let (a, jumped) = weighed(f.alpha, b, heard: p.heard, factor: factor, sp: sp, mp: mp)
@@ -663,20 +652,16 @@ final class InferenceEngine {
         f.alpha = a.map { $0 / total }
         // the belief jumped: it wasn't following the train, and so neither was the direction
         if p.heard { f.tracker!.forget(pr * jumped * b[chime] / total) }
-        learnRumble(&f, noRumble, bBase, p, factor: factor)
+        learnRumble(&f, jumped: pr * jumped * b[chime] / total, p)
         return step
     }
 
-    /// The filter without the rumble takes the same step (the same weight from the
-    /// acceleration, if any), and the rumble's offset learns from where it then stands.
-    private func learnRumble(_ f: inout Filter, _ prev: [Double], _ bBase: [Double], _ p: Pending, factor: [Double]?) {
+    /// The rumble's offset forgets as much as the belief jumped (by a re-anchor from a
+    /// speed no train stops from), then learns from where the belief now stands.
+    private func learnRumble(_ f: inout Filter, jumped: Double, _ p: Pending) {
         guard f.rumble != nil else { return }
-        let (a, jumped) = weighed(prev, bBase, heard: p.heard, factor: factor, sp: sP, mp: mP)
-        let total = a.reduce(0, +)
-        guard total > 0 else { return }
-        f.noRumble = a.map { $0 / total }
-        if p.heard { f.rumble!.forget(model.p_reanchor * jumped * bBase[model.open_chime_state] / total) }
-        if f.seenChime { f.rumble!.update(Double(p.frame.rumbleDb), post: f.noRumble, v: model.v) }
+        if p.heard, jumped.isFinite { f.rumble!.forget(jumped) }
+        if f.seenChime { f.rumble!.update(Double(p.frame.rumbleDb), post: f.alpha, v: model.v) }
     }
 
     /// The transition's probabilities, between standing states and the rest, each weighed
@@ -815,12 +800,6 @@ final class InferenceEngine {
         for p in c.partials {
             let s = pooled(p.extra)
             for v in 0..<nV where p.bin[v] >= 0 { ll[v] += p.table[p.band[v]][bin(s[p.bin[v]], c.z_edges)] }
-        }
-        for j in c.joints ?? [] {  // two lines that collide, scored together
-            let s1 = pooled(j.extra1), s2 = pooled(j.extra2)
-            for v in 0..<nV where j.bin1[v] >= 0 && j.bin2[v] >= 0 {
-                ll[v] += j.table[j.band[v]][bin(s1[j.bin1[v]], j.z_edges)][bin(s2[j.bin2[v]], j.z_edges)]
-            }
         }
         let top = ll.max()!
         var mean = 0.0

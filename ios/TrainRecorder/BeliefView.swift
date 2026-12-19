@@ -87,14 +87,14 @@ private struct StatusCard: View {
     private var moving: Bool { belief.stops > 0 && mode == 0 }
 
     /// What the train is doing with its speed, the most likely of braking, coasting and
-    /// accelerating (at part or full traction alike), as an arrow.
+    /// accelerating, as an arrow.
     private var regime: (name: String, icon: String, color: Color)? {
         let p = belief.regimeP
-        guard p.count == 4 else { return nil }
+        guard p.count == 3 else { return nil }
         let options: [(name: String, icon: String, color: Color, p: Double)] = [
             ("Braking", "arrow.down.right", .red, p[0]),
             ("Coasting", "arrow.right", .blue, p[1]),
-            ("Accelerating", "arrow.up.right", .green, p[2] + p[3]),
+            ("Accelerating", "arrow.up.right", .green, p[2]),
         ]
         return options.max { $0.p < $1.p }.map { ($0.name, $0.icon, $0.color) }
     }

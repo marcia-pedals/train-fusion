@@ -91,3 +91,21 @@ def test_delete_does_everything():
 
     ok, text = run(d, bucket, "delete")
     assert ok and "Nothing to delete." in text
+
+
+def test_set_role():
+    d = MemoryDocs()
+    d.set("users/u1", {"email": "someone@example.com", "blocked": False, "role": "member"})
+
+    assert admin.set_role(d, "u1", "admin") == "u1"
+    assert d.get("users/u1")["role"] == "admin"
+
+    assert admin.set_role(d, "someone@example.com", "member") == "u1"
+    assert d.get("users/u1")["role"] == "member"
+
+    for bad_target in ("missing", "nobody@example.com"):
+        try:
+            admin.set_role(d, bad_target, "admin")
+            assert False, f"expected LookupError for {bad_target}"
+        except LookupError:
+            pass

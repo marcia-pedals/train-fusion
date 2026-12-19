@@ -244,9 +244,9 @@ def test_live_does_not_take_a_departure_for_tilt():
 
 
 def test_live_turns_the_direction_with_a_curve():
-    """A train pulls away, runs through a curve at a steady speed (nothing along the track
-    to read, only the sideways acceleration), and brakes: the direction has turned with
-    the track, so the braking is read at full size."""
+    """With a resting phone (`dq` giving the track's yaw rate), a train pulls away, runs
+    through a curve at a steady speed, and brakes: the direction turns with the track and
+    sideways acceleration is removed, so the braking is read at full size."""
     rng = np.random.default_rng(9)
     grid = np.round(np.arange(-1.5, 1.51, 0.1), 2)
     dv = np.r_[np.zeros(20), np.full(30, 0.8), np.zeros(60), np.full(30, -0.6)]
@@ -262,7 +262,9 @@ def test_live_turns_the_direction_with_a_curve():
         known = np.zeros(len(grid))
         if t < 50:
             known[np.argmin(np.abs(grid - dv[t]))] = 1.0
-        read[t] = grid[live.step(acc[t], 0.006, 0.0, v[t], known, float(t < 10), float(t >= 50)).argmax()]
+        # Rotation by +w[t] around +z matches th = 2.3 + cumsum(w) in the (x, y) plane
+        dq = np.array([0.0, 0.0, np.sin(w[t] / 2), np.cos(w[t] / 2)])
+        read[t] = grid[live.step(acc[t], 0.006, 0.0, v[t], known, float(t < 10), float(t >= 50), dq=dq).argmax()]
         if t == 109:  # turned with the track before any braking shows it
             assert (-live.u[0] @ np.array([live.e1, np.cross(live.up, live.e1)]))[:2] @ n[t] > 0.99
     assert np.abs(read[110:] - dv[110:]).max() <= 0.1 + 1e-9

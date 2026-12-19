@@ -191,10 +191,14 @@ which cuts those builds off.
 | | |
 |---|---|
 | `just api-deploy` | build `backend/` (Cloud Build) and deploy it |
+| `just web-config` | write `web/app/.env.local` (web Identity Platform key and dev proxy target) from terraform outputs |
+| `just web-dev` | run the web app locally at `http://localhost:3050` |
+| `just web-deploy` | build `web/app/` and deploy it to Firebase Hosting (`firebase.json`, `https://train-fusion.web.app`) |
 | `just tf apply` | change the service's settings (env vars in `api.tf`), scaling, IAM |
 | `gcloud run services logs tail api --region us-west1` | its logs (never tokens or device secrets) |
 | `just deletions` | pending deletion requests (recordings and Train Measurements); type `delete` to carry them all out |
 | `just block-account <uid>` | refuse an account |
+| `just set-role <uid-or-email> <member\|admin>` | set an account's role |
 | `just test` | includes the backend's tests (against in-memory fakes, no GCP) |
 
 **Deletion requests** (someone asked for their recordings or Train Measurements to be

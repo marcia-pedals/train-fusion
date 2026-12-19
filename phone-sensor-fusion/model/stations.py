@@ -18,15 +18,13 @@ This layer explains those with the map:
     yaw        the rotation rate about the vertical during the leg
                ~ N(direction x speed x track curvature at the position the leg hypothesis
                puts us, YAW_SD), a robust version, discounted for correlation
-  post-hoc compass update (recordings with fused attitude; any phone state): at each stop,
-  the travel direction is smoothed over the measurements since the first stop using a local
-  regression window (HEADING_AXIS_S) so curves resolve distinct departure and arrival
-  bearings. After the distance + yaw HMM, each stop's belief over (station, direction) is
-  updated once by Bayes' rule combining the departure heading (against the earlier station)
-  and arrival heading (against the current station), guarded by magnetometer accuracy
-  (MIN_MAG_ACCURACY), a 5-minute sliding-window gyro-frame drift check (HEADING_MAX_DRIFT),
-  and a bounded bad-compass floor (HEADING_P_BAD). Because heading stays outside the HMM,
-  it never votes on whether a stop was real or false.
+  post-hoc compass update (recordings with fused attitude; any phone state): turns Layer 1's
+  already-computed travel direction (`res.along.u` in hindsight, `res.live.u_frame` causally)
+  into true compass degrees (`features/motion.py`). After the distance + yaw HMM, each stop's
+  belief over (station, direction) is updated once by Bayes' rule using the arrival heading
+  at the stop, guarded by magnetometer accuracy (MIN_MAG_ACCURACY), a 5-minute sliding-window
+  gyro-frame drift check (HEADING_MAX_DRIFT), and a bounded bad-compass floor (HEADING_P_BAD).
+  Because heading stays outside the HMM, it never votes on whether a stop was real or false.
 
 Start: any station, either direction, equally likely. The forward pass gives, after every
 stop, the probability of each station using only the past, which is what a phone
@@ -62,8 +60,8 @@ import numpy as np
 from features import motion, phone_state
 from labels.frames import MOVING
 from maps import track as trackmod
-from model import along, hmm, patterns as patmod, states
-from model.infer import N_REFINE, Result
+from model import hmm, patterns as patmod, states
+from model.infer import Result
 from model.patterns import StopPattern
 from model.states import DT
 
@@ -101,9 +99,6 @@ YAW_CROSS_SD = 0.008  # rad/s: that yaw rate's error (7 mrad/s against the map, 
 MIN_MAG_ACCURACY = 1  # -1 uncalibrated, 0 low/unreliable, 1 medium, 2 high
 HEADING_MAX_DRIFT = 60.0  # degrees: max north drift in the gyro frame within HEADING_DRIFT_WINDOW_S
 HEADING_DRIFT_WINDOW_S = 300  # 5-minute causal sliding window
-HEADING_AXIS_S = 60.0  # local Gaussian window (s) for smoothing travel direction across departure and arrival
-HEADING_AXIS_STEP_S = 15  # centres (s) at which that local travel direction is fitted
-HEADING_MAX_SLOPE_SD = 0.25  # max standard error of the fitted acceleration slope for the axis to count as known
 HEADING_SD = 30.0  # degrees
 HEADING_OUTLIER = 0.02
 HEADING_P_BAD = 0.1  # prior probability that the compass is uninformative
@@ -183,82 +178,6 @@ def _bounded_heading_ratio(like: np.ndarray | None) -> np.ndarray | None:
     if like is None:
         return None
     return (1 - HEADING_P_BAD) * (like * np.exp(HEADING_VS_ANY)) + HEADING_P_BAD
-
-
-def _heading_leg_ratios(tr, h: np.ndarray | None, t_stop: np.ndarray, j: int,
-                        stand: np.ndarray | None, spans_k: list[int]):
-    """Precompute the station-grid bounded compass heading ratios for stop j, shared across
-    all stop patterns. Returns (L_first [n, 2] | None, leg_log_L: dict[k -> [n, n, 2] | None])
-    or None if no usable compass heading exists for stop j."""
-    if h is None:
-        return None
-    n = len(tr.stations)
-    tj = int(t_stop[j])
-    t_prev = int(t_stop[j - 1]) if j > 0 else max(tj - 15, 0)
-    arr_only = _station_heading_like(tr, _circ_mean_deg(h[max(tj - 30, t_prev):min(tj + 15, len(h))]))
-    L_first = _bounded_heading_ratio(arr_only)
-    if j == 0:
-        return (L_first, {}) if L_first is not None else None
-
-    any_used = L_first is not None
-    leg_log_L: dict[int, np.ndarray | None] = {}
-    for k in spans_k:
-        tk = int(t_stop[k])
-        like_arr = _station_heading_like(tr, _circ_mean_deg(h[max(tj - 30, tk):min(tj + 15, len(h))]))
-        if stand is not None:
-            mv = np.flatnonzero(~stand[tk:min(tj + 1, len(stand))])
-            t_dep = tk + int(mv[0]) if len(mv) else tk
-        else:
-            t_dep = tk
-        like_dep = _station_heading_like(tr, _circ_mean_deg(h[max(tk, t_dep - 5):min(t_dep + 30, tj + 1, len(h))]))
-        if like_dep is None and like_arr is None:
-            leg_log_L[k] = None
-            continue
-        any_used = True
-        log_L = np.empty((n, n, 2))
-        for d in range(2):
-            if like_dep is not None and like_arr is not None:
-                like_ab = np.sqrt(like_dep[:, d, None] * like_arr[None, :, d])
-            elif like_dep is not None:
-                like_ab = np.broadcast_to(like_dep[:, d, None], (n, n))
-            else:
-                like_ab = np.broadcast_to(like_arr[None, :, d], (n, n))
-            log_L[:, :, d] = np.log(_bounded_heading_ratio(like_ab))
-        leg_log_L[k] = log_L
-    if not any_used:
-        return None
-    return L_first, leg_log_L
-
-
-def _pattern_heading_ratio(pat: StopPattern, j: int, la_m: np.ndarray, logw_m: dict,
-                           l_head_j: np.ndarray, l_real: float, pre_h) -> np.ndarray | None:
-    """[k_m] effective bounded compass likelihood ratio at stop j for pattern `pat`."""
-    if pre_h is None:
-        return None
-    L_first, leg_log_L = pre_h
-    stops_idx = np.asarray(pat.stops, int)
-    k_m = len(stops_idx)
-    d = pat.direction
-    if j == 0:
-        return L_first[stops_idx, d] if L_first is not None else None
-
-    t_first = l_head_j + l_real - math.log(k_m)
-    if L_first is not None:
-        t_first = t_first + np.log(L_first[stops_idx, d])
-    terms = [t_first]
-    for k in range(j):
-        if (k, j) not in logw_m:
-            continue
-        log_L = leg_log_L.get(k)
-        if log_L is None:
-            w_ab = logw_m[k, j]
-        else:
-            w_ab = logw_m[k, j] + log_L[stops_idx[:, None], stops_idx[None, :], d]
-        terms.append(_lse(la_m[k, :, None] + w_ab, axis=0))
-    la_h = _lse(np.stack(terms), axis=0)
-    with np.errstate(invalid="ignore"):
-        diff = np.clip(la_h - la_m[j], -20.0, 20.0)
-    return np.where(np.isfinite(la_m[j]) & np.isfinite(la_h), np.exp(diff), 1.0)
 
 
 def _log_skip_matrix(k: int, p_skip: float) -> np.ndarray:
@@ -455,80 +374,35 @@ def _sliding_drift_exceeded(th: np.ndarray, window: int, max_drift: float) -> np
     return np.maximum.accumulate(span > max_drift)
 
 
-def _local_axis(h: np.ndarray, dv: np.ndarray, sd: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Local weighted regression of horizontal acceleration `h` [L, 2] on speed change `dv` [L]
-    in a Gaussian window of HEADING_AXIS_S: returns (slope [L, 2], slope_sd [L])."""
-    L = len(dv)
-    t = np.arange(L)
-    centres = np.arange(0, L + HEADING_AXIS_STEP_S, HEADING_AXIS_STEP_S)
-    X = np.c_[dv, np.ones(L)]
-    slopes = np.zeros((len(centres), 2))
-    slope_sds = np.zeros(len(centres))
-    w0 = (np.abs(dv) <= along.MAX_DV) / sd**2
-    for i, c in enumerate(centres):
-        w = np.exp(-0.5 * ((t - c) / HEADING_AXIS_S) ** 2) * w0
-        xtw = (X * w[:, None]).T
-        info = xtw @ X + 1e-9 * np.eye(2)
-        slopes[i] = np.linalg.solve(info, xtw @ h)[0]
-        det = info[0, 0] * info[1, 1] - info[0, 1] ** 2
-        slope_sds[i] = np.sqrt(max(info[1, 1] / max(det, 1e-18), 0.0))
-    return (np.stack([np.interp(t, centres, slopes[:, k]) for k in range(2)], axis=1),
-            np.interp(t, centres, slope_sds))
-
-
-def _smoothed_travel_heading(f: dict, v: np.ndarray, t0: int, M: int, causal: bool) -> np.ndarray | None:
-    """[M] travel compass heading smoothed over frames t0..M-1 using only inputs up to M-1."""
-    acc_key = "acc_live" if causal else "acc_frame"
-    gq_key = "live_q" if causal else "frame_q"
-    if M - t0 < 15:
-        return None
-    hz = motion.horizontal({"acc_frame": f[acc_key][t0:M]})
-    hs, turning = along.steps(hz["h"], 10.0 ** f["gyro_rms"][t0:M].astype(float))
-    turn = along.turned(f[gq_key][t0:M])
-    dv = np.r_[np.diff(v[t0:M]), 0.0] / DT
-    sd = np.hypot(along.ACCEL_SD, along.ACCEL_SD_PER_RAD_S * turning)
-    r = np.where(np.abs(dv) <= along.MAX_DV,
-                 along.ACCEL_SD**2 + (along.ZERO_SD_PER_RAD_S * turning) ** 2 + along.ZERO_DV_SD**2,
-                 1e6)
-    q = along.ZERO_WALK**2 + (along.ZERO_WALK_PER_RAD * turn) ** 2
-    zero = None
-    for _ in range(N_REFINE):
-        slope, slope_sd = _local_axis(hs if zero is None else hs - zero, dv, sd)
-        gain = np.linalg.norm(slope, axis=1)
-        u = -slope / np.maximum(gain, 1e-9)[:, None]
-        rest = hs + u * dv[:, None]
-        zero = np.stack([along.smooth_walk(rest[:, k], r, q) for k in range(2)], axis=1)
-    used = (gain >= along.MIN_GAIN) & (slope_sd <= HEADING_MAX_SLOPE_SD)
-    used[-1] = False
-    if not used.any():
-        return None
-    out = np.full(M, np.nan)
-    seg = motion.compass(f["att_q"][t0:M], f[gq_key][t0:M], hz["e1"], hz["e2"], u)
-    seg[~used] = np.nan
-    out[t0:M] = seg
-    return out
-
-
-def _heading_meas(f: dict, v: np.ndarray, t_stop: np.ndarray, causal: bool,
+def _heading_meas(res: Result, f: dict, t_stop: np.ndarray, causal: bool,
                   upto: int | None = None) -> np.ndarray | None:
-    """Compass heading [:upto] after smoothing travel direction since the first stop and
-    applying Layer 1 (mag_accuracy gate) and Layer 2 (causal 5-minute sliding-window
-    gyro-frame north-drift gate starting at the first stop, latched off once tripped), or
-    None if fused attitude / IMU is absent or no usable frames remain."""
-    acc_key = "acc_live" if causal else "acc_frame"
+    """Compass heading [:upto] directly from Layer 1's travel direction (`res.along.u` in
+    hindsight, `res.live.u_frame` causally), after applying Layer 1 (mag_accuracy gate) and
+    Layer 2 (causal 5-minute sliding-window gyro-frame north-drift gate starting at the first
+    stop, latched off once tripped), or None if fused attitude / travel direction is absent."""
     gq_key = "live_q" if causal else "frame_q"
-    if not (len(t_stop) and "att_q" in f and acc_key in f and gq_key in f and "gyro_rms" in f):
+    if not (len(t_stop) and "att_q" in f and gq_key in f):
         return None
-    M = len(v) if upto is None else min(int(upto), len(v))
+    T = len(res.v)
+    M = T if upto is None else min(int(upto), T)
     t0 = int(t_stop[0])
-    h = _smoothed_travel_heading(f, v, t0, M, causal)
-    if h is None:
+    if M <= t0:
         return None
+    if causal:
+        if res.live is None or res.live.u_frame is None:
+            return None
+        h = motion.compass_frame(f["att_q"][:M], f[gq_key][:M], res.live.u_frame[:M])
+    else:
+        if res.along is None or "acc_frame" not in f:
+            return None
+        hz = motion.horizontal(f)
+        h = motion.compass(f["att_q"][:M], f[gq_key][:M], hz["e1"][:M], hz["e2"][:M], res.along.u[:M])
+        h[~res.along.used[:M]] = np.nan
+    h[:t0] = np.nan
     if "mag_accuracy" in f:
         h[np.asarray(f["mag_accuracy"])[:M] < MIN_MAG_ACCURACY] = np.nan
-    if t0 < M:
-        th = motion.compass_drift(f["att_q"][:M], f[gq_key][:M])[t0:]
-        h[t0:][_sliding_drift_exceeded(th, HEADING_DRIFT_WINDOW_S, HEADING_MAX_DRIFT)] = np.nan
+    th = motion.compass_drift(f["att_q"][:M], f[gq_key][:M])[t0:]
+    h[t0:][_sliding_drift_exceeded(th, HEADING_DRIFT_WINDOW_S, HEADING_MAX_DRIFT)] = np.nan
     return h if np.isfinite(h).any() else None
 
 
@@ -549,7 +423,7 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE,
     # acceleration implies (model/along.py, Curves), which needs no resting phone
     yaw = yaw_sd = None
     if "yaw" in use:
-        yaw = motion.yaw_rate(f, res.phone[:, phone_state.RESTING])
+        yaw = motion.yaw_rate(f, (res.phone == phone_state.RESTING).astype(float))
         yaw_sd = np.full(len(yaw), YAW_SD)
         cross = res.yaw_cross_filt if causal else res.yaw_cross
         if cross is not None:
@@ -564,9 +438,9 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE,
     odometry = lambda v, stand: np.r_[0, np.cumsum(np.where(stand, 0.0, v) * DT)]
     if not causal:
         stand_full = standing(res, False)
-        meas["heading"] = _heading_meas(f, res.v, t_stop, False) if "heading" in use else None
+        meas["heading"] = _heading_meas(res, f, t_stop, False) if "heading" in use else None
         return _localise(tr, meas, use, t_stop, odometry(res.v, stand_full), res.v, p_false,
-                         stand=stand_full, patterns=pats)
+                         patterns=pats)
     runs = []
     prev_g = prev_b = None
     v = res.v_filt.copy()
@@ -580,14 +454,14 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE,
         s0 = t_conv + 1
         v[s0:tj + 1] = g[s0:] @ states.V
         stand[s0:tj + 1] = g[s0:, states.N_STOPPED:].sum(axis=1) < 0.5
-        meas_j = {**meas, "heading": _heading_meas(f, v, t_stop[:j + 1], True, upto=tj + 1) if "heading" in use else None}
+        meas_j = {**meas, "heading": _heading_meas(res, f, t_stop[:j + 1], True, upto=tj + 1) if "heading" in use else None}
         runs.append(_localise(tr, meas_j, use, t_stop[:j + 1], odometry(v, stand), v, p_false,
-                              stand=stand, full=(j == last_idx), span_cache=span_cache, valid_upto=t_conv,
+                              full=(j == last_idx), span_cache=span_cache, valid_upto=t_conv,
                               patterns=pats))
     if not runs:
         stand_c = standing(res, True)
         return _localise(tr, meas, use, t_stop, odometry(res.v_filt, stand_c), res.v_filt, p_false,
-                         stand=stand_c, patterns=pats)
+                         patterns=pats)
     last = runs[-1]
     return Localisation(t_stop=t_stop, leg_m=np.array([r.leg_m[-1] for r in runs[1:]]),
                         filt=np.array([r.filt[-1] for r in runs]), smooth=last.smooth,
@@ -618,7 +492,7 @@ def _mix_grid(log_priors: np.ndarray, patterns: tuple[StopPattern, ...],
     return _lse(stacked, axis=0)
 
 
-def _localise(tr, meas, use, t_stop, dist, v, p_false, stand: np.ndarray | None = None, full: bool = True,
+def _localise(tr, meas, use, t_stop, dist, v, p_false, full: bool = True,
               span_cache: dict | None = None, valid_upto: int = -1,
               patterns: tuple[StopPattern, ...] | list[StopPattern] | None = None) -> Localisation:
     """The layer over the stops t_stop, given the first layer's odometry and speed, as a
@@ -732,14 +606,12 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false, stand: np.ndarray | None 
 
         L_per_pat = None
         if use_heading:
-            spans_k = [k for k in range(j) if p_false > 0 or k == j - 1]
-            pre_h = _heading_leg_ratios(tr, meas["heading"], t_stop, j, stand, spans_k)
-            if pre_h is not None:
-                L_per_pat = [
-                    _pattern_heading_ratio(pats[m], j, la_list[m], pat_logw[m],
-                                           head_grid[j][pat_stops[m], pats[m].direction], l_real, pre_h)
-                    for m in range(M)
-                ]
+            tj = int(t_stop[j])
+            t_prev = int(t_stop[j - 1]) if j > 0 else max(tj - 15, 0)
+            arr_deg = _circ_mean_deg(meas["heading"][max(tj - 30, t_prev):min(tj + 15, len(meas["heading"]))])
+            L_arr = _bounded_heading_ratio(_station_heading_like(tr, arr_deg))
+            if L_arr is not None:
+                L_per_pat = [L_arr[pat_stops[m], pats[m].direction] for m in range(M)]
                 with np.errstate(divide="ignore"):
                     log_L_per = [np.log(L) for L in L_per_pat]
                 la_h_grid = _mix_grid(log_priors, pats, [la_list[m][j] + log_L_per[m] for m in range(M)], n)

@@ -34,7 +34,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from api.app import URL_LIFETIME  # noqa: E402
+from api.app import ROLES, URL_LIFETIME  # noqa: E402
 
 PROJECT = os.environ.get("GCP_PROJECT", "train-fusion")
 BUCKET = os.environ.get("RECORDINGS_BUCKET", "train-fusion-recordings")
@@ -313,10 +313,36 @@ def block(args) -> None:
     d = firestore()
     path = f"users/{args.uid}"
     if d.get(path) is None:
-        d.set(path, {"created_at": datetime.now(timezone.utc), "email": None, "blocked": True})
+        d.set(path, {"created_at": datetime.now(timezone.utc), "email": None, "blocked": True, "role": "member"})
     else:
         d.update(path, {"blocked": True})
     print(f"blocked {args.uid}: disabled in Identity Platform, and the API refuses it")
+
+
+def set_role(d, target: str, role: str) -> str:
+    """Set an account's role (`member` or `admin`). `target` may be a uid or an email address."""
+    if role not in ROLES:
+        raise ValueError(f"unknown role {role!r}; expected one of {', '.join(ROLES)}")
+    uid = target
+    if d.get(f"users/{uid}") is None:
+        matches = d.query("users", "email", target) if "@" in target else []
+        if len(matches) == 1:
+            uid = matches[0][0]
+        elif len(matches) > 1:
+            raise LookupError(f"multiple accounts match {target!r}; pass a uid instead")
+        else:
+            raise LookupError(f"no registered account found for {target!r}")
+    d.update(f"users/{uid}", {"role": role})
+    return uid
+
+
+def set_role_cmd(args) -> None:
+    try:
+        uid = set_role(firestore(), args.account, args.role)
+    except (ValueError, LookupError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)
+    print(f"set role of {uid} to {args.role}")
 
 
 def main() -> None:
@@ -327,6 +353,10 @@ def main() -> None:
     p = sub.add_parser("block", help="disable an account and mark it blocked")
     p.add_argument("uid")
     p.set_defaults(fn=block)
+    p = sub.add_parser("set-role", help="set an account's role (member or admin)")
+    p.add_argument("account", help="uid or email address")
+    p.add_argument("role", choices=ROLES)
+    p.set_defaults(fn=set_role_cmd)
     args = ap.parse_args()
     args.fn(args)
 

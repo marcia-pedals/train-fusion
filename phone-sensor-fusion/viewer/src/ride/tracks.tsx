@@ -43,7 +43,7 @@ export type GroupKey = keyof typeof GROUPS;
 /** Track sets to switch to in one click: the tracks they show (null: all). */
 export const PRESETS: {name: string; on: string[] | null}[] = [
   {name: "All", on: null},
-  {name: "Speed", on: ["comb-tone", "comb-wheel", "rumble", "rumble-ar", "rumble-offset", "vib-low", "vib-high", "speed-smooth"]},
+  {name: "Speed", on: ["comb-tone", "comb-wheel", "rumble", "rumble-ar", "rumble-offset", "vib", "speed-smooth"]},
   {name: "Stops", on: ["audio", "mode-label", "mode-filt", "mode-smooth", "mode-path"]},
 ];
 
@@ -199,8 +199,6 @@ export function useTracks(ride: Ride, tiles: RideTiles,
         },
       };
     };
-    const phoneCurve = (cs: {resting: LevelCurve | null; held: LevelCurve | null}) => (i: number) =>
-      s.phone[i] === 0 ? cs.resting : s.phone[i] === 1 ? cs.held : null;
 
     // ---- AR(1) rumble innovation: (x_t - off) - phi * (x_{t-1} - off) vs mu_t - phi * mu_{t-1} ----
     const rumbleArTrack = (x: (number | null)[], c: LevelCurve, off: number): Track => {
@@ -316,7 +314,7 @@ export function useTracks(ride: Ride, tiles: RideTiles,
     const modeSmoothTiles = makeStackTiles(s.mode_smooth, MODE_COLORS, 44);
     // standing, then the regimes in model/states.py's order, coloured as on the dynamics page
     const regimeShort = ["standing", ...(meta.regime_names ?? [])];
-    const regimeColors = [cssVar("--line-strong"), cssVar("--reg-0"), cssVar("--reg-1"), cssVar("--reg-3"), cssVar("--reg-2")];
+    const regimeColors = [cssVar("--line-strong"), cssVar("--reg-0"), cssVar("--reg-1"), cssVar("--reg-2")];
     const regimeLegend = <span className="legend-row">{regimeShort.map((name, k) => <Key key={name} color={regimeColors[k]} square>{name}</Key>)}</span>;
     const regimeStack = (key: string, name: string, short: string, ps: number[][]): Track => {
       const stackTiles = makeStackTiles(ps, regimeColors, 44);
@@ -362,8 +360,8 @@ export function useTracks(ride: Ride, tiles: RideTiles,
         ? [rumbleArTrack(meta.levels.rumble.x, meta.levels.rumble.curve, meta.levels.rumble.offset)] : []),
       ...(meta.levels.rumble.offset != null || meta.levels.rumble.offset_live
         ? [rumbleOffsetTrack(meta.levels.rumble.offset_live, meta.levels.rumble.offset)] : []),
-      levelTrack("vib-low", "Vibration 2–10 Hz", "Vib lo", meta.levels.vib_low.x, phoneCurve(meta.levels.vib_low.curves)),
-      levelTrack("vib-high", "Vibration 10–20 Hz", "Vib hi", meta.levels.vib_high.x, phoneCurve(meta.levels.vib_high.curves)),
+      ...(meta.levels.vib ? [levelTrack("vib", "Vibration 2–10 Hz", "Vib", meta.levels.vib.x,
+        (i) => (s.phone[i] === 0 ? meta.levels.vib!.curve : null))] : []),
       {key: "speed-filt", name: "Speed belief, filtered", short: "Filt", group: "belief", height: 120,
         value: (i) => <Interval mean={s.v_filt[i]} lo={s.v_filt_lo[i]} hi={s.v_filt_hi[i]} />,
         draw: (ctx, w, h, view) => { drawTiles(ctx, w, h, view, tiles.speedFilt, beliefBins); beliefAxis(ctx, w, h); }},

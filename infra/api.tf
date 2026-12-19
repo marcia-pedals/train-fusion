@@ -204,6 +204,26 @@ resource "google_apikeys_key" "ios" {
   depends_on = [google_project_service.api]
 }
 
+# The web app's key for Identity Platform (sign-in and token refresh). Not a secret (it
+# ships in the web bundle), restricted to those two APIs. No HTTP referrer restriction:
+# browsers and OAuth redirects (e.g. Apple's form_post) can omit or change Referer, and
+# Identity Platform already enforces authorized_domains above.
+resource "google_apikeys_key" "web" {
+  name         = "recorder-web"
+  display_name = "Web app: Identity Platform"
+
+  restrictions {
+    api_targets {
+      service = "identitytoolkit.googleapis.com"
+    }
+    api_targets {
+      service = "securetoken.googleapis.com"
+    }
+  }
+
+  depends_on = [google_project_service.api]
+}
+
 # ------------------------------------------------------------------ building (`just api-deploy`)
 
 resource "google_artifact_registry_repository" "api" {

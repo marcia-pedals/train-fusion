@@ -1,8 +1,7 @@
 // All fitted spectral combs (model/comb_view.py writes <run>/combs.json): audio motor tone,
-// resting accelerometer wheel & bogie, and held accelerometer wheel. Shows the full ratio
-// spectra, detected & chosen peaks, 2-D joint wheel/wheelbase tables, per-band evidence,
-// full LLR lookup tables, isotonic fits, and on-line vs detuned prominence distributions.
-// #/combs?run=<name>[&vs=<baseline>]; the newest run by default.
+// resting accelerometer wheel, and held accelerometer wheel. Shows the full ratio spectra,
+// detected & chosen peaks, per-band evidence, full LLR lookup tables, isotonic fits, and
+// on-line vs detuned prominence distributions. #/combs?run=<name>[&vs=<baseline>].
 import {useMemo, useState, type MouseEvent} from "react";
 import Nav, {WithRuns} from "../components/Nav";
 import {loadJson, useLoad} from "../lib/data";
@@ -35,40 +34,11 @@ interface CombPartial {
   mean_z_off: (number | null)[];
 }
 
-interface CombJoint {
-  index: number;
-  r1: number;
-  r2: number;
-  wavelength1_m: number;
-  wavelength2_m: number;
-  merged_ratio: number;
-  r_2x_ref: number;
-  loc_min_v: number;
-  height1_db: number;
-  height2_db: number;
-  prominence_db: number;
-  rs_hi: (number | null)[];
-  z_edges: number[];
-  n_frames: number;
-  band_counts: number[];
-  llr: number[][][];
-  raw_llr: number[][][];
-  p_on: number[][][];
-  p_off: number[][][];
-  mean_llr_on: number[];
-  mean_llr_off: number[];
-  mean_z1_on: (number | null)[];
-  mean_z2_on: (number | null)[];
-  mean_z1_off: (number | null)[];
-  mean_z2_off: (number | null)[];
-}
-
 interface CombConfig {
   ratio_range: [number, number];
   ratio_step: number;
   peak_prominence_db: number;
   max_partials: number;
-  joint_wheel_1x: boolean;
 }
 
 interface CombEntry {
@@ -83,40 +53,17 @@ interface CombEntry {
   ratio_spectrum: (number | null)[];
   detected_peaks: DetectedPeak[];
   partials: CombPartial[];
-  joints?: CombJoint[];
 }
 
 interface CombsData {
   z_edges: number[];
-  z2_edges?: number[];
   v_edges: number[];
   detune: number[];
   min_v: number;
   peak_min_v: number;
   smooth: number;
-  smooth_2d?: number;
   llr_clip: [number, number];
   combs: CombEntry[];
-}
-
-type SelectedItem = {kind: "partial"; idx: number} | {kind: "joint"; idx: number};
-
-interface UnifiedRow {
-  sel: SelectedItem;
-  sortRatio: number;
-  color: string;
-  label: string;
-  shortLabel: string;
-  wavelength: string;
-  combine: string;
-  isJoint: boolean;
-  nFrames: number;
-  bandCounts: number[];
-  peakStr: string;
-  promDb: number;
-  minLlr: number;
-  maxLlr: number;
-  meanLlrOn: number[];
 }
 
 const SERIES_COLORS = [
@@ -173,59 +120,6 @@ function fmtWavelength(wl: number, source: "audio" | "accel"): string {
   return source === "audio" ? `${(wl * 100).toFixed(2)} cm` : `${wl.toFixed(3)} m`;
 }
 
-function sameSel(a: SelectedItem, b: SelectedItem): boolean {
-  return a.kind === b.kind && a.idx === b.idx;
-}
-
-/** Build ordered list of both 1-D partials and 2-D joint pairs for a comb. */
-function buildUnifiedRows(comb: CombEntry): UnifiedRow[] {
-  const rows: Omit<UnifiedRow, "color">[] = [];
-  for (let i = 0; i < comb.partials.length; i++) {
-    const p = comb.partials[i];
-    const flat = p.llr.flat();
-    rows.push({
-      sel: {kind: "partial", idx: i},
-      sortRatio: p.ratio,
-      label: fmtRatio(p.ratio, comb.source),
-      shortLabel: fmtRatio(p.ratio, comb.source),
-      wavelength: fmtWavelength(p.wavelength_m, comb.source),
-      combine: "1-D sum",
-      isJoint: false,
-      nFrames: p.n_frames,
-      bandCounts: p.band_counts,
-      peakStr: p.height_db.toFixed(2),
-      promDb: p.prominence_db,
-      minLlr: Math.min(...flat),
-      maxLlr: Math.max(...flat),
-      meanLlrOn: p.mean_llr_on,
-    });
-  }
-  const joints = comb.joints ?? [];
-  for (let i = 0; i < joints.length; i++) {
-    const j = joints[i];
-    const flat = j.llr.flat(2);
-    const nBins = j.z_edges.length + 1;
-    rows.push({
-      sel: {kind: "joint", idx: i},
-      sortRatio: j.r1,
-      label: `${fmtRatio(j.r1, comb.source)} + ${fmtRatio(j.r2, comb.source)}`,
-      shortLabel: `${j.r1.toFixed(3)}+${j.r2.toFixed(3)} (2-D)`,
-      wavelength: `${j.wavelength1_m.toFixed(3)} / ${j.wavelength2_m.toFixed(3)} m`,
-      combine: `joint 2-D (${nBins}×${nBins})`,
-      isJoint: true,
-      nFrames: j.n_frames,
-      bandCounts: j.band_counts,
-      peakStr: `${j.height1_db.toFixed(1)} / ${j.height2_db.toFixed(1)}`,
-      promDb: j.prominence_db,
-      minLlr: Math.min(...flat),
-      maxLlr: Math.max(...flat),
-      meanLlrOn: j.mean_llr_on,
-    });
-  }
-  rows.sort((a, b) => a.sortRatio - b.sortRatio);
-  return rows.map((r, i) => ({...r, color: SERIES_COLORS[i % SERIES_COLORS.length]}));
-}
-
 function llrCellBg(v: number, clip: [number, number]): string {
   if (Math.abs(v) < 0.005) return "transparent";
   if (v > 0) {
@@ -239,14 +133,6 @@ function llrCellBg(v: number, clip: [number, number]): string {
 function llrCellFg(v: number, clip: [number, number]): string | undefined {
   if (v > clip[1] * 0.55 || v < clip[0] * 0.7) return "#ffffff";
   return undefined;
-}
-
-function probCellBg(p: number, maxP: number, accent: boolean): string {
-  const t = Math.min(1, p / Math.max(maxP, 1e-4));
-  if (t < 0.01) return "transparent";
-  return accent
-    ? `rgba(47, 111, 223, ${(0.06 + 0.62 * Math.pow(t, 0.7)).toFixed(3)})`
-    : `rgba(120, 120, 115, ${(0.06 + 0.55 * Math.pow(t, 0.7)).toFixed(3)})`;
 }
 
 function nullablePath(
@@ -272,10 +158,9 @@ function nullablePath(
   return parts.join("");
 }
 
-/** Section 1: Summary table of the selected comb's fitted lines (1-D partials + 2-D joint pairs). */
+/** Section 1: Summary table of the selected comb's fitted partials. */
 function CombLinesTable({
   comb,
-  rows,
   vEdges,
   vsComb,
   vsName,
@@ -283,12 +168,11 @@ function CombLinesTable({
   onSelect,
 }: {
   comb: CombEntry;
-  rows: UnifiedRow[];
   vEdges: number[];
   vsComb: CombEntry | null;
   vsName: string | null;
-  selected: SelectedItem;
-  onSelect: (sel: SelectedItem) => void;
+  selected: number;
+  onSelect: (idx: number) => void;
 }) {
   const hiIdx = vEdges.findIndex((e) => e >= 10) + 1;
 
@@ -304,7 +188,6 @@ function CombLinesTable({
             <tr>
               <th className="left">Ratio (Hz / m·s⁻¹)</th>
               <th>Wavelength (1/r)</th>
-              <th className="left">Model</th>
               <th>Frames</th>
               <th>Active bands</th>
               <th>Peak (dB)</th>
@@ -315,32 +198,30 @@ function CombLinesTable({
             </tr>
           </thead>
           <tbody>
-            {rows.map((r, ri) => {
-              const active = r.bandCounts.filter((n) => n >= 30).length;
-              const hiVals = r.meanLlrOn.slice(hiIdx).filter((_, k) => r.bandCounts[hiIdx + k] >= 30);
+            {comb.partials.map((p, i) => {
+              const color = SERIES_COLORS[i % SERIES_COLORS.length];
+              const flat = p.llr.flat();
+              const active = p.band_counts.filter((n) => n >= 30).length;
+              const hiVals = p.mean_llr_on.slice(hiIdx).filter((_, k) => p.band_counts[hiIdx + k] >= 30);
               const meanHi = hiVals.length ? hiVals.reduce((a, b) => a + b, 0) / hiVals.length : 0;
-              const peakE = Math.max(...r.meanLlrOn);
-              const isSel = sameSel(r.sel, selected);
+              const peakE = Math.max(...p.mean_llr_on);
               return (
                 <tr
-                  key={ri}
-                  className={isSel ? "comb-row-sel" : undefined}
-                  onClick={() => onSelect(r.sel)}
+                  key={i}
+                  className={i === selected ? "comb-row-sel" : undefined}
+                  onClick={() => onSelect(i)}
                   style={{cursor: "pointer"}}
                 >
                   <td className="left">
-                    <span className="comb-dot" style={{background: r.color}} />
-                    <strong>{r.label}</strong>
+                    <span className="comb-dot" style={{background: color}} />
+                    <strong>{fmtRatio(p.ratio, comb.source)}</strong>
                   </td>
-                  <td>{r.wavelength}</td>
-                  <td className="left">
-                    <span className={`comb-badge${r.isJoint ? " or" : ""}`}>{r.combine}</span>
-                  </td>
-                  <td>{r.nFrames.toLocaleString()}</td>
-                  <td>{active} / {r.bandCounts.length}</td>
-                  <td>{r.peakStr}</td>
-                  <td>{r.promDb.toFixed(2)}</td>
-                  <td>{r.minLlr.toFixed(2)} .. +{r.maxLlr.toFixed(2)}</td>
+                  <td>{fmtWavelength(p.wavelength_m, comb.source)}</td>
+                  <td>{p.n_frames.toLocaleString()}</td>
+                  <td>{active} / {p.band_counts.length}</td>
+                  <td>{p.height_db.toFixed(2)}</td>
+                  <td>{p.prominence_db.toFixed(2)}</td>
+                  <td>{Math.min(...flat).toFixed(2)} .. +{Math.max(...flat).toFixed(2)}</td>
                   <td><strong>+{meanHi.toFixed(3)}</strong></td>
                   <td>+{peakE.toFixed(3)}</td>
                 </tr>
@@ -356,7 +237,7 @@ function CombLinesTable({
             <>
               <span className="comb-vs-title">Baseline ({vsName}):</span>
               <span className="comb-vs-item">
-                {buildUnifiedRows(vsComb).map((r) => r.shortLabel).join(", ")}
+                {vsComb.partials.map((p) => fmtRatio(p.ratio, vsComb.source)).join(", ")}
               </span>
             </>
           ) : (
@@ -370,23 +251,20 @@ function CombLinesTable({
   );
 }
 
-/** Section 2: Ratio spectrum with detected/selected peaks and optional high-speed curve for 2-D joint pairs. */
+/** Section 2: Ratio spectrum with detected and selected peaks. */
 function RatioSpectrumPlot({
   comb,
-  rows,
   width,
   selected,
   onSelect,
   onReadout,
 }: {
   comb: CombEntry;
-  rows: UnifiedRow[];
   width: number;
-  selected: SelectedItem;
-  onSelect: (sel: SelectedItem) => void;
+  selected: number;
+  onSelect: (idx: number) => void;
   onReadout: (msg: string) => void;
 }) {
-  const [zoomJoint, setZoomJoint] = useState(false);
   const [cursorR, setCursorR] = useState<number | null>(null);
 
   const M = {l: 50, r: 24, t: 28, b: 32};
@@ -394,29 +272,22 @@ function RatioSpectrumPlot({
   const plotW = width - M.l - M.r;
   const plotH = height - M.t - M.b;
 
-  const firstJoint = comb.joints?.[0] ?? null;
-  const useZoom = firstJoint != null && zoomJoint;
-  const xMin = useZoom && firstJoint ? Math.max(comb.config.ratio_range[0], firstJoint.r1 * 0.65) : comb.config.ratio_range[0];
-  const xMax = useZoom && firstJoint ? Math.min(comb.config.ratio_range[1], firstJoint.r1 * 1.65) : comb.config.ratio_range[1];
+  const [xMin, xMax] = comb.config.ratio_range;
 
   const {yMin, yMax} = useMemo(() => {
     let mn = 0;
     let mx = 2;
-    const scan = (arr: (number | null)[]) => {
-      for (let i = 0; i < comb.ratios_grid.length; i++) {
-        const r = comb.ratios_grid[i];
-        const v = arr[i];
-        if (r >= xMin && r <= xMax && v != null && isFinite(v)) {
-          mn = Math.min(mn, v);
-          mx = Math.max(mx, v);
-        }
+    for (let i = 0; i < comb.ratios_grid.length; i++) {
+      const r = comb.ratios_grid[i];
+      const v = comb.ratio_spectrum[i];
+      if (r >= xMin && r <= xMax && v != null && isFinite(v)) {
+        mn = Math.min(mn, v);
+        mx = Math.max(mx, v);
       }
-    };
-    scan(comb.ratio_spectrum);
-    if (firstJoint) scan(firstJoint.rs_hi);
+    }
     const pad = Math.max((mx - mn) * 0.12, 0.3);
     return {yMin: Math.floor((mn - pad * 0.5) * 2) / 2, yMax: mx + pad};
-  }, [comb, firstJoint, xMin, xMax]);
+  }, [comb, xMin, xMax]);
 
   const x = lin(xMin, xMax, M.l, width - M.r);
   const y = lin(yMin, yMax, height - M.b, M.t);
@@ -424,33 +295,25 @@ function RatioSpectrumPlot({
   const xStep = span > 20 ? 5 : span > 5 ? 1 : span > 0.6 ? 0.1 : 0.05;
   const yStep = yMax - yMin > 8 ? 2 : 1;
 
-  // Build marker list from unified rows (a joint row produces 2 markers linked to the same selection)
   const markers = useMemo(() => {
-    const out: {r: number; h: number; color: string; sel: SelectedItem; tag: string}[] = [];
-    for (const row of rows) {
-      if (row.sel.kind === "partial") {
-        const p = comb.partials[row.sel.idx];
-        out.push({r: p.ratio, h: p.height_db, color: row.color, sel: row.sel, tag: fmtRatio(p.ratio, comb.source)});
-      } else {
-        const j = (comb.joints ?? [])[row.sel.idx];
-        if (j) {
-          out.push({r: j.r1, h: j.height1_db, color: row.color, sel: row.sel, tag: fmtRatio(j.r1, comb.source)});
-          out.push({r: j.r2, h: j.height2_db, color: row.color, sel: row.sel, tag: fmtRatio(j.r2, comb.source)});
-        }
-      }
-    }
-    const vis = out
+    const vis = comb.partials
+      .map((p, idx) => ({
+        idx,
+        r: p.ratio,
+        h: p.height_db,
+        color: SERIES_COLORS[idx % SERIES_COLORS.length],
+        tag: fmtRatio(p.ratio, comb.source),
+        px: x(p.ratio),
+      }))
       .filter((m) => m.r >= xMin && m.r <= xMax)
-      .map((m) => ({...m, px: x(m.r)}))
       .sort((a, b) => a.px - b.px);
     const lastX = [-1e9, -1e9];
     return vis.map((m) => {
-      let rowIdx = 0;
-      if (m.px - lastX[0] < 54) rowIdx = 1;
+      const rowIdx = m.px - lastX[0] < 54 ? 1 : 0;
       lastX[rowIdx] = m.px;
       return {...m, rowIdx};
     });
-  }, [rows, comb, x, xMin, xMax]);
+  }, [comb, x, xMin, xMax]);
 
   const move = (e: MouseEvent<SVGSVGElement>) => {
     const box = e.currentTarget.getBoundingClientRect();
@@ -466,10 +329,6 @@ function RatioSpectrumPlot({
     const vAll = comb.ratio_spectrum[idx];
     let msg = `ratio = ${fmtRatio(rr, comb.source)} Hz/(m/s) · λ = ${fmtWavelength(1 / rr, comb.source)}`;
     if (vAll != null) msg += ` · ≥8 m/s = ${vAll.toFixed(2)} dB`;
-    if (firstJoint) {
-      const vh = firstJoint.rs_hi[idx];
-      if (vh != null) msg += ` · ≥${firstJoint.loc_min_v} m/s = ${vh.toFixed(2)} dB`;
-    }
     onReadout(msg);
   };
 
@@ -483,16 +342,6 @@ function RatioSpectrumPlot({
           Mean line prominence at f = ratio × v ({comb.n_fast_frames.toLocaleString()} frames ≥ 8 m/s;
           prominence ≥ {comb.config.peak_prominence_db} dB, max {comb.config.max_partials} peaks)
         </span>
-        {firstJoint && (
-          <div className="segmented comb-zoom" role="group" aria-label="Ratio zoom">
-            <button type="button" aria-pressed={!zoomJoint} onClick={() => setZoomJoint(false)}>
-              Full ({comb.config.ratio_range[0]}–{comb.config.ratio_range[1]})
-            </button>
-            <button type="button" aria-pressed={zoomJoint} onClick={() => setZoomJoint(true)}>
-              Zoom 1× pair
-            </button>
-          </div>
-        )}
       </div>
 
       <svg
@@ -529,26 +378,16 @@ function RatioSpectrumPlot({
         </text>
 
         <g clipPath="url(#comb-rs-clip)">
-          {/* High-speed curve used to locate the wheelbase peak without splitting rides */}
-          {firstJoint && (
-            <>
-              <path d={nullablePath(comb.ratios_grid, firstJoint.rs_hi, x, y, xMin, xMax)} className="comb-rs-split wb" />
-              {firstJoint.merged_ratio >= xMin && firstJoint.merged_ratio <= xMax && (
-                <line x1={x(firstJoint.merged_ratio)} x2={x(firstJoint.merged_ratio)} y1={M.t} y2={height - M.b} className="comb-merged-line" />
-              )}
-            </>
-          )}
-
           <path d={nullablePath(comb.ratios_grid, comb.ratio_spectrum, x, y, xMin, xMax)} className="comb-rs-main" />
 
           {unselectedPeaks.map((pk, i) => (
             <circle key={i} cx={x(pk.centroid)} cy={y(pk.height_db)} r={3.5} className="comb-peak-unselected" />
           ))}
 
-          {markers.map((m, i) => {
-            const isSel = sameSel(m.sel, selected);
+          {markers.map((m) => {
+            const isSel = m.idx === selected;
             return (
-              <g key={i} style={{cursor: "pointer"}} onClick={() => onSelect(m.sel)}>
+              <g key={m.idx} style={{cursor: "pointer"}} onClick={() => onSelect(m.idx)}>
                 <line x1={m.px} x2={m.px} y1={M.t} y2={height - M.b} style={{stroke: m.color}} className={`comb-pk-line${isSel ? " active" : ""}`} />
                 <circle cx={m.px} cy={y(m.h)} r={isSel ? 5.5 : 4} style={{fill: m.color}} className="comb-pk-dot" />
               </g>
@@ -556,17 +395,17 @@ function RatioSpectrumPlot({
           })}
         </g>
 
-        {markers.map((m, i) => {
-          const isSel = sameSel(m.sel, selected);
+        {markers.map((m) => {
+          const isSel = m.idx === selected;
           return (
             <text
-              key={i}
+              key={m.idx}
               x={m.px}
               y={11 + m.rowIdx * 12}
               textAnchor="middle"
               style={{fill: m.color, cursor: "pointer", fontWeight: isSel ? 700 : 550}}
               className="comb-pk-label"
-              onClick={() => onSelect(m.sel)}
+              onClick={() => onSelect(m.idx)}
             >
               {m.tag}
             </text>
@@ -580,18 +419,6 @@ function RatioSpectrumPlot({
 
       <div className="dyn-legend" style={{marginLeft: M.l}}>
         <span className="key"><span className="ln" style={{background: "var(--text)"}} />all {comb.phone} frames ≥ 8 m/s ({comb.n_fast_frames.toLocaleString()} f)</span>
-        {firstJoint && (
-          <>
-            <span className="key">
-              <span className="ln" style={{background: "var(--filt)"}} />
-              high-speed ≥ {firstJoint.loc_min_v} m/s (locates wheelbase {firstJoint.r2.toFixed(4)} beside r₂ₓ/2 = {firstJoint.r1.toFixed(4)})
-            </span>
-            <span className="key">
-              <span className="comb-dash-muted" />
-              merged peak ({firstJoint.merged_ratio.toFixed(4)})
-            </span>
-          </>
-        )}
         {unselectedPeaks.length > 0 && (
           <span className="key"><span className="comb-hollow-dot" />detected peak below top-{comb.config.max_partials}</span>
         )}
@@ -600,9 +427,9 @@ function RatioSpectrumPlot({
   );
 }
 
-/** Section 3: Expected LLR (information gain) by speed band for every line & joint pair. */
+/** Section 3: Expected LLR (information gain) by speed band for every partial. */
 function EvidenceBySpeedPlot({
-  rows,
+  comb,
   vLabels,
   width,
   selected,
@@ -610,39 +437,38 @@ function EvidenceBySpeedPlot({
   selectedBand,
   onBand,
 }: {
-  rows: UnifiedRow[];
+  comb: CombEntry;
   vLabels: string[];
   width: number;
-  selected: SelectedItem;
-  onSelect: (sel: SelectedItem) => void;
+  selected: number;
+  onSelect: (idx: number) => void;
   selectedBand: number;
   onBand: (b: number) => void;
 }) {
-  const M = {l: 50, r: 164, t: 14, b: 30};
+  const M = {l: 50, r: 120, t: 14, b: 30};
   const height = 215;
   const plotW = width - M.l - M.r;
   const plotH = height - M.t - M.b;
   const nb = vLabels.length;
   const x = (b: number) => M.l + ((b + 0.5) / nb) * plotW;
 
-  const yMax = Math.max(0.15, ...rows.flatMap((r) => r.meanLlrOn)) * 1.15;
+  const yMax = Math.max(0.15, ...comb.partials.flatMap((p) => p.mean_llr_on)) * 1.15;
   const y = lin(0, yMax, height - M.b, M.t);
   const yStep = yMax > 1.0 ? 0.5 : yMax > 0.4 ? 0.2 : 0.1;
 
   const endLabels = useMemo(() => {
-    const items = rows.map((r, i) => ({
+    const items = comb.partials.map((p, i) => ({
       i,
-      sel: r.sel,
-      y: y(r.meanLlrOn[nb - 1]),
-      text: r.shortLabel,
-      color: r.color,
+      y: y(p.mean_llr_on[nb - 1]),
+      text: fmtRatio(p.ratio, comb.source),
+      color: SERIES_COLORS[i % SERIES_COLORS.length],
     }));
     items.sort((a, b) => a.y - b.y);
     for (let k = 1; k < items.length; k++) {
       items[k] = {...items[k], y: Math.max(items[k].y, items[k - 1].y + 13)};
     }
     return items;
-  }, [rows, nb, y]);
+  }, [comb, nb, y]);
 
   return (
     <section className="dyn-section">
@@ -676,19 +502,20 @@ function EvidenceBySpeedPlot({
           nats / frame
         </text>
 
-        {rows.map((r, i) => {
-          const isSel = sameSel(r.sel, selected);
-          const d = r.meanLlrOn.map((v, b) => `${b ? "L" : "M"}${x(b).toFixed(1)},${y(v).toFixed(1)}`).join("");
+        {comb.partials.map((p, i) => {
+          const color = SERIES_COLORS[i % SERIES_COLORS.length];
+          const isSel = i === selected;
+          const d = p.mean_llr_on.map((v, b) => `${b ? "L" : "M"}${x(b).toFixed(1)},${y(v).toFixed(1)}`).join("");
           return (
-            <g key={i} style={{cursor: "pointer"}} onClick={() => onSelect(r.sel)}>
-              <path d={d} style={{stroke: r.color, strokeWidth: isSel ? 2.8 : 1.6, opacity: isSel ? 1 : 0.72}} className="mean" />
-              {r.meanLlrOn.map((v, b) => (
+            <g key={i} style={{cursor: "pointer"}} onClick={() => onSelect(i)}>
+              <path d={d} style={{stroke: color, strokeWidth: isSel ? 2.8 : 1.6, opacity: isSel ? 1 : 0.72}} className="mean" />
+              {p.mean_llr_on.map((v, b) => (
                 <circle
                   key={b}
                   cx={x(b)}
                   cy={y(v)}
                   r={isSel ? 3.5 : 2.3}
-                  style={{fill: r.bandCounts[b] < 30 ? "var(--surface)" : r.color, stroke: r.color, strokeWidth: 1.4}}
+                  style={{fill: p.band_counts[b] < 30 ? "var(--surface)" : color, stroke: color, strokeWidth: 1.4}}
                 />
               ))}
             </g>
@@ -702,8 +529,8 @@ function EvidenceBySpeedPlot({
             y={it.y}
             className="end-label"
             dominantBaseline="middle"
-            style={{cursor: "pointer", fontWeight: sameSel(it.sel, selected) ? 700 : 450}}
-            onClick={() => onSelect(it.sel)}
+            style={{cursor: "pointer", fontWeight: it.i === selected ? 700 : 450}}
+            onClick={() => onSelect(it.i)}
           >
             <tspan style={{fill: it.color}}>■</tspan> {it.text}
           </text>
@@ -713,96 +540,42 @@ function EvidenceBySpeedPlot({
   );
 }
 
-/** Section 4: Small-multiples overview cards of all LLR lookup tables (1-D partials + 2-D joint preview). */
+/** Section 4: Small-multiples overview cards of all LLR lookup tables. */
 function LlrHeatmapGrid({
   comb,
-  rows,
   vLabels,
   zLabels,
   clip,
   selected,
-  band,
   onSelect,
   onBand,
   onReadout,
 }: {
   comb: CombEntry;
-  rows: UnifiedRow[];
   vLabels: string[];
   zLabels: string[];
   clip: [number, number];
-  selected: SelectedItem;
-  band: number;
-  onSelect: (sel: SelectedItem) => void;
+  selected: number;
+  onSelect: (idx: number) => void;
   onBand: (b: number) => void;
   onReadout: (msg: string) => void;
 }) {
   return (
     <section className="dyn-section">
       <div className="comb-head">
-        <h2>LLR lookup tables — all {rows.length} entries</h2>
-        <span className="comb-sub">
-          1-D cards: speed band × prominence z (dB). 2-D joint card: z_wheel × z_wb at the selected speed band ({vLabels[band]} m/s). Click any card to inspect below
-        </span>
+        <h2>LLR lookup tables — all {comb.partials.length} partials</h2>
+        <span className="comb-sub">Speed band × prominence z (dB). Click any card to inspect below</span>
       </div>
 
       <div className="comb-card-grid">
-        {rows.map((row, ri) => {
-          const isSel = sameSel(row.sel, selected);
-          if (row.sel.kind === "joint") {
-            const j = (comb.joints ?? [])[row.sel.idx];
-            if (!j) return null;
-            const z2Labels = zBinLabels(j.z_edges);
-            const low = j.band_counts[band] < 30;
-            return (
-              <div key={ri} className={`comb-mini-card${isSel ? " active" : ""}`} onClick={() => onSelect(row.sel)}>
-                <div className="comb-mini-head">
-                  <span className="comb-dot" style={{background: row.color}} />
-                  <strong>{row.label}</strong>
-                  <span className="comb-badge or">2-D · {vLabels[band]} m/s</span>
-                  <span className="comb-mini-n">{j.band_counts[band]} f</span>
-                </div>
-                <div className="comb-mini-grid" onMouseLeave={() => onReadout("")}>
-                  {z2Labels.map((zl1, r1) => (
-                    <div
-                      key={r1}
-                      className={`comb-mini-row comb-mini-2d${low ? " low" : ""}`}
-                      style={{gridTemplateColumns: `38px repeat(${z2Labels.length}, 1fr)`}}
-                    >
-                      <span className="comb-mini-ylbl">{zl1}</span>
-                      {j.llr[band][r1].map((val, r2) => (
-                        <span
-                          key={r2}
-                          className="comb-mini-cell"
-                          style={{background: low ? "var(--surface-2)" : llrCellBg(val, clip)}}
-                          onMouseEnter={() => {
-                            const raw = j.raw_llr[band][r1][r2];
-                            onReadout(
-                              `joint (${j.r1.toFixed(4)}, ${j.r2.toFixed(4)}) · ${vLabels[band]} m/s · ` +
-                                `z_w ${zl1}, z_wb ${z2Labels[r2]} dB · LLR = ${val >= 0 ? "+" : ""}${val.toFixed(3)} ` +
-                                `(raw ${raw >= 0 ? "+" : ""}${raw.toFixed(2)}) · p_on=${(j.p_on[band][r1][r2] * 100).toFixed(2)}% vs p_off=${(j.p_off[band][r1][r2] * 100).toFixed(2)}%`,
-                            );
-                          }}
-                        />
-                      ))}
-                    </div>
-                  ))}
-                  <div className="comb-mini-axis">
-                    <span className="comb-mini-ylbl">w \ wb</span>
-                    {z2Labels.map((z, k) => <span key={k}>{z}</span>)}
-                  </div>
-                </div>
-              </div>
-            );
-          }
-
-          const p = comb.partials[row.sel.idx];
+        {comb.partials.map((p, i) => {
+          const color = SERIES_COLORS[i % SERIES_COLORS.length];
           return (
-            <div key={ri} className={`comb-mini-card${isSel ? " active" : ""}`} onClick={() => onSelect(row.sel)}>
+            <div key={i} className={`comb-mini-card${i === selected ? " active" : ""}`} onClick={() => onSelect(i)}>
               <div className="comb-mini-head">
-                <span className="comb-dot" style={{background: row.color}} />
-                <strong>{row.label}</strong>
-                <span className="comb-muted">({row.wavelength})</span>
+                <span className="comb-dot" style={{background: color}} />
+                <strong>{fmtRatio(p.ratio, comb.source)}</strong>
+                <span className="comb-muted">({fmtWavelength(p.wavelength_m, comb.source)})</span>
                 <span className="comb-mini-n">{p.n_frames.toLocaleString()} f</span>
               </div>
 
@@ -827,7 +600,7 @@ function LlrHeatmapGrid({
                           }}
                           onClick={(e) => {
                             e.stopPropagation();
-                            onSelect(row.sel);
+                            onSelect(i);
                             onBand(b);
                           }}
                         />
@@ -851,180 +624,7 @@ function LlrHeatmapGrid({
   );
 }
 
-/** Section 5A: Deep dive for a 2-D joint wheel/wheelbase pair across all 7 speed bands. */
-function JointDeepDive({
-  joint,
-  vLabels,
-  clip,
-  band,
-  onBand,
-  onReadout,
-}: {
-  joint: CombJoint;
-  vLabels: string[];
-  clip: [number, number];
-  band: number;
-  onBand: (b: number) => void;
-  onReadout: (msg: string) => void;
-}) {
-  const [rightView, setRightView] = useState<"raw" | "p_on" | "p_off">("raw");
-  const z2Labels = useMemo(() => zBinLabels(joint.z_edges), [joint.z_edges]);
-  const low = joint.band_counts[band] < 30;
-  const maxPon = Math.max(...joint.p_on[band].flat(), 1e-4);
-  const maxPoff = Math.max(...joint.p_off[band].flat(), 1e-4);
-
-  return (
-    <section className="dyn-section">
-      <div className="comb-head">
-        <h2>
-          Joint 2-D table: wheel {joint.r1.toFixed(4)} ({joint.wavelength1_m.toFixed(3)} m) × wheelbase {joint.r2.toFixed(4)} ({joint.wavelength2_m.toFixed(3)} m)
-        </h2>
-        <span className="comb-sub">
-          Fitted on all {joint.n_frames.toLocaleString()} moving frames without splitting rides — diagonal overlap at low speed avoids double-counting; top-right rewards both peaks together at high speed
-        </span>
-      </div>
-
-      <div className="comb-band-bar">
-        <span className="comb-muted">Speed band (m/s):</span>
-        <div className="segmented" role="group" aria-label="Speed band">
-          {vLabels.map((lbl, b) => (
-            <button key={b} type="button" aria-pressed={band === b} onClick={() => onBand(b)}>
-              {lbl}
-              <span className="comb-pill-n"> ({joint.band_counts[b]})</span>
-            </button>
-          ))}
-        </div>
-        <span className="comb-muted">
-          E_on = +{joint.mean_llr_on[band].toFixed(3)} · E_off = {joint.mean_llr_off[band].toFixed(3)} nats ·
-          mean z_w = {joint.mean_z1_on[band]?.toFixed(1) ?? "—"} dB · mean z_wb = {joint.mean_z2_on[band]?.toFixed(1) ?? "—"} dB
-        </span>
-      </div>
-
-      {/* All 7 speed bands small-multiples strip */}
-      <h3 className="comb-chart-title">Evolution across speed bands (click any band to inspect below)</h3>
-      <div className="comb-band-strip">
-        {vLabels.map((vl, b) => {
-          const bLow = joint.band_counts[b] < 30;
-          return (
-            <div
-              key={b}
-              className={`comb-strip-card${b === band ? " active" : ""}${bLow ? " low" : ""}`}
-              onClick={() => onBand(b)}
-            >
-              <div className="comb-strip-head">
-                <strong>{vl}</strong>
-                <span>+{joint.mean_llr_on[b].toFixed(2)}</span>
-              </div>
-              <div className="comb-strip-grid" style={{gridTemplateColumns: `repeat(${z2Labels.length}, 1fr)`}}>
-                {joint.llr[b].flat().map((v, k) => (
-                  <span key={k} className="comb-strip-cell" style={{background: bLow ? "var(--surface-2)" : llrCellBg(v, clip)}} />
-                ))}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Side-by-side exact 6x6 tables for the selected speed band */}
-      <div className="comb-2d-tables">
-        <div>
-          <h3 className="comb-chart-title">
-            Fitted 2-D isotonic LLR (nats) — {vLabels[band]} m/s
-            {low && <span className="comb-badge warn">zeroed (&lt; 30 frames)</span>}
-          </h3>
-          <div className="comb-table-wrap">
-            <table className="pair-table comb-num-table" onMouseLeave={() => onReadout("")}>
-              <thead>
-                <tr>
-                  <th className="left">z_wheel \ z_wb (dB)</th>
-                  {z2Labels.map((zl, c) => <th key={c}>{zl}</th>)}
-                </tr>
-              </thead>
-              <tbody>
-                {z2Labels.map((zl, r) => (
-                  <tr key={r} className={low ? "comb-row-low" : undefined}>
-                    <td className="left"><strong>{zl}</strong></td>
-                    {joint.llr[band][r].map((val, c) => (
-                      <td
-                        key={c}
-                        style={{
-                          background: low ? undefined : llrCellBg(val, clip),
-                          color: low ? undefined : llrCellFg(val, clip),
-                        }}
-                        onMouseEnter={() =>
-                          onReadout(
-                            `${vLabels[band]} m/s · z_wheel ${zl}, z_wb ${z2Labels[c]} dB · ` +
-                              `LLR = ${val >= 0 ? "+" : ""}${val.toFixed(3)} · raw = ${joint.raw_llr[band][r][c] >= 0 ? "+" : ""}${joint.raw_llr[band][r][c].toFixed(2)} · ` +
-                              `p_on = ${(joint.p_on[band][r][c] * 100).toFixed(2)}% vs p_off = ${(joint.p_off[band][r][c] * 100).toFixed(2)}%`,
-                          )
-                        }
-                      >
-                        {val === 0 ? "0" : (val > 0 ? `+${val.toFixed(2)}` : val.toFixed(2))}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div>
-          <div className="comb-2d-right-head">
-            <h3 className="comb-chart-title">
-              {rightView === "raw"
-                ? `Raw log(p_on / p_off) — ${vLabels[band]} m/s`
-                : rightView === "p_on"
-                  ? `On-line joint p_on(z_w, z_wb) (%) — ${vLabels[band]} m/s`
-                  : `Detuned null p_off(z_w, z_wb) (%) — ${vLabels[band]} m/s`}
-            </h3>
-            <div className="segmented" role="group" aria-label="2-D comparison view">
-              <button type="button" aria-pressed={rightView === "raw"} onClick={() => setRightView("raw")}>Raw LLR</button>
-              <button type="button" aria-pressed={rightView === "p_on"} onClick={() => setRightView("p_on")}>p_on (%)</button>
-              <button type="button" aria-pressed={rightView === "p_off"} onClick={() => setRightView("p_off")}>p_off (%)</button>
-            </div>
-          </div>
-          <div className="comb-table-wrap">
-            <table className="pair-table comb-num-table">
-              <thead>
-                <tr>
-                  <th className="left">z_wheel \ z_wb (dB)</th>
-                  {z2Labels.map((zl, c) => <th key={c}>{zl}</th>)}
-                </tr>
-              </thead>
-              <tbody>
-                {z2Labels.map((zl, r) => (
-                  <tr key={r}>
-                    <td className="left"><strong>{zl}</strong></td>
-                    {z2Labels.map((_, c) => {
-                      if (rightView === "raw") {
-                        const rv = joint.raw_llr[band][r][c];
-                        return (
-                          <td key={c} style={{background: llrCellBg(rv, clip), color: llrCellFg(rv, clip)}}>
-                            {rv >= 0 ? `+${rv.toFixed(2)}` : rv.toFixed(2)}
-                          </td>
-                        );
-                      }
-                      const pv = rightView === "p_on" ? joint.p_on[band][r][c] : joint.p_off[band][r][c];
-                      const mx = rightView === "p_on" ? maxPon : maxPoff;
-                      return (
-                        <td key={c} style={{background: probCellBg(pv, mx, rightView === "p_on")}}>
-                          {(pv * 100).toFixed(1)}%
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-/** Section 5B: Deep dive for a 1-D partial — isotonic LLR fit, p_on vs p_off histograms, and numeric table. */
+/** Section 5: Deep dive for one partial — isotonic LLR fit, p_on vs p_off histograms, and numeric table. */
 function PartialDeepDive({
   comb,
   partial,
@@ -1079,9 +679,7 @@ function PartialDeepDive({
         <h2>
           Partial detail: {fmtRatio(partial.ratio, comb.source)} Hz/(m/s) ({fmtWavelength(partial.wavelength_m, comb.source)})
         </h2>
-        <span className="comb-sub">
-          1-D standalone partial · {partial.n_frames.toLocaleString()} moving frames
-        </span>
+        <span className="comb-sub">{partial.n_frames.toLocaleString()} moving frames</span>
       </div>
 
       <div className="comb-band-bar">
@@ -1290,7 +888,7 @@ function Combs({runs}: {runs: RunMeta[]}) {
   const [ref, width] = useWidth<HTMLDivElement>();
 
   const [combKey, setCombKey] = useState<string>("wheel/resting");
-  const [selected, setSelected] = useState<SelectedItem>({kind: "joint", idx: 0});
+  const [selected, setSelected] = useState<number>(0);
   const [band, setBand] = useState<number>(6); // >=30 m/s default
   const [readout, setReadout] = useState<string>("");
 
@@ -1303,15 +901,7 @@ function Combs({runs}: {runs: RunMeta[]}) {
     return d.combs.find((c) => c.key === combKey) ?? d.combs[0];
   }, [d, combKey]);
 
-  const rows = useMemo(() => (activeComb ? buildUnifiedRows(activeComb) : []), [activeComb]);
-
-  const safeSel: SelectedItem = useMemo(() => {
-    if (!activeComb) return {kind: "partial", idx: 0};
-    if (selected.kind === "joint" && (activeComb.joints?.length ?? 0) > selected.idx) return selected;
-    if (selected.kind === "partial" && activeComb.partials.length > selected.idx) return selected;
-    if ((activeComb.joints?.length ?? 0) > 0) return {kind: "joint", idx: 0};
-    return {kind: "partial", idx: 0};
-  }, [activeComb, selected]);
+  const safeSel = activeComb && selected < activeComb.partials.length ? selected : 0;
 
   const vLabels = useMemo(() => (d ? vBandLabels(d.v_edges) : []), [d]);
   const zLabels = useMemo(() => (d ? zBinLabels(d.z_edges) : []), [d]);
@@ -1327,22 +917,19 @@ function Combs({runs}: {runs: RunMeta[]}) {
       <div className="toolbar">
         {d && (
           <div className="segmented" role="group" aria-label="Comb">
-            {d.combs.map((c) => {
-              const nEntries = c.partials.length + (c.joints?.length ?? 0);
-              return (
-                <button
-                  key={c.key}
-                  type="button"
-                  aria-pressed={activeComb?.key === c.key}
-                  onClick={() => {
-                    setCombKey(c.key);
-                    setSelected((c.joints?.length ?? 0) > 0 ? {kind: "joint", idx: 0} : {kind: "partial", idx: 0});
-                  }}
-                >
-                  {c.key} ({nEntries})
-                </button>
-              );
-            })}
+            {d.combs.map((c) => (
+              <button
+                key={c.key}
+                type="button"
+                aria-pressed={activeComb?.key === c.key}
+                onClick={() => {
+                  setCombKey(c.key);
+                  setSelected(0);
+                }}
+              >
+                {c.key} ({c.partials.length})
+              </button>
+            ))}
           </div>
         )}
         <span className="count comb-readout">
@@ -1358,11 +945,10 @@ function Combs({runs}: {runs: RunMeta[]}) {
         </div>
       )}
 
-      {d && activeComb && rows.length > 0 && (
+      {d && activeComb && activeComb.partials.length > 0 && (
         <>
           <CombLinesTable
             comb={activeComb}
-            rows={rows}
             vEdges={d.v_edges}
             vsComb={vsComb}
             vsName={vs}
@@ -1372,7 +958,6 @@ function Combs({runs}: {runs: RunMeta[]}) {
 
           <RatioSpectrumPlot
             comb={activeComb}
-            rows={rows}
             width={w}
             selected={safeSel}
             onSelect={setSelected}
@@ -1380,7 +965,7 @@ function Combs({runs}: {runs: RunMeta[]}) {
           />
 
           <EvidenceBySpeedPlot
-            rows={rows}
+            comb={activeComb}
             vLabels={vLabels}
             width={w}
             selected={safeSel}
@@ -1391,39 +976,26 @@ function Combs({runs}: {runs: RunMeta[]}) {
 
           <LlrHeatmapGrid
             comb={activeComb}
-            rows={rows}
             vLabels={vLabels}
             zLabels={zLabels}
             clip={d.llr_clip}
             selected={safeSel}
-            band={band}
             onSelect={setSelected}
             onBand={setBand}
             onReadout={setReadout}
           />
 
-          {safeSel.kind === "joint" && activeComb.joints?.[safeSel.idx] ? (
-            <JointDeepDive
-              joint={activeComb.joints[safeSel.idx]}
+          {activeComb.partials[safeSel] && (
+            <PartialDeepDive
+              comb={activeComb}
+              partial={activeComb.partials[safeSel]}
               vLabels={vLabels}
+              zLabels={zLabels}
               clip={d.llr_clip}
+              width={w}
               band={band}
               onBand={setBand}
-              onReadout={setReadout}
             />
-          ) : (
-            activeComb.partials[safeSel.idx] && (
-              <PartialDeepDive
-                comb={activeComb}
-                partial={activeComb.partials[safeSel.idx]}
-                vLabels={vLabels}
-                zLabels={zLabels}
-                clip={d.llr_clip}
-                width={w}
-                band={band}
-                onBand={setBand}
-              />
-            )
           )}
 
           <section className="dyn-section comb-footer">
@@ -1432,10 +1004,9 @@ function Combs({runs}: {runs: RunMeta[]}) {
               <span><strong>ratio_range</strong> {activeComb.config.ratio_range[0]}–{activeComb.config.ratio_range[1]} (step {activeComb.config.ratio_step})</span>
               <span><strong>peak_prominence</strong> {activeComb.config.peak_prominence_db} dB</span>
               <span><strong>max_partials</strong> {activeComb.config.max_partials}</span>
-              <span><strong>joint_wheel_1x</strong> {String(activeComb.config.joint_wheel_1x)}</span>
               <span><strong>min_v</strong> {d.min_v} m/s</span>
               <span><strong>peak_min_v</strong> {d.peak_min_v} m/s</span>
-              <span><strong>smooth</strong> {d.smooth} (1-D){d.smooth_2d != null ? ` / ${d.smooth_2d} (2-D)` : ""}</span>
+              <span><strong>smooth</strong> {d.smooth}</span>
               <span><strong>llr_clip</strong> [{d.llr_clip[0]}, +{d.llr_clip[1]}] nats</span>
               <span><strong>detune</strong> [{d.detune.join(", ")}]</span>
             </div>

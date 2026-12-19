@@ -36,6 +36,12 @@ DEVICE_SECRET = re.compile(r"[A-Za-z0-9_-]{32,128}")
 URL_LIFETIME = timedelta(hours=12)
 MAX_MEASUREMENT_BODY = 64 * 1024
 MAX_UPLOAD_BODY = 64 * 1024
+ROLES = ("member", "admin")
+
+
+def role_of(user: dict | None) -> Literal["member", "admin"]:
+    role = (user or {}).get("role")
+    return role if role in ROLES else "member"
 
 
 @dataclass
@@ -227,14 +233,17 @@ def create_app(deps: Deps | None = None) -> FastAPI:
         except InvalidToken:
             raise unauthenticated() from None
 
-    def registered(claims: dict) -> str:
+    def registered_user(claims: dict) -> tuple[str, dict]:
         uid = claims["sub"]
         user = docs.get(f"users/{uid}")
         if user is None:
             raise ApiError(403, "not_registered", "This account isn't registered. Sign in again.")
         if user.get("blocked"):
             raise ApiError(403, "blocked", "This account has been blocked.")
-        return uid
+        return uid, user
+
+    def registered(claims: dict) -> str:
+        return registered_user(claims)[0]
 
     def token_claims(request: Request) -> dict:
         claims = claims_of(request)
@@ -244,6 +253,12 @@ def create_app(deps: Deps | None = None) -> FastAPI:
 
     def account(request: Request) -> str:
         return registered(token_claims(request))
+
+    def admin_account(claims: dict = Depends(token_claims)) -> str:
+        uid, user = registered_user(claims)
+        if role_of(user) != "admin":
+            raise ApiError(403, "forbidden", "Admin access is required.")
+        return uid
 
     def optional_account(request: Request) -> str | None:
         claims = claims_of(request)
@@ -270,32 +285,41 @@ def create_app(deps: Deps | None = None) -> FastAPI:
 
     # -------------------------------------------------------------- account
 
+    @app.get("/v1/account")
+    def get_account(uid: str = Depends(account)):
+        user = docs.get(f"users/{uid}")
+        return {"uid": uid, "email": (user or {}).get("email"), "role": role_of(user)}
+
     @app.post("/v1/account")
     def register(claims: dict = Depends(token_claims)):
         uid = claims["sub"]
         now = deps.now()
 
-        def run(tx) -> str:
+        def run(tx) -> tuple[str, str]:
             user = tx.get(f"users/{uid}")
             if user is not None:
-                return "blocked" if user.get("blocked") else "exists"
+                if user.get("blocked"):
+                    return "blocked", role_of(user)
+                return "exists", role_of(user)
             counter = f"signups-{day(now)}"
             c = tx.get(f"counters/{counter}")
             n = c["count"] if c else 0
             if n >= s.signups_per_day:
-                return "full"
-            tx.set(f"users/{uid}", {"created_at": now, "email": claims.get("email"), "blocked": False})
+                return "full", "member"
+            tx.set(f"users/{uid}", {
+                "created_at": now, "email": claims.get("email"), "blocked": False, "role": "member",
+            })
             tx.set(f"counters/{counter}", {"count": n + 1})
-            return "created"
+            return "created", "member"
 
-        outcome = docs.run_transaction(run)
+        outcome, role = docs.run_transaction(run)
         if outcome == "blocked":
             raise ApiError(403, "blocked", "This account has been blocked.")
         if outcome == "exists":
-            return JSONResponse({"created": False}, status_code=200)
+            return JSONResponse({"created": False, "role": role}, status_code=200)
         if outcome == "created":
             log.info("registered a new account")
-            return JSONResponse({"created": True}, status_code=201)
+            return JSONResponse({"created": True, "role": role}, status_code=201)
         # full: undo the sign-in, which created the Identity Platform user
         try:
             deps.identity.delete_user(uid)
@@ -535,6 +559,50 @@ def create_app(deps: Deps | None = None) -> FastAPI:
         for measurement_id in measurement_ids:
             docs.update(f"measurements/{measurement_id}", {"deletion_requested_at": now})
         log.info("deletion request (%s) for %d uploads, %d measurements", reason, len(upload_ids), len(measurement_ids))
+
+    # -------------------------------------------------------------- admin
+
+    @app.get("/v1/admin/rides")
+    def admin_list_rides(_admin_uid: str = Depends(admin_account)):
+        emails = {uid: u.get("email") for uid, u in docs.query("users")}
+
+        measurements = []
+        for _, raw_doc in docs.query("measurements"):
+            d = dict(raw_doc)
+            device_hash = d.pop("device_hash", None)
+            uid = d.pop("uid", None)
+            shared = d.pop("shared_at", None)
+            deletion_requested = d.pop("deletion_requested_at", None) is not None
+            measurements.append({
+                "id": d.pop("ride_id"),
+                **d,
+                "linked": uid is not None,
+                "shared_at_unix_s": unix(shared),
+                "deletion_requested": deletion_requested,
+                "uid": uid,
+                "email": emails.get(uid) if uid else None,
+                "device_id": device_hash[:16] if device_hash else None,
+            })
+        measurements.sort(key=lambda r: (r.get("started_unix_s") or 0, r["id"]), reverse=True)
+
+        uploads = []
+        for upload_id, u in docs.query("uploads"):
+            device_hash = u.get("device_hash")
+            uid = u.get("uid")
+            uploads.append({
+                "upload_id": upload_id,
+                "recording_id": u["recording_id"],
+                "status": u["status"],
+                "linked": uid is not None,
+                "created_unix_s": unix(u["created_at"]),
+                "deletion_requested": u.get("deletion_requested_at") is not None,
+                "uid": uid,
+                "email": emails.get(uid) if uid else None,
+                "device_id": device_hash[:16] if device_hash else None,
+            })
+        uploads.sort(key=lambda r: (r["created_unix_s"], r["upload_id"]), reverse=True)
+
+        return {"measurements": measurements, "uploads": uploads}
 
     # -------------------------------------------------------------- pages
 

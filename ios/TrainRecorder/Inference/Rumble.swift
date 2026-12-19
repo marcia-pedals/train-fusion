@@ -3,8 +3,7 @@ import Foundation
 /// The rumble's gain offset, followed causally (model/emissions.py, RumbleLive). Phones and
 /// microphone modes differ by about 10 dB in level, and seats and pockets by several more,
 /// so the rumble is fitted relative to standing and each recording's offset is learnt as it
-/// goes: from seconds a filter without the rumble (so it can't confirm itself) is sure of,
-/// in a door cycle or cruising fast. Before it has locked on, the rumble says nothing.
+/// goes: from seconds the filter is sure of, in a door cycle or cruising fast. Before it has locked on, the rumble says nothing.
 ///
 /// With an AR(1) residual (`ar_phi` > 0) the rumble weighs the transitions instead of
 /// each second: `factors` gives that weight per edge of the transition matrix.
@@ -57,7 +56,7 @@ struct RumbleLive {
         return pow((1 - outlier) * exp(-0.5 * z * z) + outlier * floor, q.ar_weight!)
     }
 
-    /// Learn from second's reading `x`, given the belief `post` of the filter without the rumble.
+    /// Learn from second's reading `x`, given the filter's belief `post` about that second.
     mutating func update(_ x: Double, post: [Double], v: [Double]) {
         guard x.isFinite else { return }
         var inDoor = 0.0, speed = 0.0, m = 0.0, m2 = 0.0
