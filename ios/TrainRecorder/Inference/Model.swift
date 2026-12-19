@@ -133,6 +133,7 @@ struct Belief: Sendable {
         var opened: Int?  // the leading edge of the door-open chime, if one was heard
         var closed: Int?  // ... and of the door-close chime
         var station: String?  // in the most likely explanation of the stops so far; nil: not at a station
+        var left: Int? = nil  // when the train was first moving again after it; nil while still there
         var id: Int { at }
     }
 
@@ -180,6 +181,40 @@ struct Belief: Sendable {
     /// seconds. nil = that measurement isn't being read (wheel lines: phone being handled).
     var toneEvidence: Double?
     var wheelEvidence: Double?
+    /// P(speed = k dv), standing at k = 0 (with nothing moving that slowly).
+    var speedP: [Double] = []
+    var speedStep = 0.25  // m/s between entries of speedP
+    var speedMoving = 0.0  // m/s, mean speed given moving
+
+    /// A level measurement of the latest second (dB) and the level the belief expects.
+    struct Level: Sendable {
+        let name: String
+        let x: Double
+        let expected: Double?  // nil: no expectation (the rumble before its offset has locked on)
+        let sd: Double
+        let used: Bool  // whether the filter weighed it this second
+        let range: ClosedRange<Double>  // what a bar of it spans
+    }
+    var levels: [Level] = []  // the vibration (2..10 Hz), the rumble
+
+    /// A line spectrum the filter weighed (dB over the floor, steady lines out) and where
+    /// the comb expects its lines at the speed believed for the second it describes.
+    struct Spectrum: Sendable {
+        let second: Int
+        let db: [Float]
+        let raw: [Float]  // the power spectrum it was made from (dB), before the floor and the steady lines were taken out
+        let hzPerBin: Double
+        let lines: [Double]  // Hz
+        /// The lines at the speed the spectrum alone backs most (its comb's likelihood, no
+        /// prior), and how strongly: that likelihood's log over its average across speeds.
+        var ownLines: [Double] = []
+        var ownStrength = 0.0
+        let speed: Double  // m/s, given moving, that the lines are for
+        let moving: Double  // P(moving) in that second
+        let used: Bool  // false: not weighed (the wheel lines while the phone is handled)
+    }
+    var tone: Spectrum?
+    var wheel: Spectrum?
 }
 
 let modeNames = ["moving", "stopped, before doors", "door-open chime", "doors open", "door-close chime", "stopped, after doors"]

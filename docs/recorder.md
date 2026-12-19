@@ -135,8 +135,11 @@ an hour of when the ride started; with no `gtfs.json`, on a day the feed has no 
 for the sample ride, it weighs only the all-stations fallback either way. Once the position
 is confident, the app guesses which of those trips it is (`RideTimetable.trip`): among the
 trips of stop patterns not ruled out, those not scheduled to leave a stop more than 2.5
-minutes after its doors closed, the latest; the Trip tab then shows each door time against
-the schedule, and the stops still to come. Nothing else is shared with the Python code, on purpose (see
+minutes after its doors closed, the latest; the Trip tab then shows how far each departure
+was off the schedule, and the stops still to come. Each stop's departure is the start of
+the door-close chime and its dwell from the start of the door-open chime to that; where a
+chime wasn't heard, they are taken from when the train stood and moved instead, marked
+"?"; while the train is still there, they count up as if it left now. Nothing else is shared with the Python code, on purpose (see
 AGENTS.md).
 
 Cost: one second of data takes a few milliseconds to process, done once a second on a
@@ -185,6 +188,27 @@ sample on the latest belief's frame, smoothed over 0.3 s; the dial is drawn 30 t
 second. So the vectors are not what the model used (that is the belief's own reading, over
 two seconds and with the curve's part handled). A replay does the same from the recording's
 samples, shown over the time each second is given. Each sample costs a few multiplications.
+
+### The other charts
+
+On the Sensors tab, beside the dial: the latest second's vibration level (2 to 10 Hz,
+from the accelerometer) and the rumble (from the audio), each a bar filled to its
+reading, with a dashed line where the belief expects it and a band of one sd about that.
+A bar the filter didn't weigh that second is greyed (the vibration level counts only while
+the phone rests; the rumble only once its offset has locked on). Under them, the two line
+spectra the combs read: Sound (the motor tone) and Vibrations (the wheel lines), drawn
+either raw (the power spectrum in dB) or cleaned (what the comb scores: over the local
+floor, steady lines out), each 4 bins to a bar (their maximum). Dashed orange lines are
+where the comb expects its lines at the filter's speed for the second the spectrum
+describes (the Vibrations one is ~3 s behind; none while the train more likely stands);
+solid purple ones at the speed that comb's likelihood alone backs most, faint when it
+backs none much. The switch only changes the bars drawn: the lines are the model's either
+way. At a steady speed the motor tone is itself a steady line, taken out of the cleaned
+spectrum, so its own speed wanders then.
+
+On the Belief tab, above the station and stop-pattern cards: P(state) (the stop cycle's
+five states, then accelerating, cruising and braking) and P(speed) at the filter's
+0.25 m/s, both on a fixed scale of 0 to 1.
 
 ### The sample ride
 

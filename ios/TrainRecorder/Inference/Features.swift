@@ -8,6 +8,7 @@ struct Frame {
     var second = 0
     var openChime: Float = 0, closeChime: Float = 0  // fraction of the second each chime is present
     var toneSpec: [Float] = []  // audio line spectrum, dB over the local floor
+    var toneRaw: [Float] = []  // the audio's power spectrum (dB), averaged over the second: for display only
     var rumbleDb: Float = 0
     var accelSpec: [Float] = []  // accelerometer line spectrum
     var vibDb: Float = 0  // |acceleration| level in 2..10 Hz, dB
@@ -95,6 +96,9 @@ final class FeatureExtractor {
     private var vibSum: [Double] = []
     private let accelSpec: SegmentSpectrum
     private var accDb: [Float], accMed: [Float], accSeg: [Float]
+    /// The accelerometer's power spectrum (dB) behind the latest `makeAccelSpec`, before
+    /// the local floor was taken out: for display only.
+    private(set) var accelRaw: [Float] = []
 
     /// Called with each accelerometer and rotation-rate sample as it is fed (for a
     /// replay's LiveDial; a recording in progress gives it its samples as they are measured).
@@ -326,6 +330,7 @@ final class FeatureExtractor {
             accSeg[i] = k < 0 ? (firstMag ?? 1) : mag[max(k, accel.base) - accel.base]
         }
         accSeg.withUnsafeBufferPointer { accelSpec.db($0, into: &accDb) }
+        accelRaw = accDb
         Filters.median(accDb, size: d.accel.median, into: &accMed)
         vDSP_vsub(accMed, 1, accDb, 1, &accDb, 1, vDSP_Length(accDb.count))
         var out = [Float](repeating: 0, count: accDb.count)
@@ -380,9 +385,11 @@ final class FeatureExtractor {
         let t = d.tone
         let per = fs / t.hop!
         f.toneSpec = [Float](repeating: 0, count: t.bins)
+        f.toneRaw = f.toneSpec
         for i in (per * n)..<(per * n + per) {
             let s = i * t.hop! - a16Base
             toneSpec.db(UnsafeBufferPointer(rebasing: audio[s..<(s + t.nwin)]), into: &toneDb)
+            vDSP_vadd(f.toneRaw, 1, toneDb, 1, &f.toneRaw, 1, vDSP_Length(t.bins))
             Filters.median(toneDb, size: t.median, into: &toneMed)
             vDSP_vsub(toneMed, 1, toneDb, 1, &toneDb, 1, vDSP_Length(t.bins))
             Filters.maximum(toneDb, size: t.pool, into: &tonePool)
@@ -390,5 +397,6 @@ final class FeatureExtractor {
         }
         var scale = 1 / Float(per)
         vDSP_vsmul(f.toneSpec, 1, &scale, &f.toneSpec, 1, vDSP_Length(t.bins))
+        vDSP_vsmul(f.toneRaw, 1, &scale, &f.toneRaw, 1, vDSP_Length(t.bins))
     }
 }
