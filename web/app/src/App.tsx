@@ -358,7 +358,7 @@ export function App() {
           <main className="content-main">
             {!user ? (
               <section className="home">
-                <p className="home-text">Hear and feel trains.</p>
+                <p className="home-text">Feel the train.</p>
               </section>
             ) : activePage === "admin" ? (
               <section className="catalog">
