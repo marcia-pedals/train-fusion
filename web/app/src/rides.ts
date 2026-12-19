@@ -12,6 +12,15 @@ export interface RideItem {
   recordingStatus: "complete" | "pending" | null;
 }
 
+export type SharedFilter = "all" | "measurements" | "recording";
+export type DirectionFilter = "all" | "southbound" | "northbound";
+
+export interface RideFilters {
+  query: string;
+  shared: SharedFilter;
+  direction: DirectionFilter;
+}
+
 const SHORT_STATIONS: Record<string, string> = {
   "San Francisco 4th & King Street": "San Francisco",
   "South San Francisco": "South SF",
@@ -90,6 +99,32 @@ export function mergeRides(
   return rides;
 }
 
+/** Client-side filtering for the catalog table. */
+export function filterRides(rides: RideItem[], filters: RideFilters): RideItem[] {
+  const q = filters.query.trim().toLowerCase();
+  return rides.filter((ride) => {
+    if (filters.shared === "measurements" && !ride.hasMeasurements) return false;
+    if (filters.shared === "recording" && ride.recordingStatus !== "complete") return false;
+    if (
+      filters.direction !== "all" &&
+      (ride.direction ?? "").toLowerCase() !== filters.direction
+    ) {
+      return false;
+    }
+    if (!q) return true;
+    const haystack = [
+      ride.id,
+      rideTitle(ride),
+      ride.direction ?? "",
+      formatTrain(ride.train) ?? "",
+      ...ride.stops.map((s) => s.station ?? ""),
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+}
+
 /** Where the localizer heard the ride start and end (matches Ride.title in the iOS app). */
 export function rideTitle(ride: RideItem): string {
   const named = ride.stops
@@ -140,19 +175,27 @@ export function formatSharing(ride: RideItem): string {
   return base;
 }
 
-export function formatDateTime(unixS: number | null, fallbackId: string, nowYear = new Date().getFullYear()): string {
+export function formatDate(unixS: number | null, fallbackId: string): string {
   if (unixS === null) return fallbackId;
-  const date = new Date(unixS * 1000);
-  const sameYear = date.getFullYear() === nowYear;
-  const datePart = new Intl.DateTimeFormat(undefined, {
-    weekday: "short",
+  return new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
     month: "short",
     day: "numeric",
-    ...(sameYear ? {} : {year: "numeric"}),
-  }).format(date);
-  const timePart = new Intl.DateTimeFormat(undefined, {
+  }).format(new Date(unixS * 1000));
+}
+
+export function formatTime(unixS: number | null): string {
+  if (unixS === null) return "—";
+  return new Intl.DateTimeFormat(undefined, {
     hour: "numeric",
     minute: "2-digit",
-  }).format(date);
-  return `${datePart} · ${timePart}`;
+  }).format(new Date(unixS * 1000));
+}
+
+export function formatDirection(direction: string | null): string {
+  if (!direction) return "—";
+  const lower = direction.toLowerCase();
+  if (lower === "southbound") return "SB";
+  if (lower === "northbound") return "NB";
+  return direction;
 }
