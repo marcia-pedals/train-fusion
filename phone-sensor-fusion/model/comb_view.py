@@ -1,23 +1,19 @@
 """What the viewer's combs page shows (viewer/src/combs/): all three fitted spectral combs
-(audio motor tone, resting accelerometer wheel/bogie, held accelerometer wheel) fitted on
-every labelled ride, together with their ratio spectra, detected peaks, joint 2-D
-wheel/wheelbase tables, on-line vs detuned prominence distributions, and raw vs isotonic LLR.
+(audio motor tone, resting accelerometer wheel, held accelerometer wheel) fitted on every
+labelled ride, together with their ratio spectra, detected peaks, on-line vs detuned
+prominence distributions, and raw vs isotonic LLR.
 
     <run>/combs.json
-      z_edges, z2_edges, v_edges, detune, smooth, smooth_2d, llr_clip, min_v, peak_min_v
+      z_edges, v_edges, detune, smooth, llr_clip, min_v, peak_min_v
       combs         list of fitted comb objects:
         key, title, source, phone
-        config        ratio_range, ratio_step, peak_prominence_db, max_partials, joint_wheel_1x
+        config        ratio_range, ratio_step, peak_prominence_db, max_partials
         n_frames, n_fast_frames
         ratios_grid, ratio_spectrum
         detected_peaks   [{ratio_peak, centroid, height_db, prominence_db, selected}]
         partials         1-D partials [{index, ratio, wavelength_m, height_db, prominence_db,
                            n_frames, band_counts, llr, raw_llr, p_on, p_off,
                            mean_llr_on, mean_llr_off, mean_z_on, mean_z_off}]
-        joints           2-D joint pairs [{index, r1, r2, wavelength1_m, wavelength2_m,
-                           merged_ratio, r_2x_ref, loc_min_v, rs_hi, z_edges, n_frames,
-                           band_counts, llr, raw_llr, p_on, p_off, mean_llr_on, mean_llr_off,
-                           mean_z1_on, mean_z2_on, mean_z1_off, mean_z2_off}]
 
 Can also be run directly to add combs.json to an existing run folder:
 
@@ -40,10 +36,9 @@ from labels.frames import FrameLabels, frame_labels
 def build(frames: list[dict], labels: list[FrameLabels]) -> dict:
     """Fit all three combs with full diagnostics using the exact same masks & settings as
     model/fit.py."""
-    phone_p = phone_state.fit(frames, labels)
-    phones = [phone_state.apply(phone_p, f) for f in frames]
+    phones = [phone_state.classify(f) for f in frames]
     rest, held = (
-        [(ph.argmax(axis=1) == k) & (l.phone == k) for ph, l in zip(phones, labels)]
+        [(ph == k) & (l.phone == k) for ph, l in zip(phones, labels)]
         for k in (phone_state.RESTING, phone_state.HELD)
     )
     vs = [np.nan_to_num(l.v) for l in labels]
@@ -65,15 +60,12 @@ def build(frames: list[dict], labels: list[FrameLabels]) -> dict:
         ),
         (
             "wheel/resting",
-            "Accelerometer wheel & bogie (resting)",
+            "Accelerometer wheel (resting)",
             "accel",
             "resting",
             comb.fit_diagnostics(
                 acc_specs, frames[0]["accel_f"], vs, [k & m for k, m in zip(known, rest)],
                 ratio_range=(0.2, 1.38), ratio_step=0.0025,
-                peak_prominence=comb.WHEEL_PEAK_PROMINENCE_DB,
-                max_partials=comb.WHEEL_MAX_PARTIALS,
-                joint_wheel_1x=True,
             ),
         ),
         (
@@ -102,13 +94,11 @@ def build(frames: list[dict], labels: list[FrameLabels]) -> dict:
 
     return {
         "z_edges": comb.Z_EDGES.tolist(),
-        "z2_edges": comb.Z2_EDGES.tolist(),
         "v_edges": comb.V_EDGES.tolist(),
         "detune": comb.DETUNE.tolist(),
         "min_v": comb.MIN_V,
         "peak_min_v": comb.PEAK_MIN_V,
         "smooth": comb.SMOOTH,
-        "smooth_2d": comb.SMOOTH_2D,
         "llr_clip": list(comb.LLR_CLIP),
         "combs": combs_out,
     }

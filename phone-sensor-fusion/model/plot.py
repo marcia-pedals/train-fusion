@@ -43,9 +43,10 @@ def plot(rid: str, name: str = "cv"):
     ax[1].set_ylabel("P(mode)"); ax[1].legend(loc="upper right", ncol=6, fontsize=7)
     bottom = np.zeros(len(t))
     for k, (nm, col) in enumerate((("resting", "#264653"), ("held", "#e9c46a"), ("handled", "#e76f51"))):
-        ax[2].fill_between(t, bottom, bottom + r["phone"][:, k], color=col, step="mid", label=nm)
-        bottom += r["phone"][:, k]
-    ax[2].set_ylabel("P(phone state)"); ax[2].legend(loc="upper right", ncol=3, fontsize=7)
+        ind = (r["phone"] == k).astype(float)
+        ax[2].fill_between(t, bottom, bottom + ind, color=col, step="mid", label=nm)
+        bottom += ind
+    ax[2].set_ylabel("phone state"); ax[2].legend(loc="upper right", ncol=3, fontsize=7)
     ax[2].set_xlabel("t (s)"); ax[2].set_xticks(np.arange(0, len(t), 60))
     for x in ax:
         x.grid(alpha=0.3)

@@ -55,7 +55,7 @@ def main():
           f" (robust {1.4826 * np.median(np.abs(res_y - np.median(res_y))):.4f}) rad/s over {ok.sum()} s")
 
     points = [p for p in csv.DictReader((trackmod.DATA / "points.csv").open()) if (p["section"], p["track"]) == (on.section, on.track)]
-    vib = f["vib_db"][:, 1]
+    vib = f["vib_db"]
     okv = np.isfinite(pos) & (lab.phone == 0) & (lab.v > 10)
     # remove the speed dependence: residual from a quadratic in speed
     coef = np.polyfit(lab.v[okv], vib[okv], 2)

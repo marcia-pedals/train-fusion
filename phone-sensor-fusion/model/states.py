@@ -5,10 +5,9 @@
   mode    moving, or one of five ways of standing at a platform, visited in order:
           stopped (doors not yet open) -> door-open chime -> doors open
           -> door-close chime -> stopped (doors closed) -> moving
-  regime  when moving: braking, coasting, or accelerating at part or at full traction: how
-          the speed changed over the last second. It is what gives the dynamics a memory: a
-          train that is braking keeps braking, and doesn't switch to full traction from one
-          second to the next
+  regime  when moving: braking, coasting, or accelerating: how the speed changed over the
+          last second. It is what gives the dynamics a memory: a train that is braking
+          keeps braking, and doesn't switch to accelerating from one second to the next
   speed   0 when not moving; otherwise on a grid of DV m/s up to V_MAX
 
 There is no "not on the train" mode (it is labelled, presence.csv, but not
@@ -31,8 +30,8 @@ N_V = int(V_MAX / DV)
 STOPPED = [PRE, OPEN_CHIME, OPEN, CLOSE_CHIME, POST]  # modes 1..5 -> state index mode - 1
 N_STOPPED = len(STOPPED)
 
-BRAKING, COASTING, ACCEL_PART, ACCEL_FULL = range(4)
-REGIMES = ("braking", "coasting", "accelerating, part", "accelerating, full")  # traction, when accelerating
+BRAKING, COASTING, ACCEL = range(3)
+REGIMES = ("braking", "coasting", "accelerating")
 N_R = len(REGIMES)
 N = N_STOPPED + N_R * N_V
 

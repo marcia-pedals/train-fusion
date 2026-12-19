@@ -257,28 +257,26 @@ def wheel_ll(p: dict, f: dict, phone_state_now: np.ndarray) -> np.ndarray:
 
 
 def log_emissions(p: dict, f: dict, phone: np.ndarray, use=ALL, parts: dict | None = None) -> np.ndarray:
-    """phone: [T, 3] from features/phone_state.py; it decides which measurements count."""
+    """phone: [T] state per frame from features/phone_state.py; it decides which measurements count."""
     T = len(phone)
     lb = np.zeros((T, states.N))
-    state = phone.argmax(axis=1)
-    resting = state == phone_state.RESTING
+    resting = phone == phone_state.RESTING
     if "tone" in use:
         tl = tone_ll(p, f)
         if parts is not None:
             parts["tone"] = tl
         lb[:, N_ST:] += states.over_regimes(tl)
     if "wheel" in use:
-        wl = wheel_ll(p, f, state)
+        wl = wheel_ll(p, f, phone)
         if parts is not None:
             parts["wheel"] = wl
         lb[:, N_ST:] += states.over_regimes(wl)
     if "rumble" in use and p["level"]["rumble"]:
         lb += _level_ll(p["level"]["rumble"], f["rumble_db"])
     if "vib" in use and resting.any():  # a resting phone only (model/fit.py)
-        for i, band in enumerate(("vib_low", "vib_high")):
-            q = p["level"][f"{band}/resting"]
-            if q:
-                lb[resting] += _level_ll(q, f["vib_db"][resting, i])
+        q = p["level"].get("vib")
+        if q:
+            lb[resting] += _level_ll(q, f["vib_db"][resting])
     if "chime" in use:
         for name, mode in (("open", OPEN_CHIME), ("close", CLOSE_CHIME)):
             cat = np.digitize(f[f"{name}_chime"], CHIME_EDGES)

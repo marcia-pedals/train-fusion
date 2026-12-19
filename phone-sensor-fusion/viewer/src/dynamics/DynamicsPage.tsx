@@ -1,7 +1,7 @@
 // The train dynamics a run learned (model/dynamics_view.py writes <run>/dynamics.json): per
-// regime (braking / coasting / accelerating at part or full traction) and per speed, how the
-// speed changes over the next second and how likely the regime is to change, against the
-// labelled seconds they were fitted from. #/dynamics?run=<name>; the newest run by default.
+// regime (braking / coasting / accelerating) and per speed, how the speed changes over the
+// next second and how likely the regime is to change, against the labelled seconds they
+// were fitted from. #/dynamics?run=<name>; the newest run by default.
 import {useLayoutEffect, useMemo, useRef, useState, type ReactNode} from "react";
 import Nav, {WithRuns} from "../components/Nav";
 import {loadJson, useLoad} from "../lib/data";
@@ -22,11 +22,9 @@ interface Dynamics {
   points: {v: number[]; a: number[]; regime: number[]};
 }
 
-/** Each regime's colour, in model/states.py's order (braking, coasting, part traction, full
- * traction). Four colours can't all stay distinguishable to every eye, so every curve is
- * also named where it ends. */
+/** Each regime's colour, in model/states.py's order (braking, coasting, accelerating). */
 interface Style { color: string }
-const STYLES: Style[] = ["var(--reg-0)", "var(--reg-1)", "var(--reg-3)", "var(--reg-2)"].map((color) => ({color}));
+const STYLES: Style[] = ["var(--reg-0)", "var(--reg-1)", "var(--reg-2)"].map((color) => ({color}));
 
 function Swatch({s}: {s: Style}) {
   return <span className="sq" style={{background: s.color}} />;
@@ -296,7 +294,7 @@ function AccelPlot({d, sum, width, cursor, onCursor}: {d: Dynamics; sum: ReturnT
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
     const x = lin(0, V_MAX, M.l, width - M.r), y = lin(A_LIM[0], A_LIM[1], height - M.b, M.t);
-    const cols = ["--reg-0", "--reg-1", "--reg-3", "--reg-2"].map(cssVar);
+    const cols = ["--reg-0", "--reg-1", "--reg-2"].map(cssVar);
     const {v, a, regime} = d.points;
     ctx.globalAlpha = 0.22;
     for (let r = 0; r < cols.length; r++) {
@@ -437,7 +435,7 @@ function Dyn({runs}: {runs: RunMeta[]}) {
   const data = useLoad(() => loadJson<Dynamics>(`${runBase(run)}/dynamics.json`), [run]);
   const [cursor, setCursor] = useState<number | null>(null);
   const [ref, width] = useWidth<HTMLDivElement>();
-  const d = data.status === "ok" && data.value.regimes?.length === 4 ? data.value : null;
+  const d = data.status === "ok" && data.value.regimes?.length === 3 ? data.value : null;
   const sum = useMemo(() => d && summarise(d), [d]);
   const residuals = useMemo(() => (d && sum ? prepareResiduals(d, sum) : null), [d, sum]);
   const w = Math.max(600, width - 40);
