@@ -1,4 +1,11 @@
-import type {MeasurementRecord, StopInfo, TrainInfo, UploadRecord} from "./api";
+import type {
+  AdminMeasurementRecord,
+  AdminUploadRecord,
+  MeasurementRecord,
+  StopInfo,
+  TrainInfo,
+  UploadRecord,
+} from "./api";
 
 export interface RideItem {
   id: string;
@@ -10,6 +17,13 @@ export interface RideItem {
   stops: StopInfo[];
   hasMeasurements: boolean;
   recordingStatus: "complete" | "pending" | null;
+}
+
+export interface AdminRideItem extends RideItem {
+  key: string;
+  uid: string | null;
+  email: string | null;
+  deviceId: string | null;
 }
 
 const SHORT_STATIONS: Record<string, string> = {
@@ -88,6 +102,81 @@ export function mergeRides(
     return b.id.localeCompare(a.id);
   });
   return rides;
+}
+
+/**
+ * Merges all measurements and uploads across every account and device, keying by
+ * (ride id, device id) so simultaneous recordings from different phones stay separate.
+ */
+export function mergeAdminRides(
+  measurements: AdminMeasurementRecord[],
+  uploads: AdminUploadRecord[],
+): AdminRideItem[] {
+  const keyOf = (rideId: string, deviceId: string | null, uid: string | null) =>
+    `${rideId}:${deviceId ?? uid ?? ""}`;
+
+  const bestMeasurement = new Map<string, AdminMeasurementRecord>();
+  for (const m of measurements) {
+    if (m.deletion_requested) continue;
+    const key = keyOf(m.id, m.device_id, m.uid);
+    const prev = bestMeasurement.get(key);
+    if (!prev || (m.shared_at_unix_s ?? 0) > (prev.shared_at_unix_s ?? 0)) {
+      bestMeasurement.set(key, m);
+    }
+  }
+
+  const bestUpload = new Map<string, AdminUploadRecord>();
+  for (const u of uploads) {
+    if (u.deletion_requested) continue;
+    const key = keyOf(u.recording_id, u.device_id, u.uid);
+    const prev = bestUpload.get(key);
+    if (!prev || (u.status === "complete" && prev.status !== "complete")) {
+      bestUpload.set(key, u);
+    }
+  }
+
+  const keys = new Set<string>([...bestMeasurement.keys(), ...bestUpload.keys()]);
+  const rides: AdminRideItem[] = [];
+  for (const key of keys) {
+    const m = bestMeasurement.get(key);
+    const u = bestUpload.get(key);
+    const id = m?.id ?? u!.recording_id;
+    rides.push({
+      key,
+      id,
+      startedUnixS: m?.started_unix_s ?? parseRecordingIdUnixS(id),
+      endedUnixS: m?.ended_unix_s ?? null,
+      train: m?.train ?? null,
+      direction: m?.direction ?? null,
+      stationConfidence: m?.station_confidence ?? null,
+      stops: m?.stops ?? [],
+      hasMeasurements: m !== undefined,
+      recordingStatus: u?.status ?? null,
+      uid: m?.uid ?? u?.uid ?? null,
+      email: m?.email ?? u?.email ?? null,
+      deviceId: m?.device_id ?? u?.device_id ?? null,
+    });
+  }
+
+  rides.sort((a, b) => {
+    const diff = (b.startedUnixS ?? 0) - (a.startedUnixS ?? 0);
+    if (diff !== 0) return diff;
+    return b.key.localeCompare(a.key);
+  });
+  return rides;
+}
+
+export function formatOwner(ride: Pick<AdminRideItem, "uid" | "email" | "deviceId">): {
+  id: string;
+  detail: string | null;
+} {
+  if (ride.uid) {
+    return {id: ride.uid, detail: ride.email};
+  }
+  if (ride.deviceId) {
+    return {id: `device:${ride.deviceId.slice(0, 12)}`, detail: null};
+  }
+  return {id: "—", detail: null};
 }
 
 /** Where the localizer heard the ride start and end (matches Ride.title in the iOS app). */

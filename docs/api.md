@@ -174,6 +174,17 @@ the account, not already marked, for deletion, and records a deletion request fo
 developer (`just deletions`). Query `recording_id=<id>`: only that recording's uploads.
 `200 {"requested": n}` (0 if there was nothing).
 
+## Admin
+
+### `GET /v1/admin/rides`
+
+Auth: account with role `admin` (non-admin: `403 forbidden`). Lists all measurements and
+uploads across every account and device, newest first:
+
+`200 {"measurements": [...as GET /v1/measurements, plus "uid", "email", "device_id"...], "uploads": [...as GET /v1/uploads, plus "uid", "email", "device_id"...]}`
+
+`device_id` is the first 16 hex characters of `device_hash` (matching measurement document ids).
+
 ## Pages
 
 - `GET /auth/email-link`: where an emailed sign-in link lands. The link goes through

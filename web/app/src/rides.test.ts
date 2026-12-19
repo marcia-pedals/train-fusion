@@ -1,9 +1,16 @@
 import {describe, expect, it} from "vitest";
-import type {MeasurementRecord, UploadRecord} from "./api";
+import type {
+  AdminMeasurementRecord,
+  AdminUploadRecord,
+  MeasurementRecord,
+  UploadRecord,
+} from "./api";
 import {
   formatDirection,
   formatDuration,
+  formatOwner,
   formatTrain,
+  mergeAdminRides,
   mergeRides,
   parseRecordingIdUnixS,
   rideTitle,
@@ -88,6 +95,42 @@ describe("mergeRides", () => {
     ]);
     expect(rides).toHaveLength(1);
     expect(rides[0].recordingStatus).toBe("complete");
+  });
+});
+
+describe("mergeAdminRides", () => {
+  it("keeps simultaneous rides from different devices separate and preserves owner ids", () => {
+    const m1: AdminMeasurementRecord = {
+      ...makeMeasurement({id: "20000102T150000Z"}),
+      uid: "u1",
+      email: "u1@example.com",
+      device_id: "aaaaaaaaaaaaaaaa",
+    };
+    const m2: AdminMeasurementRecord = {
+      ...makeMeasurement({id: "20000102T150000Z"}),
+      uid: null,
+      email: null,
+      device_id: "bbbbbbbbbbbbbbbb",
+    };
+    const u1: AdminUploadRecord = {
+      ...makeUpload({recording_id: "20000102T150000Z"}),
+      uid: "u1",
+      email: "u1@example.com",
+      device_id: "aaaaaaaaaaaaaaaa",
+    };
+
+    const rides = mergeAdminRides([m1, m2], [u1]);
+    expect(rides).toHaveLength(2);
+    const byDevice = new Map(rides.map((r) => [r.deviceId, r]));
+    expect(byDevice.get("aaaaaaaaaaaaaaaa")?.recordingStatus).toBe("complete");
+    expect(formatOwner(byDevice.get("aaaaaaaaaaaaaaaa")!)).toEqual({
+      id: "u1",
+      detail: "u1@example.com",
+    });
+    expect(formatOwner(byDevice.get("bbbbbbbbbbbbbbbb")!)).toEqual({
+      id: "device:bbbbbbbbbbbb",
+      detail: null,
+    });
   });
 });
 

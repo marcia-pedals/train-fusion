@@ -1,6 +1,13 @@
 import type {User} from "firebase/auth";
 import {type FormEvent, type MouseEvent, useCallback, useEffect, useState} from "react";
-import {type AccountRole, ApiError, listMeasurements, listUploads, registerAccount} from "./api";
+import {
+  type AccountRole,
+  ApiError,
+  listAdminRides,
+  listMeasurements,
+  listUploads,
+  registerAccount,
+} from "./api";
 import {
   authConfigured,
   completeEmailLink,
@@ -14,12 +21,15 @@ import {
   subscribeAuth,
 } from "./auth";
 import {
+  type AdminRideItem,
   type RideItem,
   formatDate,
   formatDirection,
   formatDuration,
+  formatOwner,
   formatTime,
   formatTrain,
+  mergeAdminRides,
   mergeRides,
   rideTitle,
 } from "./rides";
@@ -68,6 +78,10 @@ export function App() {
   const [ridesLoading, setRidesLoading] = useState(false);
   const [ridesError, setRidesError] = useState<string | null>(null);
 
+  const [adminRides, setAdminRides] = useState<AdminRideItem[] | null>(null);
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [adminError, setAdminError] = useState<string | null>(null);
+
   const authBusy = busyProvider !== null;
   const activePage: SignedInPage = role === "admin" && page === "admin" ? "admin" : "rides";
 
@@ -90,6 +104,8 @@ export function App() {
         setPage("rides");
         setRides(null);
         setRidesError(null);
+        setAdminRides(null);
+        setAdminError(null);
       }
     });
   }, []);
@@ -175,6 +191,24 @@ export function App() {
     if (!user) return;
     void loadAccountAndRides(user);
   }, [user, loadAccountAndRides]);
+
+  const loadAdminRides = useCallback(async (currentUser: User) => {
+    setAdminLoading(true);
+    setAdminError(null);
+    try {
+      const data = await withFreshToken(currentUser, (token) => listAdminRides(token));
+      setAdminRides(mergeAdminRides(data.measurements, data.uploads));
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : "Couldn't load all rides.");
+    } finally {
+      setAdminLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user || role !== "admin" || activePage !== "admin") return;
+    void loadAdminRides(user);
+  }, [user, role, activePage, loadAdminRides]);
 
   function navigate(next: SignedInPage, e: MouseEvent<HTMLAnchorElement>) {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -282,115 +316,155 @@ export function App() {
         </div>
       </header>
 
-      <main className="workspace">
-        <div className="catalog-layout">
-          <nav className="rail" aria-label="Navigation">
-            <ul className="nav-list">
-              {!user ? (
+      <div className="workspace">
+        <nav className="rail" aria-label="Navigation">
+          <ul className="nav-list">
+            {!user ? (
+              <li>
+                <a className="nav-item nav-item-active" href="/" aria-current="page">
+                  Introduction
+                </a>
+              </li>
+            ) : (
+              <>
                 <li>
-                  <a className="nav-item nav-item-active" href="/" aria-current="page">
-                    Introduction
+                  <a
+                    className={activePage === "rides" ? "nav-item nav-item-active" : "nav-item"}
+                    href="/"
+                    aria-current={activePage === "rides" ? "page" : undefined}
+                    onClick={(e) => navigate("rides", e)}
+                  >
+                    Your Rides
                   </a>
                 </li>
-              ) : (
-                <>
+                {role === "admin" && (
                   <li>
                     <a
-                      className={activePage === "rides" ? "nav-item nav-item-active" : "nav-item"}
-                      href="/"
-                      aria-current={activePage === "rides" ? "page" : undefined}
-                      onClick={(e) => navigate("rides", e)}
+                      className={activePage === "admin" ? "nav-item nav-item-active" : "nav-item"}
+                      href="/admin"
+                      aria-current={activePage === "admin" ? "page" : undefined}
+                      onClick={(e) => navigate("admin", e)}
                     >
-                      Your Rides
+                      Admin
                     </a>
                   </li>
-                  {role === "admin" && (
-                    <li>
-                      <a
-                        className={activePage === "admin" ? "nav-item nav-item-active" : "nav-item"}
-                        href="/admin"
-                        aria-current={activePage === "admin" ? "page" : undefined}
-                        onClick={(e) => navigate("admin", e)}
-                      >
-                        Admin
-                      </a>
-                    </li>
-                  )}
-                </>
-              )}
-            </ul>
-          </nav>
+                )}
+              </>
+            )}
+          </ul>
+        </nav>
 
-          {!user ? (
-            <section className="home">
-              <p className="home-text">Hear and feel trains.</p>
-            </section>
-          ) : activePage === "admin" ? (
-            <section className="catalog">
-              <div className="catalog-bar">
-                <div className="catalog-heading">
-                  <h1>ADMIN</h1>
+        <div className="content-scroll">
+          <main className="content-main">
+            {!user ? (
+              <section className="home">
+                <p className="home-text">Hear and feel trains.</p>
+              </section>
+            ) : activePage === "admin" ? (
+              <section className="catalog">
+                <div className="catalog-bar">
+                  <div className="catalog-heading">
+                    <h1>ALL RIDES</h1>
+                    {adminRides !== null && (
+                      <span className="catalog-count">
+                        {adminRides.length} {adminRides.length === 1 ? "ride" : "rides"}
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
-              <p className="home-text">Admin tools will live here.</p>
-            </section>
-          ) : (
-            <section className="catalog">
-              <div className="catalog-bar">
-                <div className="catalog-heading">
-                  <h1>YOUR RIDES</h1>
-                  {rides !== null && (
-                    <span className="catalog-count">
-                      {rides.length} {rides.length === 1 ? "ride" : "rides"}
-                    </span>
-                  )}
-                </div>
-              </div>
 
-              {ridesError && (
-                <div className="notice notice-error" role="alert">{ridesError}</div>
-              )}
+                {adminError && (
+                  <div className="notice notice-error" role="alert">{adminError}</div>
+                )}
 
-              {ridesLoading && rides === null ? (
-                <p className="status-msg">Loading rides…</p>
-              ) : rides !== null && rides.length === 0 ? (
-                <div className="empty-box">
-                  <strong>No rides linked to this account yet.</strong>
-                  <p>
-                    Rides whose Train Measurements or Full Recording you share while signed in to
-                    the Train Fusion app will appear here.
-                  </p>
+                {adminLoading && adminRides === null ? (
+                  <p className="status-msg">Loading rides…</p>
+                ) : adminRides !== null && adminRides.length === 0 ? (
+                  <div className="empty-box">
+                    <strong>No rides in the system yet.</strong>
+                  </div>
+                ) : adminRides !== null ? (
+                  <div className="table-wrap">
+                    <table className="spec-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Date</th>
+                          <th scope="col">Time</th>
+                          <th scope="col">Dir</th>
+                          <th scope="col">Route</th>
+                          <th scope="col" className="num">Duration</th>
+                          <th scope="col" className="num">Stops</th>
+                          <th scope="col">Train</th>
+                          <th scope="col">ID</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {adminRides.map((ride) => (
+                          <AdminRideRow key={ride.key} ride={ride} />
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : null}
+              </section>
+            ) : (
+              <section className="catalog">
+                <div className="catalog-bar">
+                  <div className="catalog-heading">
+                    <h1>YOUR RIDES</h1>
+                    {rides !== null && (
+                      <span className="catalog-count">
+                        {rides.length} {rides.length === 1 ? "ride" : "rides"}
+                      </span>
+                    )}
+                  </div>
                 </div>
-              ) : rides !== null ? (
-                <div className="table-wrap">
-                  <table className="spec-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">Date</th>
-                        <th scope="col">Time</th>
-                        <th scope="col">Dir</th>
-                        <th scope="col">Route</th>
-                        <th scope="col" className="num">Duration</th>
-                        <th scope="col" className="num">Stops</th>
-                        <th scope="col">Train</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {rides.map((ride) => (
-                        <RideRow key={ride.id} ride={ride} />
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : null}
-            </section>
-          )}
+
+                {ridesError && (
+                  <div className="notice notice-error" role="alert">{ridesError}</div>
+                )}
+
+                {ridesLoading && rides === null ? (
+                  <p className="status-msg">Loading rides…</p>
+                ) : rides !== null && rides.length === 0 ? (
+                  <div className="empty-box">
+                    <strong>No rides linked to this account yet.</strong>
+                    <p>
+                      Rides whose Train Measurements or Full Recording you share while signed in to
+                      the Train Fusion app will appear here.
+                    </p>
+                  </div>
+                ) : rides !== null ? (
+                  <div className="table-wrap">
+                    <table className="spec-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Date</th>
+                          <th scope="col">Time</th>
+                          <th scope="col">Dir</th>
+                          <th scope="col">Route</th>
+                          <th scope="col" className="num">Duration</th>
+                          <th scope="col" className="num">Stops</th>
+                          <th scope="col">Train</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rides.map((ride) => (
+                          <RideRow key={ride.id} ride={ride} />
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : null}
+              </section>
+            )}
+          </main>
+
+          <footer className="foot">
+            <a href="/privacy">Privacy Policy</a>
+          </footer>
         </div>
-      </main>
-
-      <footer className="foot">
-        <a href="/privacy">Privacy Policy</a>
-      </footer>
+      </div>
 
       {signInOpen && !user && (
         <div
@@ -521,6 +595,32 @@ function RideRow({ride}: {ride: RideItem}) {
       <td className="num mono">{duration ?? "—"}</td>
       <td className="num mono">{stops}</td>
       <td className="nowrap train-cell">{train ?? "—"}</td>
+    </tr>
+  );
+}
+
+function AdminRideRow({ride}: {ride: AdminRideItem}) {
+  const duration = formatDuration(ride.startedUnixS, ride.endedUnixS);
+  const train = formatTrain(ride.train);
+  const stops = ride.hasMeasurements ? String(ride.stops.length) : "—";
+  const dir = formatDirection(ride.direction);
+  const owner = formatOwner(ride);
+
+  return (
+    <tr>
+      <td className="nowrap mono">{formatDate(ride.startedUnixS, ride.id)}</td>
+      <td className="nowrap mono">{formatTime(ride.startedUnixS)}</td>
+      <td className="nowrap mono dir-cell">{dir}</td>
+      <td className="route-cell">{rideTitle(ride)}</td>
+      <td className="num mono">{duration ?? "—"}</td>
+      <td className="num mono">{stops}</td>
+      <td className="nowrap train-cell">{train ?? "—"}</td>
+      <td className="nowrap">
+        <span className="id-wrap">
+          <span className="id-code">{owner.id}</span>
+          {owner.detail && <span className="id-detail">{owner.detail}</span>}
+        </span>
+      </td>
     </tr>
   );
 }

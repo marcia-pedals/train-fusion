@@ -43,6 +43,20 @@ export interface UploadRecord {
   deletion_requested: boolean;
 }
 
+export interface OwnerFields {
+  uid: string | null;
+  email: string | null;
+  device_id: string | null;
+}
+
+export type AdminMeasurementRecord = MeasurementRecord & OwnerFields;
+export type AdminUploadRecord = UploadRecord & OwnerFields;
+
+export interface AdminRidesResponse {
+  measurements: AdminMeasurementRecord[];
+  uploads: AdminUploadRecord[];
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -107,4 +121,8 @@ export async function listMeasurements(token: string): Promise<MeasurementRecord
 export async function listUploads(token: string): Promise<UploadRecord[]> {
   const data = await apiFetch<{uploads: UploadRecord[]}>("/v1/uploads", token);
   return data.uploads;
+}
+
+export function listAdminRides(token: string): Promise<AdminRidesResponse> {
+  return apiFetch<AdminRidesResponse>("/v1/admin/rides", token);
 }
