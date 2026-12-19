@@ -49,6 +49,7 @@ async function withFreshToken<T>(user: User, run: (token: string) => Promise<T>)
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(!authConfigured);
+  const [signInOpen, setSignInOpen] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
@@ -69,7 +70,9 @@ export function App() {
     return subscribeAuth((nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
-      if (!nextUser) {
+      if (nextUser) {
+        setSignInOpen(false);
+      } else {
         setRides(null);
         setRidesError(null);
         setQuery("");
@@ -85,6 +88,7 @@ export function App() {
     const saved = readPendingEmail();
     if (!saved) {
       setEmailLinkUrl(href);
+      setSignInOpen(true);
       return;
     }
     let cancelled = false;
@@ -98,6 +102,7 @@ export function App() {
         if (!cancelled) {
           clearUrlQuery();
           setAuthError(err instanceof Error ? err.message : "Couldn't complete email sign-in.");
+          setSignInOpen(true);
         }
       })
       .finally(() => {
@@ -108,6 +113,15 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!signInOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setSignInOpen(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [signInOpen]);
+
   const loadAccountAndRides = useCallback(async (currentUser: User) => {
     setRidesLoading(true);
     setRidesError(null);
@@ -116,6 +130,7 @@ export function App() {
     } catch (err) {
       if (err instanceof ApiError && (err.status === 403 || err.status === 429 || err.status === 401)) {
         setAuthError(err.message);
+        setSignInOpen(true);
         await signOut();
         setRidesLoading(false);
         return;
@@ -133,6 +148,7 @@ export function App() {
     } catch (err) {
       if (err instanceof ApiError && (err.status === 403 || err.status === 401)) {
         setAuthError(err.message);
+        setSignInOpen(true);
         await signOut();
         return;
       }
@@ -218,6 +234,19 @@ export function App() {
     clearUrlQuery();
   }
 
+  function openSignIn() {
+    setAuthError(null);
+    setAuthNotice(null);
+    setSignInOpen(true);
+  }
+
+  function closeSignIn() {
+    if (emailLinkUrl) {
+      handleCancelEmailLink();
+    }
+    setSignInOpen(false);
+  }
+
   async function handleSignOut() {
     setAuthError(null);
     setAuthNotice(null);
@@ -231,7 +260,6 @@ export function App() {
           <a className="brand" href="/">
             <img src="/icon-192.png" alt="" width={22} height={22} />
             <span className="brand-name">TRAIN FUSION</span>
-            <span className="brand-sub">RIDE LOG</span>
           </a>
 
           {user && (
@@ -254,7 +282,7 @@ export function App() {
           )}
 
           <nav className="utility-nav" aria-label="Account">
-            {user && (
+            {user ? (
               <>
                 <span className="utility-who">
                   {user.email ?? `Signed in with ${providerLabel(user)}`}
@@ -265,6 +293,13 @@ export function App() {
                 </button>
                 <span className="utility-sep" aria-hidden="true">|</span>
               </>
+            ) : (
+              <>
+                <button type="button" className="btn btn-default btn-sm" onClick={openSignIn}>
+                  Sign In
+                </button>
+                <span className="utility-sep" aria-hidden="true">|</span>
+              </>
             )}
             <a className="utility-link" href="/privacy">Privacy Policy</a>
           </nav>
@@ -272,115 +307,9 @@ export function App() {
       </header>
 
       <main className="workspace">
-        {!authConfigured ? (
-          <div className="auth-wrap">
-            <section className="panel">
-              <div className="panel-head">CONFIGURATION REQUIRED</div>
-              <div className="panel-body">
-                <p className="muted">
-                  This build is missing <code>VITE_FIREBASE_API_KEY</code>. Run{" "}
-                  <code>just web-config</code> and restart or rebuild.
-                </p>
-              </div>
-            </section>
-          </div>
-        ) : !authReady ? (
-          <div className="auth-wrap">
-            <p className="status-msg">Checking account session…</p>
-          </div>
-        ) : emailLinkUrl && !user ? (
-          <div className="auth-wrap">
-            <section className="panel">
-              <div className="panel-head">COMPLETE EMAIL SIGN-IN</div>
-              <div className="panel-body">
-                <p className="panel-lead">
-                  Enter the email address you requested this sign-in link for.
-                </p>
-                {authError && <div className="notice notice-error" role="alert">{authError}</div>}
-                <form className="form-stack" onSubmit={handleConfirmEmailSubmit}>
-                  <label className="field">
-                    <span className="field-label">EMAIL ADDRESS</span>
-                    <input
-                      type="email"
-                      autoComplete="email"
-                      required
-                      value={confirmEmailInput}
-                      onChange={(e) => setConfirmEmailInput(e.target.value)}
-                      disabled={authBusy}
-                      placeholder="you@example.com"
-                    />
-                  </label>
-                  <div className="btn-row">
-                    <button type="submit" className="btn btn-primary" disabled={authBusy}>
-                      {authBusy ? "Signing in…" : "Sign In"}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-default"
-                      onClick={handleCancelEmailLink}
-                      disabled={authBusy}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </form>
-              </div>
-            </section>
-          </div>
-        ) : !user ? (
-          <div className="auth-wrap">
-            <section className="panel">
-              <div className="panel-head">ACCOUNT SIGN IN</div>
-              <div className="panel-body">
-                <p className="panel-lead">
-                  Sign in with the same account used in the Train Fusion app to inspect rides linked
-                  to it.
-                </p>
-
-                {authError && <div className="notice notice-error" role="alert">{authError}</div>}
-                {authNotice && <div className="notice notice-info" role="status">{authNotice}</div>}
-
-                <div className="provider-stack">
-                  <button
-                    type="button"
-                    className="btn btn-apple"
-                    disabled={authBusy}
-                    onClick={() => void runSignIn(signInWithApple)}
-                  >
-                    Continue with Apple
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-default"
-                    disabled={authBusy}
-                    onClick={() => void runSignIn(signInWithGoogle)}
-                  >
-                    Continue with Google
-                  </button>
-                </div>
-
-                <div className="rule-label">
-                  <span>EMAILED SIGN-IN LINK</span>
-                </div>
-
-                <form className="email-row" onSubmit={handleEmailSubmit}>
-                  <label className="sr-only" htmlFor="signin-email">Email address</label>
-                  <input
-                    id="signin-email"
-                    type="email"
-                    autoComplete="email"
-                    required
-                    value={emailInput}
-                    onChange={(e) => setEmailInput(e.target.value)}
-                    disabled={authBusy}
-                    placeholder="you@example.com"
-                  />
-                  <button type="submit" className="btn btn-primary" disabled={authBusy}>
-                    {authBusy ? "Sending…" : "Send Link"}
-                  </button>
-                </form>
-              </div>
-            </section>
+        {!user ? (
+          <div className="home">
+            <p className="home-text">Hear and feel trains.</p>
           </div>
         ) : (
           <div className="catalog-layout">
@@ -537,12 +466,116 @@ export function App() {
         )}
       </main>
 
-      <footer className="foot">
-        <div className="foot-inner">
-          <span>Train Fusion — independent train operations &amp; sensor fusion project</span>
-          <a href="/privacy">Privacy Policy</a>
+      {signInOpen && !user && (
+        <div
+          className="modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeSignIn();
+          }}
+        >
+          <div className="modal" role="dialog" aria-modal="true" aria-label="Sign in">
+            <div className="modal-close-row">
+              <button
+                type="button"
+                className="modal-close"
+                aria-label="Close"
+                onClick={closeSignIn}
+              >
+                ×
+              </button>
+            </div>
+            <div className="modal-body">
+              {!authConfigured ? (
+                <p className="muted">
+                  This build is missing <code>VITE_FIREBASE_API_KEY</code>. Run{" "}
+                  <code>just web-config</code> and restart or rebuild.
+                </p>
+              ) : !authReady ? (
+                <p className="muted">Checking account session…</p>
+              ) : emailLinkUrl ? (
+                <>
+                  <p className="panel-lead">
+                    Enter the email address you requested this sign-in link for.
+                  </p>
+                  {authError && <div className="notice notice-error" role="alert">{authError}</div>}
+                  <form className="form-stack" onSubmit={handleConfirmEmailSubmit}>
+                    <label className="field">
+                      <span className="field-label">EMAIL ADDRESS</span>
+                      <input
+                        type="email"
+                        autoComplete="email"
+                        required
+                        value={confirmEmailInput}
+                        onChange={(e) => setConfirmEmailInput(e.target.value)}
+                        disabled={authBusy}
+                        placeholder="you@example.com"
+                      />
+                    </label>
+                    <div className="btn-row">
+                      <button type="submit" className="btn btn-default" disabled={authBusy}>
+                        {authBusy ? "Signing in…" : "Sign In"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-default"
+                        onClick={closeSignIn}
+                        disabled={authBusy}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                </>
+              ) : (
+                <>
+                  {authError && <div className="notice notice-error" role="alert">{authError}</div>}
+                  {authNotice && <div className="notice notice-info" role="status">{authNotice}</div>}
+
+                  <div className="provider-stack">
+                    <button
+                      type="button"
+                      className="btn btn-default"
+                      disabled={authBusy}
+                      onClick={() => void runSignIn(signInWithApple)}
+                    >
+                      Continue with Apple
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-default"
+                      disabled={authBusy}
+                      onClick={() => void runSignIn(signInWithGoogle)}
+                    >
+                      Continue with Google
+                    </button>
+                  </div>
+
+                  <div className="rule-label">
+                    <span>EMAILED SIGN-IN LINK</span>
+                  </div>
+
+                  <form className="email-row" onSubmit={handleEmailSubmit}>
+                    <label className="sr-only" htmlFor="signin-email">Email address</label>
+                    <input
+                      id="signin-email"
+                      type="email"
+                      autoComplete="email"
+                      required
+                      value={emailInput}
+                      onChange={(e) => setEmailInput(e.target.value)}
+                      disabled={authBusy}
+                      placeholder="you@example.com"
+                    />
+                    <button type="submit" className="btn btn-default" disabled={authBusy}>
+                      {authBusy ? "Sending…" : "Send Link"}
+                    </button>
+                  </form>
+                </>
+              )}
+            </div>
+          </div>
         </div>
-      </footer>
+      )}
     </div>
   );
 }
