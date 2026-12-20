@@ -95,7 +95,7 @@ final class LiveInference: @unchecked Sendable {
     }
 
     /// Cancels the timer, drains remaining buffered samples, and computes the final smoothed
-    /// 0.1 Hz trajectory and exact Layer 1 sufficient statistics on the inference queue
+    /// 0.5 Hz trajectory and exact Layer 1 sufficient statistics on the inference queue
     /// (smoothing an hour takes a second or so: not on the main thread).
     func finish() async -> FinalSnapshot {
         timer?.cancel()
@@ -119,7 +119,7 @@ final class LiveInference: @unchecked Sendable {
         guard let engine else { return FinalSnapshot(belief: beliefs.last, trajectory: nil, stats: nil) }
         return FinalSnapshot(
             belief: beliefs.last,
-            trajectory: engine.smoothedTrajectory(step: 10),
+            trajectory: engine.smoothedTrajectory(),
             stats: engine.sufficientStats()
         )
     }

@@ -135,8 +135,22 @@ struct Ride: Codable, Identifiable, Equatable {
         return day + (isSample ? "Sample: " : "") + origin + (destination.map { " → " + $0 } ?? "") + (sure ? "" : " (unsure)")
     }
 
-    /// The body of PUT /v1/measurements/<id>.
-    var apiBody: [String: Any] {
+    /// The body of PUT /v1/measurements/<id>, every number in it with at most two decimals.
+    var apiBody: [String: Any] { Self.twoDecimals(apiBodyExact) as! [String: Any] }
+
+    /// Every Double in `value` (dictionaries and arrays included) rounded to two decimals, as
+    /// a Decimal: JSONSerialization writes a Double in full (27.43 can come out as
+    /// 27.430000000000000), a Decimal digit for digit. Not finite (or absurdly large): null.
+    private static func twoDecimals(_ value: Any) -> Any {
+        switch value {
+        case let d as Double: return d.isFinite && abs(d) < 1e15 ? Decimal(Int64((d * 100).rounded())) / 100 : NSNull()
+        case let a as [Any]: return a.map(twoDecimals)
+        case let o as [String: Any]: return o.mapValues(twoDecimals)
+        default: return value
+        }
+    }
+
+    private var apiBodyExact: [String: Any] {
         let trajectoryBody: Any = trajectory.map { t in
             [
                 "started_unix_s": t.startedUnixS,

@@ -33,7 +33,7 @@ enum FinishRide {
                 while let b = engine.processNext() { last = b }
             }
             let t = Date()
-            let trajectory = engine.smoothedTrajectory(step: 10)
+            let trajectory = engine.smoothedTrajectory()
             let t1 = Date()
             let stats = engine.sufficientStats()
             let t2 = Date()

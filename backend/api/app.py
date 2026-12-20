@@ -134,8 +134,8 @@ class Stop(Strict):
 class Trajectory(Strict):
     started_unix_s: float
     step_s: float = Field(gt=0, le=60)
-    speed_mps: list[float] = Field(max_length=5000)
-    position_m: list[float | None] | None = Field(default=None, max_length=5000)
+    speed_mps: list[float] = Field(max_length=10000)
+    position_m: list[float | None] | None = Field(default=None, max_length=10000)
 
 
 class Measurement(Strict):

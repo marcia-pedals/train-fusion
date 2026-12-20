@@ -18,7 +18,7 @@ flags & 0x01: likewise for the smoothing (the first door-open chime only).
 
 `rebuild` reruns the app's forward filter (Engine.swift, advance/weighed) and its backward
 pass (smooth) from these alone. With --trajectory (a measurement's JSON, as uploaded), it
-compares its smoothed speed with the measurement's 0.1 Hz trajectory.
+compares its smoothed speed with the measurement's trajectory.
 """
 from __future__ import annotations
 

@@ -211,7 +211,7 @@ final class Recorder {
 
     /// What the model believed when the recording was stopped: the stops it found, when
     /// the train stood, left, and the doors opened and closed at each (the start of each chime),
-    /// its best guess at the stations, the 0.1 Hz smoothed trajectory, and the trip with its
+    /// its best guess at the stations, the 0.5 Hz smoothed trajectory, and the trip with its
     /// schedule. Null if it never ran.
     private func inferred(_ final: LiveInference.FinalSnapshot?) -> Any {
         Self.inferred(final?.belief ?? inference.belief, final, startedUptime: started.uptime)
