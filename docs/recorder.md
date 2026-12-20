@@ -75,11 +75,11 @@ Three, behind a tab bar:
   still have something shared. When there are both, each is a section that folds away
   (tap its header); the first starts open, the second folded. A row is titled by the day and where the
   model heard the ride start and end with the short station names ("Jan 5 · Millbrae → San Jose"; "Jan 5 · Unknown
-  ride" if it named no stop), then the time, length and size (while the recording is on the phone), then what's
+  ride" if it named no stop), then the time and size (while the recording is on the phone), then what's
   shared, in words ("Not Shared", "Shared: Measurements", "Shared: Measurements,
   Recording"), followed by anything under way ("Sharing Recording 43%", "Couldn't share
   Measurements"). Tapping a row opens the ride, titled like the row: over everything one line,
-  its time, duration and car (if typed in, with where in it), then two tabs, opening
+  its time and car (if typed in, with where in it), then two tabs, opening
   on Trip.
   **Trip**: Play back while the recording is on the phone (Stop playback for the ride being
   played back), then the same stops table as the Measure tab's Trip tab, with only the stops

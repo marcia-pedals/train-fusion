@@ -305,21 +305,11 @@ extension Ride {
 
     var date: Date? { RecordingID.date(id) }
 
-    var duration: String? {
-        guard let started, let ended, stoppedProperly else { return nil }
-        let duration = ended - started
-        return Duration.seconds(duration.rounded()).formatted(.time(pattern: duration >= 3600 ? .hourMinuteSecond : .minuteSecond))
-    }
-
-    /// Time · length · size (while the recording is on the phone), for the row (the date is
-    /// in the title).
+    /// Time · size (while the recording is on the phone), for the row (the date is in the
+    /// title).
     func summary(_ recording: Recording?) -> String {
         var parts = [date.map(Self.timeFormat.string) ?? id]
-        if let duration {
-            parts.append(duration)
-        } else if recording != nil {
-            parts.append("not stopped properly")
-        }
+        if recording != nil, !stoppedProperly { parts.append("not stopped properly") }
         if let recording, !isSample {  // nothing when it isn't on the phone
             parts.append(ByteCountFormatter.string(fromByteCount: recording.bytes, countStyle: .file))
         }
@@ -408,14 +398,10 @@ struct RideDetail: View {
         }
     }
 
-    /// One line over both tabs: time · duration · the car (the date is in the title).
+    /// One line over both tabs: time · the car (the date is in the title).
     private func header(_ ride: Ride) -> some View {
         var parts = [ride.date.map(Ride.timeFormat.string) ?? ride.id]
-        if let duration = ride.duration {
-            parts.append(duration)
-        } else if store.recordings[id] != nil {
-            parts.append("not stopped properly")
-        }
+        if store.recordings[id] != nil, !ride.stoppedProperly { parts.append("not stopped properly") }
         if let train = ride.trainText { parts.append("Car " + train) }
         return Text(parts.joined(separator: " · "))
             .font(.subheadline.monospacedDigit())
