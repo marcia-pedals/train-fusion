@@ -2,7 +2,6 @@ import type {
   AdminMeasurementRecord,
   AdminUploadRecord,
   MeasurementRecord,
-  StopInfo,
   TrainInfo,
   UploadRecord,
 } from "./api";
@@ -14,7 +13,7 @@ export interface RideItem {
   train: TrainInfo | null;
   direction: string | null;
   stationConfidence: number | null;
-  stops: StopInfo[];
+  route: string | null;
   hasMeasurements: boolean;
   recordingStatus: "complete" | "pending" | null;
 }
@@ -24,17 +23,6 @@ export interface AdminRideItem extends RideItem {
   uid: string | null;
   email: string | null;
   deviceId: string | null;
-}
-
-const SHORT_STATIONS: Record<string, string> = {
-  "San Francisco 4th & King Street": "San Francisco",
-  "South San Francisco": "South SF",
-  "California Avenue": "California Ave",
-  "San Jose Diridon": "San Jose",
-};
-
-export function stationShortName(name: string): string {
-  return SHORT_STATIONS[name] ?? name;
 }
 
 /** Parses a UTC recording id like "20261115T181502Z" into unix seconds. */
@@ -90,7 +78,7 @@ export function mergeRides(
       train: m?.train ?? null,
       direction: m?.direction ?? null,
       stationConfidence: m?.station_confidence ?? null,
-      stops: m?.stops ?? [],
+      route: m?.route ?? null,
       hasMeasurements: m !== undefined,
       recordingStatus,
     });
@@ -149,7 +137,7 @@ export function mergeAdminRides(
       train: m?.train ?? null,
       direction: m?.direction ?? null,
       stationConfidence: m?.station_confidence ?? null,
-      stops: m?.stops ?? [],
+      route: m?.route ?? null,
       hasMeasurements: m !== undefined,
       recordingStatus: u?.status ?? null,
       uid: m?.uid ?? u?.uid ?? null,
@@ -179,16 +167,11 @@ export function formatOwner(ride: Pick<AdminRideItem, "uid" | "email" | "deviceI
   return {id: "—", detail: null};
 }
 
-/** Where the localizer heard the ride start and end (matches Ride.title in the iOS app). */
+/** Route label for the table (matches Ride.title in the iOS app). */
 export function rideTitle(ride: RideItem): string {
-  const named = ride.stops
-    .map((s) => s.station)
-    .filter((s): s is string => typeof s === "string" && s.length > 0);
-  if (named.length > 0) {
-    const origin = stationShortName(named[0]);
-    const dest = named.length > 1 ? stationShortName(named[named.length - 1]) : null;
+  if (ride.route) {
     const sure = (ride.stationConfidence ?? 0) > 0.9;
-    return origin + (dest ? ` → ${dest}` : "") + (sure ? "" : " (unsure)");
+    return ride.route + (sure ? "" : " (unsure)");
   }
   if (!ride.hasMeasurements) {
     return "Uploaded recording";

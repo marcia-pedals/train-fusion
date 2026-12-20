@@ -39,8 +39,15 @@ MAX_MEASUREMENT_BODY = 256 * 1024
 MAX_UPLOAD_BODY = 64 * 1024
 MAX_POSTERIOR_META_BODY = 4 * 1024
 ROLES = ("member", "admin")
+SHORT_STATIONS = {
+    "San Francisco 4th & King Street": "San Francisco",
+    "South San Francisco": "South SF",
+    "California Avenue": "California Ave",
+    "San Jose Diridon": "San Jose",
+}
 
 # Firestore field projections for list/summary views (skips large blobs like trajectory and upload files).
+# `stops` is projected only to compute `route` in summary responses and is omitted from the response.
 MEASUREMENT_SUMMARY_FIELDS = (
     "ride_id",
     "started_unix_s",
@@ -61,6 +68,21 @@ ADMIN_UPLOAD_LIST_FIELDS = UPLOAD_LIST_FIELDS + ("device_hash",)
 def role_of(user: dict | None) -> Literal["member", "admin"]:
     role = (user or {}).get("role")
     return role if role in ROLES else "member"
+
+
+def station_short_name(name: str) -> str:
+    return SHORT_STATIONS.get(name, name)
+
+
+def compute_route(stops: Sequence[dict] | None) -> str | None:
+    """Short origin → destination string from a measurement's stops, or None if none are named."""
+    named = [s["station"] for s in (stops or []) if isinstance(s.get("station"), str) and s["station"]]
+    if not named:
+        return None
+    origin = station_short_name(named[0])
+    if len(named) == 1:
+        return origin
+    return f"{origin} → {station_short_name(named[-1])}"
 
 
 @dataclass
@@ -525,7 +547,6 @@ def create_app(deps: Deps | None = None) -> FastAPI:
 
     def format_measurement(raw_doc: dict, *, summary: bool) -> dict:
         if summary:
-            stops = [{"station": s.get("station")} for s in (raw_doc.get("stops") or [])]
             return {
                 "id": raw_doc["ride_id"],
                 "started_unix_s": raw_doc.get("started_unix_s"),
@@ -533,7 +554,7 @@ def create_app(deps: Deps | None = None) -> FastAPI:
                 "train": raw_doc.get("train"),
                 "direction": raw_doc.get("direction"),
                 "station_confidence": raw_doc.get("station_confidence"),
-                "stops": stops,
+                "route": compute_route(raw_doc.get("stops")),
                 "linked": raw_doc.get("uid") is not None,
                 "shared_at_unix_s": unix(raw_doc.get("shared_at")),
                 "deletion_requested": raw_doc.get("deletion_requested_at") is not None,

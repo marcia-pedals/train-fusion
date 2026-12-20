@@ -242,7 +242,7 @@ def test_measurement_extended_metadata_and_posterior_blob(env):
     assert m["posterior_bytes"] == 1234
     assert "pending_posterior_blob" not in m
 
-    # summary=true projects only table metadata (no trajectory, posterior, model_hash, or stop timestamps)
+    # summary=true projects only table metadata (computes route and omits stops, trajectory, posterior, model_hash)
     selects: list[tuple[str, object]] = []
     orig_query = env.docs.query
 
@@ -265,15 +265,60 @@ def test_measurement_extended_metadata_and_posterior_blob(env):
         "train": body["train"],
         "direction": body["direction"],
         "station_confidence": body["station_confidence"],
-        "stops": [{"station": "Example"}],
+        "route": "Example",
         "linked": True,
         "shared_at_unix_s": env.clock().timestamp(),
         "deletion_requested": False,
     }
+    assert "stops" not in summary
     assert selects and all(
         col == "measurements" and fields is not None and "trajectory" not in fields
         for col, fields in selects
     )
+
+
+def test_measurement_summary_route_formatting(env):
+    cases = [
+        (
+            "20300101T120000Z",
+            [
+                {"station": None},
+                {"station": "San Francisco 4th & King Street"},
+                {"station": "South San Francisco"},
+                {"station": "San Jose Diridon"},
+                {"station": None},
+            ],
+            "San Francisco → San Jose",
+        ),
+        (
+            "20300101T130000Z",
+            [
+                {"station": "South San Francisco"},
+                {"station": "California Avenue"},
+            ],
+            "South SF → California Ave",
+        ),
+        (
+            "20300101T140000Z",
+            [{"station": "San Francisco 4th & King Street"}],
+            "San Francisco",
+        ),
+        (
+            "20300101T150000Z",
+            [{"station": None}, {"station": ""}],
+            None,
+        ),
+    ]
+    for rec, stops, _ in cases:
+        assert put(env, device=DEVICE, rec=rec, body={**MEASUREMENT, "stops": stops}).status_code == 201
+
+    listed = env.client.get(
+        "/v1/measurements?summary=true", headers=env.headers(device=DEVICE)
+    ).json()["measurements"]
+    by_id = {m["id"]: m for m in listed}
+    for rec, _, expected_route in cases:
+        assert by_id[rec]["route"] == expected_route
+        assert "stops" not in by_id[rec]
 
 
 def test_admin_rides_summary_projects_fields(env):
@@ -324,8 +369,8 @@ def test_admin_rides_summary_projects_fields(env):
     assert m["uid"] == "u2"
     assert m["email"] == "u2@example.com"
     assert len(m["device_id"]) == 16
-    assert m["stops"] == [{"station": "Example"}]
-    for omitted in ("trajectory", "app_version", "model_hash", "posterior_blob", "posterior_bytes"):
+    assert m["route"] == "Example"
+    for omitted in ("stops", "trajectory", "app_version", "model_hash", "posterior_blob", "posterior_bytes"):
         assert omitted not in m
 
     assert selects["users"] == ("email",)

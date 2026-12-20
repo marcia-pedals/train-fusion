@@ -127,9 +127,9 @@ Auth: device secret and/or account. This device's and the account's:
 "shared_at_unix_s": ..., "deletion_requested": bool}]}`, newest first.
 
 Query: `summary=true` projects only the table metadata from Firestore (`started_unix_s`,
-`ended_unix_s`, `train`, `direction`, `station_confidence`, station-only `stops`,
-`linked`, `shared_at_unix_s`, `deletion_requested`), omitting `trajectory`, `app_version`,
-`model_hash`, posterior fields, and stop timestamps.
+`ended_unix_s`, `train`, `direction`, `station_confidence`, `route` computed from `stops`,
+`linked`, `shared_at_unix_s`, `deletion_requested`), omitting `stops`, `trajectory`,
+`app_version`, `model_hash`, and posterior fields.
 
 ### `POST /v1/measurements/deletion-request`
 
