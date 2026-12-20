@@ -246,7 +246,7 @@ extension PlaceCard {
 
     private func phase(_ p: Belief.Place) -> PlacePhase {
         guard previous(p) != nil, !belief.modeP.isEmpty else { return .between }
-        // Only once the latest stop has been counted (the train has stood for 10 s or so)
+        // Only once the latest stop has been counted (the train has stood for 5 s or so)
         // and taken to be at this station: until then `p` is still the leg being finished.
         guard belief.stopLog.last?.station == p.last, belief.distanceSinceStop < 50 else { return .between }
         // standing, and after that until the train is clearly moving

@@ -110,7 +110,9 @@ def beliefs(p, f, variant="full", res=None, pats=None):
     if variant == "causal":  # no resting phone, as far as the station layer's yaw rate goes
         seen = dataclasses.replace(res, phone=np.full_like(res.phone, phone_state.HANDLED))
     loc = stations.localise(seen, f, use=() if exact else stations.ALL, causal=True, patterns=pats)
-    out = {"v": r(res.v_filt, 3), "mode": r(res.mode_p_filt, 4), "stops": loc.t_stop.tolist(), "legs": r(loc.leg_m, 1),
+    out = {"v": r(res.v_filt, 3), "mode": r(res.mode_p_filt, 4),
+           "v_now": r(res.v_now, 3), "mode_now": r(res.mode_p_now, 4),
+           "stops": loc.t_stop.tolist(), "legs": r(loc.leg_m, 1),
            "p_real": r(loc.p_real_filt, 4), "now": [top(x) for x in loc.now_filt],
            "path": [] if loc.path is None else loc.path.tolist(), "path_dir": int(loc.path_dir),
            "patterns": [q.name for q in loc.patterns], "pattern_p": r(loc.pattern_p_filt, 4)}

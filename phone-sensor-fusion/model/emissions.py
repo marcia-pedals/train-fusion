@@ -153,6 +153,18 @@ class RumbleLive:
         self._init: list[float] = []
         self._out = np.empty(states.N)
 
+    def copy(self) -> RumbleLive:
+        """Cheap snapshot sharing immutable parameters while copying mutable tracker state."""
+        c = object.__new__(RumbleLive)
+        c.mu_speed, c.mu, c.mu2 = self.mu_speed, self.mu, self.mu2
+        c.sd, c.weight = self.sd, self.weight
+        c.ar_phi, c.ar_sd, c.ar_weight = self.ar_phi, self.ar_sd, self.ar_weight
+        c.delta = self.delta
+        c.w_sum = self.w_sum
+        c._init = list(self._init)
+        c._out = np.empty(states.N)
+        return c
+
     def _offset_var(self) -> float:
         return (RUMBLE_LIVE_INIT_SD ** 2) / (1.0 + self.w_sum / 20.0)
 

@@ -297,7 +297,7 @@ def _lse(x, axis):
 START_CHIME_S = 1.0  # the localiser starts once a door chime has been heard this long in a row,
 START_CHIME_MIN = 0.15  # counting only seconds with at least this much of it (fit.CHIME_EDGES[0])
 STAND_AFTER_MOVING_S = 20  # after that, a stand counts only after moving this long in a row since the last stop
-STAND_MIN_S = 10  # ... and once it has lasted this long
+STAND_MIN_S = 5  # ... and once it has lasted this long
 
 
 def start(f: dict) -> int | None:
@@ -336,11 +336,11 @@ def stops(res: Result, f: dict, causal: bool) -> np.ndarray:
 
 def standing(res: Result, causal: bool) -> np.ndarray:
     """[T] whether stops() takes the train to be standing in each frame: P(standing) above
-    1/2, smoothed over the whole ride (hindsight) or (causal) filtered. Not the first layer's
-    Viterbi path: as one path it can stand where the belief second by second says moving
-    (on one ride, the last 48 s of an approach), which drops that distance and puts the
-    stop early."""
-    p = res.mode_p_filt if causal else res.mode_p
+    1/2, smoothed over the whole ride (hindsight) or (causal) current live belief (without
+    the delayed wheel lines on the last WHEEL_LAG seconds). Not the first layer's Viterbi
+    path: as one path it can stand where the belief second by second says moving (on one
+    ride, the last 48 s of an approach), which drops that distance and puts the stop early."""
+    p = getattr(res, "mode_p_now", res.mode_p_filt) if causal else res.mode_p
     return p[:, MOVING] < 0.5
 
 
@@ -375,7 +375,7 @@ def _sliding_drift_exceeded(th: np.ndarray, window: int, max_drift: float) -> np
 
 
 def _heading_meas(res: Result, f: dict, t_stop: np.ndarray, causal: bool,
-                  upto: int | None = None) -> np.ndarray | None:
+                  upto: int | None = None, pending=None) -> np.ndarray | None:
     """Compass heading [:upto] directly from Layer 1's travel direction (`res.along.u` in
     hindsight, `res.live.u_frame` causally), after applying Layer 1 (mag_accuracy gate) and
     Layer 2 (causal 5-minute sliding-window gyro-frame north-drift gate starting at the first
@@ -391,7 +391,15 @@ def _heading_meas(res: Result, f: dict, t_stop: np.ndarray, causal: bool,
     if causal:
         if res.live is None or res.live.u_frame is None:
             return None
-        h = motion.compass_frame(f["att_q"][:M], f[gq_key][:M], res.live.u_frame[:M])
+        u_frame = res.live.u_frame[:M]
+        if pending is not None and pending.u_frame is not None:
+            u_frame = u_frame.copy()
+            s_st = pending.step_start
+            n_fill = max(min(M - 1 - s_st, len(pending.u_frame)), 0)
+            if n_fill:
+                u_frame[s_st:s_st + n_fill] = pending.u_frame[:n_fill]
+            u_frame[M - 1] = np.nan
+        h = motion.compass_frame(f["att_q"][:M], f[gq_key][:M], u_frame)
     else:
         if res.along is None or "acc_frame" not in f:
             return None
@@ -421,14 +429,16 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE,
     t_stop = stops(res, f, causal)
     # the yaw rate: the gyro's where the phone rests; elsewhere the one the train's sideways
     # acceleration implies (model/along.py, Curves), which needs no resting phone
-    yaw = yaw_sd = None
+    yaw = yaw_sd = yaw_gyro = None
     if "yaw" in use:
-        yaw = motion.yaw_rate(f, (res.phone == phone_state.RESTING).astype(float))
-        yaw_sd = np.full(len(yaw), YAW_SD)
+        yaw_gyro = motion.yaw_rate(f, (res.phone == phone_state.RESTING).astype(float))
+        yaw_sd = np.full(len(yaw_gyro), YAW_SD)
         cross = res.yaw_cross_filt if causal else res.yaw_cross
         if cross is not None:
-            yaw_sd[~np.isfinite(yaw)] = YAW_CROSS_SD
-            yaw = np.where(np.isfinite(yaw), yaw, cross[:len(yaw)])
+            yaw_sd[~np.isfinite(yaw_gyro)] = YAW_CROSS_SD
+            yaw = np.where(np.isfinite(yaw_gyro), yaw_gyro, cross[:len(yaw_gyro)])
+        else:
+            yaw = yaw_gyro
     meas = {"yaw": yaw, "yaw_sd": yaw_sd, "heading": None}
     # the legs' distances: no distance while the train is taken to be standing, else a long
     # hold, at a P(moving) of a few tenths, adds hundreds of metres to the next leg.
@@ -443,24 +453,41 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE,
                          patterns=pats)
     runs = []
     prev_g = prev_b = None
-    v = res.v_filt.copy()
+    v = res.v_now.copy()
     stand = np.zeros(len(v), bool)
     span_cache: dict = {}
     last_idx = len(t_stop) - 1
     for j, tj in enumerate(t_stop):
         tj = int(tj)
-        g, b_msg, t_conv = hmm.smooth_upto_cached(res.msgs, res.log_b, res.trans, tj, prev_g, prev_b)
-        prev_g, prev_b = g, b_msg
+        pend = res.pending_at(tj)
+        g, b_msg, t_conv = hmm.smooth_upto_cached(res.msgs, res.log_b, res.trans, tj, prev_g, prev_b, pending=pend)
+        if pend is None:
+            prev_g, prev_b = g, b_msg
+        elif pend.s_end >= 0:
+            prev_g, prev_b = g[:pend.s_end + 1], b_msg[:pend.s_end + 1]
+        else:
+            prev_g = prev_b = None
         s0 = t_conv + 1
         v[s0:tj + 1] = g[s0:] @ states.V
         stand[s0:tj + 1] = g[s0:, states.N_STOPPED:].sum(axis=1) < 0.5
-        meas_j = {**meas, "heading": _heading_meas(res, f, t_stop[:j + 1], True, upto=tj + 1) if "heading" in use else None}
+        yaw_j = yaw
+        if yaw is not None and pend is not None and pend.yaw_cross is not None:
+            yaw_j = yaw.copy()
+            s_st = pend.step_start
+            n_fill = max(min(tj - s_st, len(pend.yaw_cross)), 0)
+            if n_fill:
+                g_sl = yaw_gyro[s_st:s_st + n_fill]
+                yaw_j[s_st:s_st + n_fill] = np.where(np.isfinite(g_sl), g_sl, pend.yaw_cross[:n_fill])
+            if not np.isfinite(yaw_gyro[tj]):
+                yaw_j[tj] = np.nan
+        meas_j = {**meas, "yaw": yaw_j,
+                  "heading": _heading_meas(res, f, t_stop[:j + 1], True, upto=tj + 1, pending=pend) if "heading" in use else None}
         runs.append(_localise(tr, meas_j, use, t_stop[:j + 1], odometry(v, stand), v, p_false,
                               full=(j == last_idx), span_cache=span_cache, valid_upto=t_conv,
                               patterns=pats))
     if not runs:
         stand_c = standing(res, True)
-        return _localise(tr, meas, use, t_stop, odometry(res.v_filt, stand_c), res.v_filt, p_false,
+        return _localise(tr, meas, use, t_stop, odometry(res.v_now, stand_c), res.v_now, p_false,
                          patterns=pats)
     last = runs[-1]
     return Localisation(t_stop=t_stop, leg_m=np.array([r.leg_m[-1] for r in runs[1:]]),

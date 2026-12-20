@@ -13,7 +13,8 @@ import simd
 ///    using everything already in for them (all but those lines). It is exactly the belief
 ///    about now given all that has arrived, and is what gets shown. It is recomputed each
 ///    second (three extra forward steps), so nothing in it is ever double-counted.
-/// Stops and the station layer advance with the settled belief.
+/// Stops and the station layer advance with the current belief (smoothing the settled
+/// history plus the pending seconds).
 ///
 /// The along-track acceleration is model/infer.py's online filter: the reading in the
 /// gyro frame, in any phone state, along a direction and about a zero that a tracker
@@ -27,8 +28,8 @@ import simd
 ///
 /// Stops and the station layer are model/stations.py's, run causally (`localise(causal=True)`):
 ///  - the first stop is when a door chime, opening or closing, has been heard for 1 s;
-///    after it, each time the filter has had the train standing for 10 s after moving for
-///    20 s;
+///    after it, each time the current filter has had the train standing for 5 s after
+///    moving for 20 s;
 ///  - at each stop the filter's beliefs since the first stop are smoothed given
 ///    everything up to then (a backward pass, in which only the first door-open chime
 ///    may re-anchor), and the station layer is run again over
@@ -91,6 +92,7 @@ final class InferenceEngine {
         let toneRel: [Double]  // the motor tone's relative log-likelihood per speed
         let toneSteady: [Float]  // the audio line spectrum with its steady lines out
         let heard: Bool  // a door-open chime is heard: the step into this second may re-anchor
+        let heardSmooth: Bool  // for smoothing: only the first door-open chime cluster may re-anchor
         let anyChime: Bool  // a door chime, opening or closing, is heard
         var from: From {
             From(accLive: frame.accLive, liveQ: frame.liveQ, turning: pow(10, Double(frame.gyroRms)),
@@ -157,7 +159,7 @@ final class InferenceEngine {
     private var toneHistory = SteadyLines()
     private var accelHistory = SteadyLines()
 
-    // stops (settled): model/stations.py's stops()
+    // stops (current): model/stations.py's stops(causal=True)
     private var chimeRun = [0.0, 0.0]  // door-open / door-close chime heard so far in a row
     private var movingRun = 0, standingRun = 0, standStart = 0
     private var leg = false  // has moved long enough since the last stop for a stand to count
@@ -165,12 +167,12 @@ final class InferenceEngine {
     private var stopStood: [Int] = []
     private var stopLeft: [Int?] = []  // the first second moving after each stop; nil while still there
     private var legs: [Double] = []
-    private var openEdges: [Int] = [], closeEdges: [Int] = []  // leading edges of the door chimes (settled)
+    private var openEdges: [Int] = [], closeEdges: [Int] = []  // leading edges of the door chimes (current)
     private var openArmed = true, closeArmed = true
-    private var firstHeard: Int?  // the first second a door-open chime was heard in (settled)
+    private var firstHeard: Int?  // the first second a door-open chime was heard in (prompt)
     private var kept: [Kept] = []  // every settled second (indexed by second t)
     private var seconds: [Second] = []  // every settled second
-    private var since = 0.0  // m since the latest stop, by the settled belief
+    private var since = 0.0  // m since the latest stop, from settled seconds strictly after it
     private let stationLayer: StationLayer
     private let timetable: RideTimetable?
 
@@ -249,13 +251,63 @@ final class InferenceEngine {
         }
         // the current belief: the settled one carried through what is still pending
         var now = settled
-        var ahead = 0.0  // m beyond the settled belief
+        var ahead = 0.0  // m beyond the settled belief (from pending seconds strictly after the latest stop)
         var reading: Double?
+        var pendingKept: [Kept] = []
+        var pendingSteps: [Step] = []
+        pendingKept.reserveCapacity(pending.count)
+        pendingSteps.reserveCapacity(pending.count)
         for p in pending {
-            reading = advance(&now, p.lb, p).reading
-            ahead += travelled(now.alpha)
+            let step = advance(&now, p.lb, p)
+            reading = step.reading
+            pendingSteps.append(step)
+            pendingKept.append(Kept(alpha: now.alpha.map { Float($0) }, b: step.b.map { Float($0) },
+                                    heard: p.heardSmooth, heardOnline: p.heard, factor: step.factor, ar: step.ar))
+            if let lastStop = stopTimes.last, p.frame.second > lastStop {
+                ahead += travelled(now.alpha)
+            }
         }
         var b = summarise(now.alpha, second: frame.second)
+
+        // stops (model/stations.py: start, stops_from, on the current belief)
+        let t = frame.second
+        let stand = b.modeP[0] < 0.5
+        if stand {
+            if standingRun == 0 { standStart = t }
+            (movingRun, standingRun) = (0, standingRun + 1)
+        } else {
+            (movingRun, standingRun) = (movingRun + 1, 0)
+        }
+        var stop = false
+        if stopTimes.isEmpty {
+            let s = model.stations
+            for (k, x) in [frame.openChime, frame.closeChime].enumerated() {
+                chimeRun[k] = Double(x) >= s["START_CHIME_MIN"]! ? chimeRun[k] + Double(x) : 0
+                if chimeRun[k] >= s["START_CHIME_S"]! { stop = true }
+            }
+            if stop { (movingRun, standingRun) = (0, 0) }  // (the rule counts from the second after)
+        } else {
+            leg = leg || movingRun >= Int(model.stations["STAND_AFTER_MOVING_S"]!)
+            if leg, standingRun >= Int(model.stations["STAND_MIN_S"]!) {
+                stop = true
+                leg = false
+            }
+        }
+        if stop {
+            stopStood.append(stand ? standStart : t)  // (the start of this stand: the counters are reset, not standStart)
+            stopTimes.append(t)
+            stopLeft.append(nil)
+            localise(pendingKept: pendingKept, pendingSteps: pendingSteps)
+            since = 0
+            ahead = 0
+        } else if !stopTimes.isEmpty {
+            if !stand, stopLeft[stopLeft.count - 1] == nil { stopLeft[stopLeft.count - 1] = t }
+        }
+        // the leading edges of the door chimes, for the log of stops
+        let pOpen = now.alpha[model.open_chime_state], pClose = now.alpha[model.close_chime_state]
+        if openArmed, pOpen > 0.5 { openArmed = false; openEdges.append(t) } else if pOpen < 0.1 { openArmed = true }
+        if closeArmed, pClose > 0.5 { closeArmed = false; closeEdges.append(t) } else if pClose < 0.1 { closeArmed = true }
+
         b.phoneState = prepared.phoneState
         b.accelInUse = now.tracker?.u.known ?? false
         b.accelReading = b.accelInUse ? reading : nil
@@ -338,13 +390,19 @@ final class InferenceEngine {
         let toneRel = addComb(model.tone, toneSteady, &lb)
         // (the rumble is weighed in each step, by the gain offset learnt so far: advance)
         if state == 0, let v = model.level["vib"] ?? nil { addLevel(v, Double(f.vibDb), &lb) }  // a resting phone only
+        let heard = Double(f.openChime) >= model.chime_edges[0]
+        // the smoothing re-anchors only at the first door-open chime (within 20 s of the
+        // first second one is heard in: model/infer.py, _first_chime_only)
+        // (a chime in the very first second has no step into it)
+        if heard, f.second > 0, firstHeard == nil { firstHeard = f.second }
+        let heardSmooth = heard && f.second > 0 && f.second <= firstHeard! + 20
         return Pending(frame: f, lb: lb, phoneState: state, toneRel: toneRel, toneSteady: toneSteady,
-                       heard: Double(f.openChime) >= model.chime_edges[0],
-                       anyChime: Double(f.openChime) >= model.chime_edges[0] || Double(f.closeChime) >= model.chime_edges[0])
+                       heard: heard, heardSmooth: heardSmooth,
+                       anyChime: heard || Double(f.closeChime) >= model.chime_edges[0])
     }
 
     /// A second's accelerometer spectrum has arrived: finish its emissions and make it
-    /// part of the settled belief; find stops and run the station layer at each.
+    /// part of the settled belief.
     /// `raw`: the accelerometer's power spectrum behind `accelSpec`, for display.
     private func settle(_ p: Pending, _ accelSpec: [Float], raw: [Float]) {
         let t = p.frame.second
@@ -375,59 +433,20 @@ final class InferenceEngine {
         let f = p.frame
         seconds.append(Second(accMean: f.accMean, gyroMean: f.gyroMean, resting: p.phoneState == 0,
                               heading: .init(liveQ: f.liveQ, attitude: f.attitude, magAccuracy: f.magAccuracy)))
-
-        // stops (model/stations.py: start, stops_from)
-        let stand = b.modeP[0] < 0.5
-        if stand {
-            if standingRun == 0 { standStart = t }
-            (movingRun, standingRun) = (0, standingRun + 1)
-        } else {
-            (movingRun, standingRun) = (movingRun + 1, 0)
-        }
-        var stop = false
-        if stopTimes.isEmpty {
-            let s = model.stations
-            for (k, x) in [p.frame.openChime, p.frame.closeChime].enumerated() {
-                chimeRun[k] = Double(x) >= s["START_CHIME_MIN"]! ? chimeRun[k] + Double(x) : 0
-                if chimeRun[k] >= s["START_CHIME_S"]! { stop = true }
-            }
-            if stop { (movingRun, standingRun) = (0, 0) }  // (the rule counts from the second after)
-        } else {
-            leg = leg || movingRun >= Int(model.stations["STAND_AFTER_MOVING_S"]!)
-            if leg, standingRun >= Int(model.stations["STAND_MIN_S"]!) {
-                stop = true
-                leg = false
-            }
-        }
-        // the smoothing re-anchors only at the first door-open chime (within 20 s of the
-        // first second one is heard in: model/infer.py, _first_chime_only)
-        // (a chime in the very first second has no step into it)
-        if p.heard, t > 0, firstHeard == nil { firstHeard = t }
-        let heardSmooth = p.heard && t > 0 && t <= firstHeard! + 20
         kept.append(Kept(alpha: settled.alpha.map { Float($0) }, b: step.b.map { Float($0) },
-                         heard: heardSmooth, heardOnline: p.heard, factor: step.factor, ar: step.ar))
-        if stop {
-            stopStood.append(stand ? standStart : t)  // (the start of this stand: the counters are reset, not standStart)
-            stopTimes.append(t)
-            stopLeft.append(nil)
-            localise()
-            since = 0
-        } else if !stopTimes.isEmpty {
+                         heard: p.heardSmooth, heardOnline: p.heard, factor: step.factor, ar: step.ar))
+        if let lastStop = stopTimes.last, t > lastStop {
             since += travelled(settled.alpha)
-            if !stand, stopLeft[stopLeft.count - 1] == nil { stopLeft[stopLeft.count - 1] = t }
         }
-
-        // the leading edges of the door chimes, for the log of stops
-        let pOpen = settled.alpha[model.open_chime_state], pClose = settled.alpha[model.close_chime_state]
-        if openArmed, pOpen > 0.5 { openArmed = false; openEdges.append(t) } else if pOpen < 0.1 { openArmed = true }
-        if closeArmed, pClose > 0.5 { closeArmed = false; closeEdges.append(t) } else if pClose < 0.1 { closeArmed = true }
     }
 
-    /// Backward smoother from `base` through the latest settled second, returning per-second
-    /// mean speed, standing flag, and cumulative distance since `base`.
-    private func smooth(from base: Int) -> (v: [Double], stand: [Bool], dist: [Double]) {
-        guard base < kept.count else { return ([], [], []) }
-        let m = kept.count - base
+    /// Backward smoother from `base` through `kept` plus any unsettled `extra` seconds,
+    /// returning per-second mean speed, standing flag, and cumulative distance since `base`.
+    private func smooth(from base: Int, extra: [Kept] = []) -> (v: [Double], stand: [Bool], dist: [Double]) {
+        let totalCount = kept.count + extra.count
+        guard base < totalCount else { return ([], [], []) }
+        func keptAt(_ idx: Int) -> Kept { idx < kept.count ? kept[idx] : extra[idx - kept.count] }
+        let m = totalCount - base
         let pr = model.p_reanchor, chime = model.open_chime_state
         var v = [Double](repeating: 0, count: m), stand = [Bool](repeating: false, count: m)
         var beta = [Double](repeating: 1, count: n)
@@ -436,7 +455,7 @@ final class InferenceEngine {
         for i in stride(from: m - 1, through: 0, by: -1) {
             if i < m - 1 {
                 // beta_i = A_(i -> i+1) (b_(i+1) * beta_(i+1)), rescaled
-                let k = kept[base + i + 1]
+                let k = keptAt(base + i + 1)
                 for s in 0..<n { next[s] = Double(k.b[s]) * beta[s] }
                 for s in 0..<n { beta[s] = 0 }
                 let f = k.factor
@@ -462,7 +481,7 @@ final class InferenceEngine {
                 if top > 0 { for s in 0..<n { beta[s] /= top } }
             }
             var total = 0.0
-            let a = kept[base + i].alpha
+            let a = keptAt(base + i).alpha
             for s in 0..<n { gamma[s] = Double(a[s]) * beta[s]; total += gamma[s] }
             var mean = 0.0, moving = 0.0
             for s in 0..<n {
@@ -559,52 +578,67 @@ final class InferenceEngine {
     }
 
     /// The station layer at the stop just found: smooth the filter's beliefs since the first
-    /// stop given everything up to now, and run the layer over every stop so far on the
-    /// speeds that gives (model/stations.py, localise(causal=True)).
-    private func localise() {
+    /// stop given everything up to now (settled history plus unsettled pending seconds), and
+    /// run the layer over every stop so far on the speeds that gives (model/stations.py,
+    /// localise(causal=True)).
+    private func localise(pendingKept: [Kept], pendingSteps: [Step]) {
         let base = stopTimes[0]
-        let (v, _, dist) = smooth(from: base)
+        let (v, _, dist) = smooth(from: base, extra: pendingKept)
         let m = v.count
+
+        var allSeconds = seconds
+        allSeconds.reserveCapacity(seconds.count + pending.count)
+        for (idx, p) in pending.enumerated() {
+            let t = p.frame.second
+            let step = pendingSteps[idx]
+            if t > 0 {
+                allSeconds[t - 1].yawCross = step.yawCross
+                allSeconds[t - 1].heading.uFrame = step.uFrame
+            }
+            let f = p.frame
+            allSeconds.append(Second(accMean: f.accMean, gyroMean: f.gyroMean, resting: p.phoneState == 0,
+                                     heading: .init(liveQ: f.liveQ, attitude: f.attitude, magAccuracy: f.magAccuracy)))
+        }
 
         // the yaw rate: the gyro's where the phone rests; elsewhere the one the train's
         // sideways acceleration implies
         var yaw = [Double?](repeating: nil, count: m)
         var yawSd = [Double](repeating: model.stations["YAW_SD"]!, count: m)
-        let gyro = options.gyroYaw ? gyroYaw() : nil
+        let gyro = options.gyroYaw ? gyroYaw(allSeconds) : nil
         for i in 0..<m {
             if let y = gyro?[base + i] {
                 yaw[i] = y
-            } else if options.accel, let y = seconds[base + i].yawCross {
+            } else if options.accel, let y = allSeconds[base + i].yawCross {
                 (yaw[i], yawSd[i]) = (y, model.stations["YAW_CROSS_SD"]!)
             }
         }
-        let heading = options.heading ? TravelHeading.measure(seconds[base...].map(\.heading)[...], model: model) : nil
+        let heading = options.heading ? TravelHeading.measure(allSeconds[base...].map(\.heading)[...], model: model) : nil
         stationLayer.run(stops: stopTimes.map { $0 - base },
                          .init(dist: dist, v: v, yaw: yaw, yawSd: yawSd, heading: heading))
         if let leg = stationLayer.lastLeg { legs.append(leg) }
     }
 
-    /// The gyro's rotation rate about the vertical in every settled second (rad/s, positive
+    /// The gyro's rotation rate about the vertical in every second in `secs` (rad/s, positive
     /// = turning left), per stretch of resting phone so far: about the stretch's mean
     /// vertical, less its median (the gyro's bias; most track is straight). nil outside
     /// such stretches (features/motion.py, yaw_rate, on the seconds so far).
-    private func gyroYaw() -> [Double?] {
-        let T = seconds.count
+    private func gyroYaw(_ secs: [Second]) -> [Double?] {
+        let T = secs.count
         let edge = Int(model.motion["EDGE_S"]!), least = Int(model.motion["MIN_STRETCH_S"]!)
         var out = [Double?](repeating: nil, count: T)
         var t = 0
         while t < T {
-            guard seconds[t].resting else { t += 1; continue }
+            guard secs[t].resting else { t += 1; continue }
             var end = t
-            while end < T, seconds[end].resting { end += 1 }
+            while end < T, secs[end].resting { end += 1 }
             let (a, b) = (t + edge, end - edge)
             t = end
             guard b - a >= least else { continue }
             var g = SIMD3<Double>()
-            for k in a..<b { g += seconds[k].accMean }
+            for k in a..<b { g += secs[k].accMean }
             g /= Double(b - a)
             let up = -g / simd_length(g)  // iOS reports -1 g on the axis pointing up
-            let y = (a..<b).map { simd_dot(seconds[$0].gyroMean, up) }
+            let y = (a..<b).map { simd_dot(secs[$0].gyroMean, up) }
             let s = y.sorted(), c = s.count
             let median = c % 2 == 1 ? s[c / 2] : (s[c / 2 - 1] + s[c / 2]) / 2
             for k in a..<b { out[k] = y[k - a] - median }
