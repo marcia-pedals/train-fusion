@@ -1,5 +1,11 @@
 *
 !Dockerfile
-!requirements.txt
-!api/
-api/__pycache__/
+!go.mod
+!go.sum
+!cmd/
+!cmd/api/
+!cmd/api/**
+!internal/
+!internal/api/
+!internal/api/**
+internal/api/*_test.go
