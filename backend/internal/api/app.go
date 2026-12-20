@@ -402,11 +402,12 @@ func (t *trainReq) toDoc() (map[string]any, error) {
 }
 
 type stopReq struct {
-	Station              *string  `json:"station"`
-	FirstStationaryUnixS *float64 `json:"first_stationary_unix_s"`
-	LastStationaryUnixS  *float64 `json:"last_stationary_unix_s"`
-	DoorsOpenedUnixS     *float64 `json:"doors_opened_unix_s"`
-	DoorsClosedUnixS     *float64 `json:"doors_closed_unix_s"`
+	Station                 *string  `json:"station"`
+	FirstStationaryUnixS    *float64 `json:"first_stationary_unix_s"`
+	LastStationaryUnixS     *float64 `json:"last_stationary_unix_s"`
+	DoorsOpenedUnixS        *float64 `json:"doors_opened_unix_s"`
+	DoorsClosedUnixS        *float64 `json:"doors_closed_unix_s"`
+	ScheduledDepartureUnixS *float64 `json:"scheduled_departure_unix_s"`
 }
 
 func (s *stopReq) toDoc() (map[string]any, error) {
@@ -424,11 +425,12 @@ func (s *stopReq) toDoc() (map[string]any, error) {
 		return *p
 	}
 	return map[string]any{
-		"station":                 station,
-		"first_stationary_unix_s": optFloat(s.FirstStationaryUnixS),
-		"last_stationary_unix_s":  optFloat(s.LastStationaryUnixS),
-		"doors_opened_unix_s":     optFloat(s.DoorsOpenedUnixS),
-		"doors_closed_unix_s":     optFloat(s.DoorsClosedUnixS),
+		"station":                    station,
+		"first_stationary_unix_s":    optFloat(s.FirstStationaryUnixS),
+		"last_stationary_unix_s":     optFloat(s.LastStationaryUnixS),
+		"doors_opened_unix_s":        optFloat(s.DoorsOpenedUnixS),
+		"doors_closed_unix_s":        optFloat(s.DoorsClosedUnixS),
+		"scheduled_departure_unix_s": optFloat(s.ScheduledDepartureUnixS),
 	}, nil
 }
 
@@ -449,8 +451,8 @@ func (tr *trajectoryReq) toDoc() (map[string]any, error) {
 	if tr.SpeedMps == nil {
 		return nil, errBadRequest("Bad request body (trajectory.speed_mps: required).")
 	}
-	if len(*tr.SpeedMps) > 5000 {
-		return nil, errBadRequest("Bad request body (trajectory.speed_mps: over 5000 samples).")
+	if len(*tr.SpeedMps) > 10000 {
+		return nil, errBadRequest("Bad request body (trajectory.speed_mps: over 10000 samples).")
 	}
 	speeds := make([]any, len(*tr.SpeedMps))
 	for i, v := range *tr.SpeedMps {
@@ -458,8 +460,8 @@ func (tr *trajectoryReq) toDoc() (map[string]any, error) {
 	}
 	var pos any
 	if tr.PositionM != nil {
-		if len(*tr.PositionM) > 5000 {
-			return nil, errBadRequest("Bad request body (trajectory.position_m: over 5000 samples).")
+		if len(*tr.PositionM) > 10000 {
+			return nil, errBadRequest("Bad request body (trajectory.position_m: over 10000 samples).")
 		}
 		if len(*tr.PositionM) != len(*tr.SpeedMps) {
 			return nil, errBadRequest("trajectory.position_m must have the same length as trajectory.speed_mps.")

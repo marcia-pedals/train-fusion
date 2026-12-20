@@ -276,8 +276,13 @@ func TestMeasurementsPosteriorSummaryAndLimits(t *testing.T) {
 	body := sampleMeasurement()
 	body["model_hash"] = strings.Repeat("a", 64)
 	body["stops"] = []any{
-		map[string]any{"station": nil},
-		map[string]any{"station": "San Francisco 4th & King Street", "first_stationary_unix_s": 1763230595.0, "last_stationary_unix_s": 1763230645.0},
+		map[string]any{"station": nil, "scheduled_departure_unix_s": nil},
+		map[string]any{
+			"station":                    "San Francisco 4th & King Street",
+			"first_stationary_unix_s":    1763230595.0,
+			"last_stationary_unix_s":     1763230645.0,
+			"scheduled_departure_unix_s": 1763230620.0,
+		},
 		map[string]any{"station": "San Jose Diridon"},
 	}
 	body["trajectory"] = map[string]any{
@@ -293,6 +298,15 @@ func TestMeasurementsPosteriorSummaryAndLimits(t *testing.T) {
 	}
 	if rr := e.putMeasurement("u1", testDevice, testRec, body); rr.Code != 201 {
 		t.Fatalf("put: %d %s", rr.Code, rr.Body.String())
+	}
+	// scheduled_departure_unix_s round-trips on GET /v1/measurements
+	rrList := e.do("GET", "/v1/measurements", "u1", testDevice, nil)
+	if rrList.Code != 200 {
+		t.Fatalf("list: %d %s", rrList.Code, rrList.Body.String())
+	}
+	gotStops := decodeJSON(t, rrList)["measurements"].([]any)[0].(map[string]any)["stops"].([]any)
+	if gotStops[1].(map[string]any)["scheduled_departure_unix_s"] != 1763230620.0 || gotStops[0].(map[string]any)["scheduled_departure_unix_s"] != nil {
+		t.Fatalf("unexpected stops: %v", gotStops)
 	}
 	if rr := e.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 30_000_000}); rr.Code != 413 {
 		t.Fatalf("expected 413, got %d", rr.Code)
@@ -356,6 +370,26 @@ func TestMeasurementsPosteriorSummaryAndLimits(t *testing.T) {
 	}
 	if _, hasStops := summary["stops"]; hasStops {
 		t.Fatalf("summary should omit stops")
+	}
+
+	// trajectories accept up to 10,000 samples (0.5 Hz for > 5.5 h) and reject 10,001
+	longBody := sampleMeasurement()
+	longBody["trajectory"] = map[string]any{
+		"started_unix_s": 1763230502.12,
+		"step_s":         2.0,
+		"speed_mps":      make([]float64, 10000),
+	}
+	if rr := e.putMeasurement("u1", testDevice, testRec2, longBody); rr.Code != 201 {
+		t.Fatalf("10000-sample trajectory expected 201, got %d %s", rr.Code, rr.Body.String())
+	}
+	tooLongBody := sampleMeasurement()
+	tooLongBody["trajectory"] = map[string]any{
+		"started_unix_s": 1763230502.12,
+		"step_s":         2.0,
+		"speed_mps":      make([]float64, 10001),
+	}
+	if rr := e.putMeasurement("u1", testDevice, "20300101T140000Z", tooLongBody); rr.Code != 400 {
+		t.Fatalf("10001-sample trajectory expected 400, got %d %s", rr.Code, rr.Body.String())
 	}
 
 	// rate limits
