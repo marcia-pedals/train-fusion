@@ -82,7 +82,8 @@ Three, behind a tab bar:
   its time, duration and car (if typed in, with where in it), then two tabs, opening
   on Trip.
   **Trip**: Play back while the recording is on the phone (Stop playback for the ride being
-  played back), then the same stops table as the Measure tab's Trip tab, made from what the
+  played back), then the same stops table as the Measure tab's Trip tab, with only the stops
+  the model found (none of the trip's other stops), made from what the
   ride kept of the model's final belief (its stops, station confidence, and the trip and
   schedule from meta.json's `inferred`; the trip typed in, if any, in place of the inferred
   one; the trip isn't a button here: it can't be changed). **Settings**: **Phone Data**: Delete Full Recording

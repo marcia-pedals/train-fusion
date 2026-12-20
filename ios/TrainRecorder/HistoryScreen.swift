@@ -348,7 +348,7 @@ extension Ride {
         return StopsCard(stopLog: log, confidence: stationConfidence ?? 0,
                          second: ended.map(second) ?? log.last?.stood ?? 0,
                          trip: inferredTrip ?? .missing, schedule: (schedule ?? []).map { ($0.station, $0.time) },
-                         start: start, tripOverride: train?.trip, onSetTrip: nil)
+                         start: start, tripOverride: train?.trip, onSetTrip: nil, observedOnly: true)
     }
 }
 
