@@ -130,6 +130,32 @@ struct Schedule: Decodable, Sendable {
 
     private static let zone = TimeZone(identifier: "America/Los_Angeles")!
 
+    /// The service day of `unix` (the local date, less a day before the cutoff, 03:00): the
+    /// services running that day, and its GTFS time 0 (Unix s: local noon less 12 h).
+    private func serviceDay(at unix: Double, model: Model) -> (active: Set<String>, origin: Double)? {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = Self.zone
+        let local = cal.dateComponents([.year, .month, .day, .hour], from: Date(timeIntervalSince1970: unix))
+        guard var noon = cal.date(from: DateComponents(year: local.year, month: local.month, day: local.day, hour: 12)) else {
+            return nil
+        }
+        if local.hour! < Int(model.patterns["SERVICE_DAY_CUTOFF_HOURS"]!) { noon = cal.date(byAdding: .day, value: -1, to: noon)! }
+        let d = cal.dateComponents([.year, .month, .day, .weekday], from: noon)
+        let day = String(format: "%04d-%02d-%02d", d.year!, d.month!, d.day!)
+        let weekday = (d.weekday! + 5) % 7  // Monday 0
+        var active = Set(calendar.filter { $0.days[weekday] && $0.start <= day && day <= $0.end }.map(\.service))
+        for e in calendar_dates[day] ?? [] { if e.added { active.insert(e.service) } else { active.remove(e.service) } }
+        return (active, noon.timeIntervalSince1970 - 12 * 3600)
+    }
+
+    /// The trip named `name` running on the service day of `unix`: its stations (indices
+    /// into the track's) and when it is scheduled to leave each (Unix s); nil if none is.
+    func trip(named name: String, at unix: Double, model: Model) -> (stops: [Int], departures: [Double])? {
+        guard let (active, origin) = serviceDay(at: unix, model: model),
+              let trip = trips.first(where: { $0.name == name && active.contains($0.service) }) else { return nil }
+        return (trip.stops, trip.times.map { origin + Double($0) })
+    }
+
     /// The timetable for a ride starting at `unix`. Its stop patterns are model/patterns.py's
     /// (from_zip): the trips running that service day within the buffer either side,
     /// grouped by the stations they serve, each group's prior its share of those trips (all
@@ -137,22 +163,8 @@ struct Schedule: Decodable, Sendable {
     /// fallback, and no trips, when the feed has no trips then.
     func timetable(at unix: Double, model: Model) -> RideTimetable {
         let c = model.patterns, n = model.track.stations.count
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = Self.zone
-        // the service day: the local date, less a day before the cutoff (03:00)
-        let local = cal.dateComponents([.year, .month, .day, .hour], from: Date(timeIntervalSince1970: unix))
-        guard var noon = cal.date(from: DateComponents(year: local.year, month: local.month, day: local.day, hour: 12)) else {
-            return .unknown(model: model, started: unix)
-        }
-        if local.hour! < Int(c["SERVICE_DAY_CUTOFF_HOURS"]!) { noon = cal.date(byAdding: .day, value: -1, to: noon)! }
-        let d = cal.dateComponents([.year, .month, .day, .weekday], from: noon)
-        let day = String(format: "%04d-%02d-%02d", d.year!, d.month!, d.day!)
-        let weekday = (d.weekday! + 5) % 7  // Monday 0
-        let origin = noon.timeIntervalSince1970 - 12 * 3600  // GTFS time 0: local noon less 12 h
+        guard let (active, origin) = serviceDay(at: unix, model: model) else { return .unknown(model: model, started: unix) }
         let t = unix - origin
-
-        var active = Set(calendar.filter { $0.days[weekday] && $0.start <= day && day <= $0.end }.map(\.service))
-        for e in calendar_dates[day] ?? [] { if e.added { active.insert(e.service) } else { active.remove(e.service) } }
 
         // per pattern (stations, direction), in the order first seen: its trips, and theirs per route
         struct Group { let stops: [Int]; let direction: Int; var count = 0; var routes: [(String, Int)] = [] }
