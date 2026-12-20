@@ -200,8 +200,6 @@ private struct TrackScreen: View {
     @State private var replayTrip: Int?
     /// Asking about sharing Train Measurements, once the first recording has started.
     @State private var askingShare = false
-    /// The barometer warning, dismissed for good.
-    @AppStorage(AppSettings.motionWarningDismissedKey) private var motionWarningDismissed = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -286,16 +284,12 @@ private struct TrackScreen: View {
         }
     }
 
-    /// What was refused, and what it means, with a way to Settings (the app's own page,
-    /// where both switches are). Not in replay, which needs neither.
+    /// Microphone access refused: what that means, with a way to Settings (the app's own
+    /// page). Not in replay, which doesn't need it.
     @ViewBuilder private var permissionBanners: some View {
         if recorder.microphoneDenied {
             PermissionBanner(symbol: "mic.slash",
                              text: "Microphone access is off, so rides can't be recorded.")
-        } else if recorder.motionDenied, !motionWarningDismissed {
-            PermissionBanner(symbol: "barometer",
-                             text: "Motion & Fitness access is off, so recordings have no barometer. Everything else works.",
-                             onDismiss: { motionWarningDismissed = true })
         }
     }
 
@@ -455,25 +449,18 @@ private struct TrackScreen: View {
     private func clock(_ s: Int) -> String { String(format: "%d:%02d", s / 60, s % 60) }
 }
 
-/// A permission that was refused: what that means, and Open Settings (and Dismiss, for a
-/// warning that can be lived with).
+/// A permission that was refused: what that means, and Open Settings.
 private struct PermissionBanner: View {
     let symbol: String
     let text: String
-    var onDismiss: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: symbol).foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 6) {
                 Text(text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 20) {
-                    if let settings = URL(string: UIApplication.openSettingsURLString) {
-                        Link("Open Settings", destination: settings).font(.subheadline.weight(.semibold))
-                    }
-                    if let onDismiss {
-                        Button("Dismiss", action: onDismiss).font(.subheadline)
-                    }
+                if let settings = URL(string: UIApplication.openSettingsURLString) {
+                    Link("Open Settings", destination: settings).font(.subheadline.weight(.semibold))
                 }
             }
             Spacer(minLength: 0)
