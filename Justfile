@@ -91,9 +91,10 @@ api-deploy:
     #!/usr/bin/env bash
     set -euo pipefail
     tf() { terraform -chdir=infra output -raw "$1"; }
-    image="$(tf api_image_repository)/api:$(date -u +%Y%m%dT%H%M%S)-$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- backend || echo -dirty)"
+    repo="$(tf api_image_repository)"
+    image="$repo/api:$(date -u +%Y%m%dT%H%M%S)-$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- backend || echo -dirty)"
     gcloud builds submit backend --project train-fusion --region us-west1 \
-        --config backend/cloudbuild.yaml --substitutions "_IMAGE=$image" \
+        --config backend/cloudbuild.yaml --substitutions "_IMAGE=$image,_CACHE=$repo/buildcache:latest" \
         --service-account "$(tf api_builder_service_account)" \
         --gcs-source-staging-dir "gs://$(tf api_builds_bucket)/source"
     gcloud run services update api --project train-fusion --region us-west1 --image "$image"
