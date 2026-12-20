@@ -155,6 +155,7 @@ class Stop(Strict):
     last_stationary_unix_s: float | None = None
     doors_opened_unix_s: float | None = None
     doors_closed_unix_s: float | None = None
+    scheduled_departure_unix_s: float | None = None
 
 
 class Trajectory(Strict):

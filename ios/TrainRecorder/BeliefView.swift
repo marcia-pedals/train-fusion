@@ -411,7 +411,8 @@ func stationShortName(_ name: String) -> String {
 /// final belief: `init(ride:)`).
 struct StopsCard: View {
     /// The belief's stopLog, how sure it is of the last station (Place.confidence), the
-    /// second it is about, its trip and that trip's schedule.
+    /// second it is about, its trip, and the schedule the delays are against (the trip
+    /// override's, if there is one).
     let stopLog: [Belief.Stop]
     let confidence: Double
     let second: Int
@@ -432,17 +433,15 @@ struct StopsCard: View {
         (self.start, self.tripOverride, self.onSetTrip, self.observedOnly) = (start, tripOverride, onSetTrip, observedOnly)
     }
 
+    /// Live: the belief's schedule, or the trip override's.
     init(belief: Belief, start: Date?, tripOverride: Int?, onSetTrip: ((Int?) -> Void)?) {
+        let schedule = tripOverride.map { Self.scheduled($0, start: start) ?? [] } ?? belief.schedule
         self.init(stopLog: belief.stopLog, confidence: belief.place?.confidence ?? 0, second: belief.second,
-                  trip: belief.trip, schedule: belief.schedule, start: start, tripOverride: tripOverride, onSetTrip: onSetTrip)
+                  trip: belief.trip, schedule: schedule, start: start, tripOverride: tripOverride, onSetTrip: onSetTrip)
     }
 
-    /// The GTFS trip named `trip` on the service day of `start`: its stations and when it is
-    /// scheduled to leave each (Unix s), in travel order; nil if there is none.
     static func scheduled(_ trip: Int, start: Date?) -> [(station: String, time: Double)]? {
-        guard let start, let schedule = SharedModel.schedule, case .success(let model) = SharedModel.result,
-              let t = schedule.trip(named: String(trip), at: start.timeIntervalSince1970, model: model) else { return nil }
-        return zip(t.stops, t.departures).map { (model.track.stations[$0], $1) }
+        start.flatMap { SharedModel.departures(trip: trip, startedUnix: $0.timeIntervalSince1970) }
     }
     /// From the table's right edge to the screen's: the page's margin and the section's.
     private static let toEdge: CGFloat = 20
@@ -553,7 +552,6 @@ struct StopsCard: View {
 
     var body: some View {
         let named = confidence > 0.6, mark = confidence > 0.9 ? "" : "?"
-        let schedule = tripOverride.map { Self.scheduled($0, start: start) ?? [] } ?? self.schedule
         let when = Dictionary(schedule.map { ($0.station, $0.time) }, uniquingKeysWith: { a, _ in a })
         var rows: [Row] = stopLog.isEmpty
             ? (observedOnly ? [] : [.observed(1, nil)])

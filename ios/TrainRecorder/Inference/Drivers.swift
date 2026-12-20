@@ -44,6 +44,15 @@ enum SharedModel {
     /// The timetable the app was built with (gtfs.json, from app/export.py), loaded once;
     /// nil if it isn't in the bundle: the station layer then knows no stop patterns.
     static let schedule: Schedule? = Bundle.main.url(forResource: "gtfs", withExtension: "json").flatMap { try? Schedule.load($0) }
+
+    /// The GTFS trip named `trip` on the service day of a ride that started at `startedUnix`:
+    /// its stations and when it is scheduled to leave each (Unix s), in travel order; nil if
+    /// there is none.
+    static func departures(trip: Int, startedUnix: Double) -> [(station: String, time: Double)]? {
+        guard let schedule, case .success(let model) = result,
+              let t = schedule.trip(named: String(trip), at: startedUnix, model: model) else { return nil }
+        return zip(t.stops, t.departures).map { (model.track.stations[$0], $1) }
+    }
 }
 
 /// Inference alongside a recording in progress. The sensor callbacks only append to

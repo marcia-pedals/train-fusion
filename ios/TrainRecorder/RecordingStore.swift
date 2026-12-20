@@ -44,11 +44,7 @@ struct Ride: Codable, Identifiable, Equatable {
         var lastStationary: Double?  // unix seconds, when the train started moving again (nil if still stopped at end)
         var doorsOpened: Double?  // unix seconds, NTP-corrected
         var doorsClosed: Double?
-    }
-
-    struct Departure: Codable, Equatable {
-        var station: String
-        var time: Double  // unix seconds, as scheduled
+        var scheduledDeparture: Double?  // unix seconds: when the trip was scheduled to leave its station
     }
 
     struct Trajectory: Codable, Equatable {
@@ -94,10 +90,9 @@ struct Ride: Codable, Identifiable, Equatable {
     var stationConfidence: Double?
     var stops: [Stop] = []
     var trajectory: Trajectory?
-    /// The trip the model inferred and its schedule, from meta.json (not shared, so nil for
-    /// rides made from what the server has, and for recordings from before they were saved).
+    /// The trip the model inferred, from meta.json (not shared, so nil for rides made from
+    /// what the server has, and for recordings from before it was saved).
     var inferredTrip: Belief.Trip?
-    var schedule: [Departure]?
     var posteriorBlob: String?
     var posteriorPending: Bool?
     var upload = Upload.undecided
@@ -177,6 +172,7 @@ struct Ride: Codable, Identifiable, Equatable {
                     "last_stationary_unix_s": $0.lastStationary ?? NSNull(),
                     "doors_opened_unix_s": $0.doorsOpened ?? NSNull(),
                     "doors_closed_unix_s": $0.doorsClosed ?? NSNull(),
+                    "scheduled_departure_unix_s": $0.scheduledDeparture ?? NSNull(),
                 ] as [String: Any]
             },
             "trajectory": trajectoryBody,
@@ -200,7 +196,8 @@ struct Ride: Codable, Identifiable, Equatable {
                 firstStationary: stop["first_stationary_unix_s"] as? Double,
                 lastStationary: stop["last_stationary_unix_s"] as? Double,
                 doorsOpened: stop["doors_opened_unix_s"] as? Double,
-                doorsClosed: stop["doors_closed_unix_s"] as? Double
+                doorsClosed: stop["doors_closed_unix_s"] as? Double,
+                scheduledDeparture: stop["scheduled_departure_unix_s"] as? Double
             )
         }
         if let tr = m["trajectory"] as? [String: Any],
@@ -240,7 +237,8 @@ struct Ride: Codable, Identifiable, Equatable {
                     firstStationary: (stop["stopped_uptime_s"] as? Double).map(unix),
                     lastStationary: (stop["left_uptime_s"] as? Double).map(unix),
                     doorsOpened: (stop["doors_opened_uptime_s"] as? Double).map(unix),
-                    doorsClosed: (stop["doors_closed_uptime_s"] as? Double).map(unix)
+                    doorsClosed: (stop["doors_closed_uptime_s"] as? Double).map(unix),
+                    scheduledDeparture: stop["scheduled_departure_unix_s"] as? Double
                 )
             }
             if let tr = inferred["trajectory"] as? [String: Any],
@@ -252,10 +250,6 @@ struct Ride: Codable, Identifiable, Equatable {
             }
             if let trip = inferred["trip"] as? [String: Any] {
                 ride.inferredTrip = Belief.Trip(status: trip["status"] as? String, name: trip["name"] as? String)
-            }
-            ride.schedule = (inferred["schedule"] as? [[String: Any]])?.compactMap { d in
-                guard let station = d["station"] as? String, let time = d["departure_unix_s"] as? Double else { return nil }
-                return Departure(station: station, time: time)
             }
         }
         return ride

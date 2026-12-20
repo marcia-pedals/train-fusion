@@ -73,7 +73,8 @@ most 256 KB):
       "first_stationary_unix_s": 1763230598.0,
       "last_stationary_unix_s": 1763230645.0,
       "doors_opened_unix_s": 1763230600.0,
-      "doors_closed_unix_s": 1763230640.0
+      "doors_closed_unix_s": 1763230640.0,
+      "scheduled_departure_unix_s": 1763230620.0
     }
   ],
   "trajectory": {

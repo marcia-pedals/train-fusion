@@ -211,15 +211,21 @@ final class Recorder {
 
     /// What the model believed when the recording was stopped: the stops it found, when
     /// the train stood, left, and the doors opened and closed at each (the start of each chime),
-    /// its best guess at the stations, the 0.5 Hz smoothed trajectory, and the trip with its
-    /// schedule. Null if it never ran.
+    /// its best guess at the stations and when the trip was scheduled to leave each, the
+    /// 0.5 Hz smoothed trajectory, and the trip. Null if it never ran.
     private func inferred(_ final: LiveInference.FinalSnapshot?) -> Any {
-        Self.inferred(final?.belief ?? inference.belief, final, startedUptime: started.uptime)
+        Self.inferred(final?.belief ?? inference.belief, final, started: started, tripOverride: ride?.trip)
     }
 
-    /// meta.json's `inferred`, for a recording that started at uptime `startedUptime`.
-    static func inferred(_ belief: Belief?, _ final: LiveInference.FinalSnapshot?, startedUptime: Double) -> Any {
+    /// meta.json's `inferred`, for a recording that started at `started`. Each stop's
+    /// scheduled departure is from the trip typed in over the inferred one, if there is one
+    /// (as the stops table shows it), else from the inferred trip.
+    static func inferred(_ belief: Belief?, _ final: LiveInference.FinalSnapshot?,
+                         started: (uptime: Double, unix: Double), tripOverride: Int?) -> Any {
         guard let belief else { return NSNull() }
+        let startedUptime = started.uptime
+        let schedule = tripOverride.map { SharedModel.departures(trip: $0, startedUnix: started.unix) ?? [] } ?? belief.schedule
+        let scheduled = Dictionary(schedule.map { ($0.station, $0.time) }, uniquingKeysWith: { a, _ in a })
         let best = belief.stations.first
         let trajectory: Any = final?.trajectory.map { tr in
             [
@@ -240,11 +246,11 @@ final class Recorder {
                     "left_uptime_s": stop.left.map { startedUptime + Double($0) } ?? NSNull(),
                     "doors_opened_uptime_s": stop.opened.map { startedUptime + Double($0) } ?? NSNull(),
                     "doors_closed_uptime_s": stop.closed.map { startedUptime + Double($0) } ?? NSNull(),
+                    "scheduled_departure_unix_s": stop.station.flatMap { scheduled[$0] } ?? NSNull(),
                 ] as [String: Any]
             },
             "trajectory": trajectory,
             "trip": ["status": belief.trip.status, "name": belief.trip.name ?? NSNull()] as [String: Any],
-            "schedule": belief.schedule.map { ["station": $0.station, "departure_unix_s": $0.time] as [String: Any] },
         ] as [String: Any]
     }
 

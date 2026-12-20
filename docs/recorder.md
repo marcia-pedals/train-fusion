@@ -312,13 +312,16 @@ the start time in UTC, e.g. `20261115T181502Z`.
 (null if it wasn't stopped properly, or the model never ran): `stops`, one per stop it
 found (above), each with `stopped_uptime_s` (when the train started standing),
 `doors_opened_uptime_s` and `doors_closed_uptime_s` (the start of each chime; null where
-none was heard) and `station`, its best guess (null where it takes the stop for one not at a
-station); `direction`; `station_confidence`, the probability it gave the last station
+none was heard), `station`, its best guess (null where it takes the stop for one not at a
+station), and `scheduled_departure_unix_s`, when the trip was scheduled to leave that
+station (the trip typed in over the inferred one if there is one, else the inferred trip;
+null without a trip, or for a station not on it); `direction`; `station_confidence`, the probability it gave the last station
 stop's station and the direction; `trip`, the scheduled trip it took the train to be
 (`status`: `found`, with its `name`, or why there is none: `missing` (no schedule for the
-day), `not_yet_known`, `unknown_pattern`, `none_fits`); and `schedule`, that trip's stations
-and when it was scheduled to leave each (`station`, `departure_unix_s`), empty without a
-trip. Recordings from before `trip` and `schedule` were saved don't have them. Recordings made with earlier versions of the app have a stop per
+day), `not_yet_known`, `unknown_pattern`, `none_fits`). Recordings from before `trip` and `scheduled_departure_unix_s` were saved
+don't have them; some recordings from before `scheduled_departure_unix_s` have instead
+`schedule`, the inferred trip's stations and when it was scheduled to leave each
+(`station`, `departure_unix_s`). Recordings made with earlier versions of the app have a stop per
 door opening heard, without `stopped_uptime_s`.
 It's a convenience (History's titles come from it), not ground truth: the model in the app
 changes, and the recording can always be replayed through a newer one.
