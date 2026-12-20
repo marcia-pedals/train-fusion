@@ -212,8 +212,8 @@ they're cleared and fetched afresh. It's safe to rerun: what failed is reported 
 request stays pending.
 
 Requests promise deletion within 30 days; the listing says when one is overdue. A request
-made less than 12 hours ago that covers uploads waits (upload URLs handed out before it
-still work until then), so files still arriving are caught. Deleted objects stay
+made less than 12 hours ago waits (upload URLs for recordings and sufficient-stats blobs
+handed out before it still work until then), so files still arriving are caught. Deleted objects stay
 recoverable for the bucket's 7-day soft-delete window.
 
 **Blocking an account** (someone abusing the shared upload limits): find its uid (the

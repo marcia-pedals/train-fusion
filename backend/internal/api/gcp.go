@@ -31,9 +31,11 @@ import (
 )
 
 const (
-	cloudPlatformScope = "https://www.googleapis.com/auth/cloud-platform"
-	firebaseCertsURL   = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
-	identityToolkitAPI = "https://identitytoolkit.googleapis.com/v1"
+	cloudPlatformScope         = "https://www.googleapis.com/auth/cloud-platform"
+	firebaseCertsURL           = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
+	identityToolkitAPI         = "https://identitytoolkit.googleapis.com/v1"
+	defaultCertRefreshCooldown = 30 * time.Second
+	maxCertsBodyBytes          = 1 << 20
 )
 
 // ------------------------------------------------------------------ Firestore
@@ -211,17 +213,20 @@ var maxAgeRe = regexp.MustCompile(`max-age=(\d+)`)
 // IdentityPlatform verifies Firebase/Identity Platform RS256 ID tokens against Google's
 // public certificates and calls Identity Toolkit REST APIs to delete/disable accounts.
 type IdentityPlatform struct {
-	Project      string
-	QuotaProject string
-	HTTPClient   *http.Client
-	CertsURL     string
-	Now          func() time.Time
+	Project             string
+	QuotaProject        string
+	HTTPClient          *http.Client
+	CertsURL            string
+	CertRefreshCooldown time.Duration
+	Now                 func() time.Time
 
-	certMu    sync.Mutex
-	certs     map[string]*rsa.PublicKey
-	certsExp  time.Time
-	authMu    sync.Mutex
-	authedCli *http.Client
+	certFetchMu   sync.Mutex
+	certMu        sync.Mutex
+	certs         map[string]*rsa.PublicKey
+	certsExp      time.Time
+	lastCertFetch time.Time
+	authMu        sync.Mutex
+	authedCli     *http.Client
 }
 
 func NewIdentityPlatform(project, quotaProject string) *IdentityPlatform {
@@ -234,15 +239,38 @@ func NewIdentityPlatform(project, quotaProject string) *IdentityPlatform {
 	}
 }
 
-func (id *IdentityPlatform) fetchCerts(ctx context.Context, forceRefresh bool) (map[string]*rsa.PublicKey, error) {
-	now := id.now()
+func (id *IdentityPlatform) cachedCerts(now time.Time, forceRefresh bool) map[string]*rsa.PublicKey {
+	cooldown := id.CertRefreshCooldown
+	if cooldown <= 0 {
+		cooldown = defaultCertRefreshCooldown
+	}
 	id.certMu.Lock()
-	if !forceRefresh && id.certs != nil && now.Before(id.certsExp) {
-		c := id.certs
-		id.certMu.Unlock()
+	defer id.certMu.Unlock()
+	if id.certs == nil {
+		return nil
+	}
+	if !forceRefresh && now.Before(id.certsExp) {
+		return id.certs
+	}
+	if forceRefresh && !id.lastCertFetch.IsZero() && now.Sub(id.lastCertFetch) < cooldown {
+		return id.certs
+	}
+	return nil
+}
+
+func (id *IdentityPlatform) fetchCerts(ctx context.Context, forceRefresh bool) (map[string]*rsa.PublicKey, error) {
+	if c := id.cachedCerts(id.now(), forceRefresh); c != nil {
 		return c, nil
 	}
-	id.certMu.Unlock()
+
+	// Serialize outbound refreshes so concurrent unknown-kid tokens coalesce into one fetch.
+	id.certFetchMu.Lock()
+	defer id.certFetchMu.Unlock()
+
+	now := id.now()
+	if c := id.cachedCerts(now, forceRefresh); c != nil {
+		return c, nil
+	}
 
 	certsURL := id.CertsURL
 	if certsURL == "" {
@@ -261,7 +289,7 @@ func (id *IdentityPlatform) fetchCerts(ctx context.Context, forceRefresh bool) (
 		return nil, fmt.Errorf("fetch firebase certs: HTTP %d", resp.StatusCode)
 	}
 	var raw map[string]string
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxCertsBodyBytes)).Decode(&raw); err != nil {
 		return nil, err
 	}
 	parsed := make(map[string]*rsa.PublicKey, len(raw))
@@ -272,6 +300,9 @@ func (id *IdentityPlatform) fetchCerts(ctx context.Context, forceRefresh bool) (
 		}
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
+			continue
+		}
+		if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
 			continue
 		}
 		if pub, ok := cert.PublicKey.(*rsa.PublicKey); ok {
@@ -291,6 +322,7 @@ func (id *IdentityPlatform) fetchCerts(ctx context.Context, forceRefresh bool) (
 	id.certMu.Lock()
 	id.certs = parsed
 	id.certsExp = now.Add(ttl)
+	id.lastCertFetch = now
 	id.certMu.Unlock()
 	return parsed, nil
 }

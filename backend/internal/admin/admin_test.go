@@ -212,6 +212,42 @@ func TestDeletionsCarryOut(t *testing.T) {
 	}
 }
 
+func TestBuildPlanWaitsForMeasurementPosteriorURLs(t *testing.T) {
+	ctx := context.Background()
+	d := api.NewMemoryDocs()
+	recent := testNow.Add(-2 * time.Hour)
+	_ = d.Set(ctx, "measurements/m3", map[string]any{
+		"ride_id":               "20300110T090000Z",
+		"started_unix_s":        0.0,
+		"deletion_requested_at": recent,
+	})
+	_ = d.Set(ctx, "deletion_requests/rm", map[string]any{
+		"requested_at":    recent,
+		"reason":          "requested",
+		"uid":             nil,
+		"device_hash":     strings.Repeat("cd", 32),
+		"upload_ids":      []string{},
+		"measurement_ids": []string{"m3"},
+		"done_at":         nil,
+	})
+
+	p, err := BuildPlan(ctx, d, testNow)
+	if err != nil {
+		t.Fatalf("BuildPlan recent: %v", err)
+	}
+	if !p.Empty() || len(p.Waiting) != 1 || p.Waiting[0].ID != "rm" {
+		t.Fatalf("expected measurement-only deletion request to wait 12h: groups=%d waiting=%+v", len(p.Groups), p.Waiting)
+	}
+
+	pLater, err := BuildPlan(ctx, d, recent.Add(api.URLLifetime+time.Second))
+	if err != nil {
+		t.Fatalf("BuildPlan after URLLifetime: %v", err)
+	}
+	if len(pLater.Groups) != 1 || len(pLater.Waiting) != 0 {
+		t.Fatalf("expected ready after 12h: groups=%d waiting=%+v", len(pLater.Groups), pLater.Waiting)
+	}
+}
+
 func TestSetRoleAndBlock(t *testing.T) {
 	ctx := context.Background()
 	d := api.NewMemoryDocs()

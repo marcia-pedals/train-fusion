@@ -115,6 +115,7 @@ final class Recorder {
         let dir = RideStore.root.appendingPathComponent(id)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            RideStore.root.excludeFromBackup()
             let clock = try ClockLog(dir: dir)
             let motion = try MotionCapture(dir: dir)
             let audio = AudioCapture(dir: dir)

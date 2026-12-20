@@ -13,10 +13,12 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -328,8 +330,21 @@ func TestMeasurementsPosteriorSummaryAndLimits(t *testing.T) {
 		t.Fatalf("posterior cap: expected 429, got %d %s", rr.Code, rr.Body.String())
 	}
 	e.clock = e.clock.Add(2 * time.Hour)
-	if rr := e.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 3000}); rr.Code != 200 {
+	rr = e.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 3000})
+	if rr.Code != 200 {
 		t.Fatalf("posterior next day: %d %s", rr.Code, rr.Body.String())
+	}
+	pendingBlob := decodeJSON(t, rr)["blob"].(string)
+	e.blobs.Objects[pendingBlob] = 3000
+	if rr := e.do("POST", "/v1/measurements/deletion-request?ride_id="+testRec, "u1", testDevice, nil); rr.Code != 200 {
+		t.Fatalf("delete measurement: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := e.do("POST", "/v1/measurements/"+testRec+"/posterior/complete", "u1", testDevice, map[string]any{"blob": pendingBlob}); rr.Code != 409 || decodeJSON(t, rr)["error"] != "deletion_pending" {
+		t.Fatalf("complete after deletion request: expected 409 deletion_pending, got %d %s", rr.Code, rr.Body.String())
+	}
+	// re-share to verify summary below
+	if rr := e.do("PUT", "/v1/measurements/"+testRec+"?undo_deletion=true", "u1", testDevice, body); rr.Code != 200 {
+		t.Fatalf("undo_deletion: %d %s", rr.Code, rr.Body.String())
 	}
 
 	// summary computes route and omits stops/trajectory
@@ -467,10 +482,42 @@ func TestPagesAndHTTP404405(t *testing.T) {
 	}
 	if rr := e.do("PUT", "/v1/account", "", "", nil); rr.Code != 405 || decodeJSON(t, rr)["error"] != "method_not_allowed" {
 		t.Fatalf("405: %d %s", rr.Code, rr.Body.String())
+	} else if rr.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("405 missing nosniff: %v", rr.Header())
+	}
+
+	// security headers on pages and API responses
+	rr = e.do("GET", "/auth/email-link?oobCode=abc", "", "", nil)
+	if rr.Header().Get("Cache-Control") != "no-store" ||
+		rr.Header().Get("X-Frame-Options") != "DENY" ||
+		rr.Header().Get("Referrer-Policy") != "no-referrer" ||
+		rr.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		!strings.Contains(rr.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatalf("email-link security headers: %v", rr.Header())
+	}
+	rr = e.do("GET", "/v1/account", "", "", nil)
+	if rr.Header().Get("Cache-Control") != "no-store" ||
+		rr.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		rr.Header().Get("Content-Security-Policy") != "default-src 'none'; frame-ancestors 'none'" {
+		t.Fatalf("api security headers: %v", rr.Header())
+	}
+}
+
+func TestUploadSizeOverflowRejected(t *testing.T) {
+	e := defaultEnv(t)
+	files := []map[string]any{
+		{"name": "audio_000.m4a", "size": int64(4_000_000_000), "content_type": "audio/mp4"},
+		{"name": "audio_001.m4a", "size": int64(math.MaxInt64), "content_type": "audio/mp4"},
+		{"name": "meta.json", "size": int64(10), "content_type": "application/json"},
+	}
+	rr := e.startUpload("", testDevice, testRec, files)
+	if rr.Code != 413 || decodeJSON(t, rr)["error"] != "too_large" {
+		t.Fatalf("overflow upload: expected 413 too_large, got %d %s", rr.Code, rr.Body.String())
 	}
 }
 
 func TestIdentityPlatformJWTVerify(t *testing.T) {
+	now := time.Date(2030, 1, 2, 12, 0, 0, 0, time.UTC)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("rsa key: %v", err)
@@ -478,8 +525,8 @@ func TestIdentityPlatformJWTVerify(t *testing.T) {
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: "test"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(time.Hour),
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
@@ -487,18 +534,20 @@ func TestIdentityPlatformJWTVerify(t *testing.T) {
 	}
 	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 
+	var fetches atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches.Add(1)
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		_ = json.NewEncoder(w).Encode(map[string]string{"kid-1": certPEM})
 	}))
 	defer srv.Close()
 
-	now := time.Date(2030, 1, 2, 12, 0, 0, 0, time.UTC)
 	id := &IdentityPlatform{
-		Project:    "test-project",
-		CertsURL:   srv.URL,
-		HTTPClient: srv.Client(),
-		Now:        func() time.Time { return now },
+		Project:             "test-project",
+		CertsURL:            srv.URL,
+		HTTPClient:          srv.Client(),
+		CertRefreshCooldown: 30 * time.Second,
+		Now:                 func() time.Time { return now },
 	}
 
 	signJWT := func(header, payload map[string]any) string {
@@ -527,6 +576,48 @@ func TestIdentityPlatformJWTVerify(t *testing.T) {
 	claims, err := id.Verify(context.Background(), good)
 	if err != nil || claims["sub"] != "user-123" || claims["email"] != "user@example.com" {
 		t.Fatalf("verify good token: err=%v claims=%v", err, claims)
+	}
+	if got := fetches.Load(); got != 1 {
+		t.Fatalf("expected 1 cert fetch, got %d", got)
+	}
+
+	// unknown kids within cooldown must not trigger repeated outbound fetches
+	for i := 0; i < 5; i++ {
+		badKid := signJWT(
+			map[string]any{"alg": "RS256", "kid": "unknown-kid"},
+			map[string]any{
+				"aud": "test-project",
+				"iss": "https://securetoken.google.com/test-project",
+				"sub": "user-123",
+				"iat": now.Unix(),
+				"exp": now.Add(time.Hour).Unix(),
+			},
+		)
+		if _, err := id.Verify(context.Background(), badKid); err == nil {
+			t.Fatalf("expected unknown kid to fail")
+		}
+	}
+	if got := fetches.Load(); got != 1 {
+		t.Fatalf("expected cooldown to prevent refetches, got %d", got)
+	}
+
+	// once cooldown passes, an unknown kid triggers one refresh (and then cools down again)
+	now = now.Add(31 * time.Second)
+	badKid := signJWT(
+		map[string]any{"alg": "RS256", "kid": "unknown-kid-2"},
+		map[string]any{
+			"aud": "test-project",
+			"iss": "https://securetoken.google.com/test-project",
+			"sub": "user-123",
+			"iat": now.Unix(),
+			"exp": now.Add(time.Hour).Unix(),
+		},
+	)
+	if _, err := id.Verify(context.Background(), badKid); err == nil {
+		t.Fatalf("expected unknown kid to fail")
+	}
+	if got := fetches.Load(); got != 2 {
+		t.Fatalf("expected 1 refresh after cooldown, got %d", got)
 	}
 
 	// expired token rejected

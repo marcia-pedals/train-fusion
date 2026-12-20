@@ -30,6 +30,7 @@ var iconTypes = map[string]string{
 
 func writeHTMLPage(w http.ResponseWriter, title, body string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	w.WriteHeader(http.StatusOK)
 	fmt.Fprintf(w,
 		`<!doctype html><html lang=en><head><meta charset=utf-8>`+

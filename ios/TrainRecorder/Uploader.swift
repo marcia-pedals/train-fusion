@@ -54,7 +54,14 @@ final class Uploader {
 
     private init() {
         if let data = try? Data(contentsOf: Self.file), let saved = try? JSONDecoder().decode([String: Job].self, from: data) {
-            jobs = saved
+            let now = Date().timeIntervalSince1970
+            let active = saved.filter { $0.value.expires > now }
+            jobs = active
+            if active.count != saved.count {
+                save()
+            } else {
+                Self.file.excludeFromBackup()
+            }
         }
         let configuration = URLSessionConfiguration.background(withIdentifier: "uploads")
         configuration.sessionSendsLaunchEvents = true
@@ -65,6 +72,7 @@ final class Uploader {
     private func save() {
         try? FileManager.default.createDirectory(at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(jobs).write(to: Self.file, options: .atomic)
+        Self.file.excludeFromBackup()
     }
 
     /// Upload `recording`, or carry on uploading it. `automatically`: a retry nobody asked

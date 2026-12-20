@@ -31,7 +31,7 @@ const (
 	// New sufficient-stats blobs one measurement may start per UTC day. Asking again for
 	// the same size reuses the pending blob and isn't counted, so this only bounds how
 	// much a client can make the bucket hold by asking over and over.
-	PosteriorBlobsPerMeasurementPerDay = 3
+	PosteriorBlobsPerMeasurementPerDay = 2
 )
 
 var (
@@ -612,35 +612,40 @@ type uploadStartReq struct {
 	Files       *[]fileSpecReq `json:"files"`
 }
 
-func (u *uploadStartReq) parse() (string, []map[string]any, int64, error) {
+func (u *uploadStartReq) parse() (string, []map[string]any, int64, bool, error) {
 	if u.RecordingID == nil || !recordingIDRe.MatchString(*u.RecordingID) {
-		return "", nil, 0, errBadRequest("Bad request body (recording_id: invalid).")
+		return "", nil, 0, false, errBadRequest("Bad request body (recording_id: invalid).")
 	}
 	if u.Files == nil || len(*u.Files) < 1 || len(*u.Files) > 50 {
-		return "", nil, 0, errBadRequest("Bad request body (files: must have 1..50 items).")
+		return "", nil, 0, false, errBadRequest("Bad request body (files: must have 1..50 items).")
 	}
 	seen := make(map[string]struct{}, len(*u.Files))
 	files := make([]map[string]any, 0, len(*u.Files))
 	var total int64
+	overflow := false
 	hasMeta := false
 	for _, f := range *u.Files {
 		if f.Name == nil || !fileNameRe.MatchString(*f.Name) {
-			return "", nil, 0, errBadRequest("Bad request body (files.name: invalid).")
+			return "", nil, 0, false, errBadRequest("Bad request body (files.name: invalid).")
 		}
 		if f.Size == nil || *f.Size < 0 {
-			return "", nil, 0, errBadRequest("Bad request body (files.size: must be >= 0).")
+			return "", nil, 0, false, errBadRequest("Bad request body (files.size: must be >= 0).")
 		}
 		if f.ContentType == nil || !contentTypeRe.MatchString(*f.ContentType) {
-			return "", nil, 0, errBadRequest("Bad request body (files.content_type: invalid).")
+			return "", nil, 0, false, errBadRequest("Bad request body (files.content_type: invalid).")
 		}
 		if _, dup := seen[*f.Name]; dup {
-			return "", nil, 0, errBadRequest("File names must be distinct.")
+			return "", nil, 0, false, errBadRequest("File names must be distinct.")
 		}
 		seen[*f.Name] = struct{}{}
 		if *f.Name == "meta.json" {
 			hasMeta = true
 		}
-		total += *f.Size
+		if *f.Size > math.MaxInt64-total {
+			overflow = true
+		} else {
+			total += *f.Size
+		}
 		files = append(files, map[string]any{
 			"name":         *f.Name,
 			"size":         *f.Size,
@@ -648,9 +653,9 @@ func (u *uploadStartReq) parse() (string, []map[string]any, int64, error) {
 		})
 	}
 	if !hasMeta {
-		return "", nil, 0, errBadRequest("An upload must include meta.json.")
+		return "", nil, 0, false, errBadRequest("An upload must include meta.json.")
 	}
-	return *u.RecordingID, files, total, nil
+	return *u.RecordingID, files, total, overflow, nil
 }
 
 // ------------------------------------------------------------------ server
@@ -693,7 +698,23 @@ func NewHandler(deps *Deps) http.Handler {
 	// Pages & icons
 	addPageRoutes(mux, deps.Settings)
 
-	return &jsonErrorInterceptor{next: mux}
+	return securityHeaders(&jsonErrorInterceptor{next: mux})
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "DENY")
+		if strings.HasPrefix(r.URL.Path, "/v1/") {
+			h.Set("Cache-Control", "no-store")
+			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		} else if r.URL.Path == "/auth/email-link" {
+			h.Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *server) wrap(fn func(http.ResponseWriter, *http.Request) error) http.HandlerFunc {
@@ -739,7 +760,6 @@ func (w *interceptWriter) WriteHeader(code int) {
 	if (code == http.StatusNotFound || code == http.StatusMethodNotAllowed) &&
 		strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") {
 		w.Header().Del("Content-Type")
-		w.Header().Del("X-Content-Type-Options")
 		w.intercepted = code
 		return
 	}
@@ -1392,6 +1412,13 @@ func (s *server) completePosteriorUpload(w http.ResponseWriter, r *http.Request)
 	if existing == nil {
 		return errNotFound("There's no such measurement.")
 	}
+	if existing["deletion_requested_at"] != nil {
+		return &apiError{
+			Status:  http.StatusConflict,
+			Code:    "deletion_pending",
+			Message: "These measurements are waiting to be deleted, so sufficient stats can't be attached.",
+		}
+	}
 	uri := fmt.Sprintf("gs://%s/%s", s.deps.Settings.RecordingsBucket, blob)
 	if asString(existing["posterior_blob"]) == uri {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -1630,11 +1657,11 @@ func (s *server) startUpload(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeStrict(raw, &req); err != nil {
 		return err
 	}
-	recordingID, files, total, err := req.parse()
+	recordingID, files, total, overflow, err := req.parse()
 	if err != nil {
 		return err
 	}
-	if total > s.deps.Settings.MaxUploadBytes {
+	if overflow || total > s.deps.Settings.MaxUploadBytes {
 		return &apiError{
 			Status:  http.StatusRequestEntityTooLarge,
 			Code:    "too_large",
