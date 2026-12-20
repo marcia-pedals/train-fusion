@@ -170,6 +170,23 @@ resource "google_firestore_database" "default" {
   depends_on = [google_project_service.api]
 }
 
+# Disable automatic single-field indexing (including array-contains) on large nested/array
+# fields that are never queried with where/orderBy. Subfields of `trajectory` inherit the
+# map exemption.
+resource "google_firestore_field" "unindexed" {
+  for_each = toset([
+    "measurements/trajectory",
+    "measurements/stops",
+    "uploads/files",
+  ])
+
+  database   = google_firestore_database.default.name
+  collection = split("/", each.value)[0]
+  field      = split("/", each.value)[1]
+
+  index_config {}
+}
+
 # ------------------------------------------------------------------ Identity Platform
 
 # Email link sign-in (passwordless). Apple and Google are added by hand (docs/deploy.md):
