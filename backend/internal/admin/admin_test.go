@@ -120,6 +120,8 @@ func setupAdminTest() (*api.MemoryDocs, *memoryBucket) {
 	bucket.put("labels/"+testUpload+"/stops.csv", []byte("a"))
 	bucket.put("labels/HIDDEN", []byte("other-hidden\n"+testUpload+"  # junk\n"))
 	bucket.put("measurements/m1-deadbeef.psf1.gz", []byte("gz"))
+	bucket.put("measurements/m1-0ff1ce00.psf1.gz", []byte("orphaned by a retried upload"))
+	bucket.put("measurements/m2-cafef00d.psf1.gz", []byte("kept"))
 	return d, bucket
 }
 
@@ -171,6 +173,12 @@ func TestDeletionsCarryOut(t *testing.T) {
 	if _, exists := bucket.objects["measurements/m1-deadbeef.psf1.gz"]; exists {
 		t.Fatalf("posterior blob should be deleted")
 	}
+	if _, exists := bucket.objects["measurements/m1-0ff1ce00.psf1.gz"]; exists {
+		t.Fatalf("orphaned posterior blob should be deleted")
+	}
+	if _, exists := bucket.objects["measurements/m2-cafef00d.psf1.gz"]; !exists {
+		t.Fatalf("another measurement's blob should be kept")
+	}
 	if doc, _ := d.Get(ctx, "measurements/m2"); doc == nil {
 		t.Fatalf("reshared m2 should be kept")
 	}
@@ -217,15 +225,7 @@ func TestSetRoleAndBlock(t *testing.T) {
 		t.Fatalf("expected admin, got %v", doc["role"])
 	}
 
-	uid, err = SetRole(ctx, d, "someone@example.com", "member")
-	if err != nil || uid != "u1" {
-		t.Fatalf("SetRole by email: %v %s", err, uid)
-	}
-	if doc, _ := d.Get(ctx, "users/u1"); doc["role"] != "member" {
-		t.Fatalf("expected member, got %v", doc["role"])
-	}
-
-	for _, bad := range []string{"missing", "nobody@example.com"} {
+	for _, bad := range []string{"missing", "someone@example.com"} {
 		if _, err := SetRole(ctx, d, bad, "admin"); err == nil {
 			t.Fatalf("expected error for %q", bad)
 		}

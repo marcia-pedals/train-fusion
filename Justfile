@@ -142,9 +142,9 @@ deletions:
 block-account uid:
     cd backend && go run ./cmd/admin block {{uid}}
 
-# set an account's role (`member` or `admin`); account may be a uid or email address
-set-role account role:
-    cd backend && go run ./cmd/admin set-role {{account}} {{role}}
+# set an account's role (`member` or `admin`), by uid (Identity Platform's Users page lists them)
+set-role uid role:
+    cd backend && go run ./cmd/admin set-role {{uid}} {{role}}
 
 # phone recordings: download new ones from the bucket's raw/, sync labels/ both ways, in
 # ~/data/train-fusion/recordings, shared by every worktree (phone-sensor-fusion/common/sync.py);

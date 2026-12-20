@@ -276,7 +276,8 @@ func (b *MemoryBlobs) SignedPutURL(_ context.Context, name string, headers map[s
 	return fmt.Sprintf("https://storage.example/%s?signed", url.PathEscape(name)), nil
 }
 
-// MemoryIdentity accepts tokens of the form "token:<uid>" or "token:<uid>:<email>".
+// MemoryIdentity accepts tokens of the form "token:<uid>", "token:<uid>:<email>" (a verified
+// email) or "token:<uid>:<email>:unverified".
 type MemoryIdentity struct {
 	mu       sync.Mutex
 	Deleted  []string
@@ -289,12 +290,14 @@ func NewMemoryIdentity() *MemoryIdentity {
 
 func (id *MemoryIdentity) Verify(_ context.Context, token string) (map[string]any, error) {
 	parts := strings.Split(token, ":")
-	if (len(parts) != 2 && len(parts) != 3) || parts[0] != "token" || parts[1] == "" {
+	if len(parts) < 2 || len(parts) > 4 || parts[0] != "token" || parts[1] == "" ||
+		(len(parts) == 4 && parts[3] != "unverified") {
 		return nil, ErrInvalidToken
 	}
 	claims := map[string]any{"sub": parts[1], "user_id": parts[1]}
-	if len(parts) == 3 {
+	if len(parts) >= 3 {
 		claims["email"] = parts[2]
+		claims["email_verified"] = len(parts) == 3
 	}
 	return claims, nil
 }

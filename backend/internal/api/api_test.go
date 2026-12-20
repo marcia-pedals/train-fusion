@@ -228,6 +228,21 @@ func TestAccountLifecycleAndLimits(t *testing.T) {
 		t.Fatalf("expected 400, got %d", rr.Code)
 	}
 
+	// only a verified email is stored
+	if doc, _ := e.docs.Get(context.Background(), "users/u1"); doc["email"] != "u1@example.com" {
+		t.Fatalf("verified email: %v", doc["email"])
+	}
+	req := httptest.NewRequest("POST", "/v1/account", nil)
+	req.Header.Set("Authorization", "Bearer token:u9:victim@example.com:unverified")
+	rr = httptest.NewRecorder()
+	e.handler.ServeHTTP(rr, req)
+	if rr.Code != 201 {
+		t.Fatalf("unverified register: %d %s", rr.Code, rr.Body.String())
+	}
+	if doc, _ := e.docs.Get(context.Background(), "users/u9"); doc == nil || doc["email"] != nil {
+		t.Fatalf("unverified email should not be stored: %v", doc)
+	}
+
 	// legacy doc without role or speed_unit defaults to member / mph
 	_ = e.docs.Set(context.Background(), "users/u2", map[string]any{"created_at": e.clock, "email": "u2@example.com", "blocked": false})
 	rr = e.do("GET", "/v1/account", "u2", "", nil)
@@ -285,6 +300,13 @@ func TestMeasurementsPosteriorSummaryAndLimits(t *testing.T) {
 		t.Fatalf("posterior start: %d %s", rr.Code, rr.Body.String())
 	}
 	blob := decodeJSON(t, rr)["blob"].(string)
+	// asking again for the same size reuses the pending blob, uncounted
+	for i := 0; i < PosteriorBlobsPerMeasurementPerDay+1; i++ {
+		rr = e.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 1234, "content_type": "application/gzip"})
+		if rr.Code != 200 || decodeJSON(t, rr)["blob"] != blob {
+			t.Fatalf("posterior retry should reuse %s: %d %s", blob, rr.Code, rr.Body.String())
+		}
+	}
 	if rr := e.do("POST", "/v1/measurements/"+testRec+"/posterior/complete", "u1", testDevice, map[string]any{"blob": blob}); rr.Code != 409 {
 		t.Fatalf("expected 409, got %d", rr.Code)
 	}
@@ -292,6 +314,22 @@ func TestMeasurementsPosteriorSummaryAndLimits(t *testing.T) {
 	rr = e.do("POST", "/v1/measurements/"+testRec+"/posterior/complete", "u1", testDevice, map[string]any{"blob": blob})
 	if rr.Code != 200 || decodeJSON(t, rr)["posterior_blob"] != "gs://test-bucket/"+blob {
 		t.Fatalf("posterior complete: %d %s", rr.Code, rr.Body.String())
+	}
+	// new blobs (none pending, or another size) are capped per measurement per day; the
+	// first one above counted
+	for i := 1; i < PosteriorBlobsPerMeasurementPerDay; i++ {
+		rr = e.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 2000 + i})
+		if rr.Code != 200 || decodeJSON(t, rr)["blob"] == blob {
+			t.Fatalf("new posterior blob %d: %d %s", i, rr.Code, rr.Body.String())
+		}
+	}
+	rr = e.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 3000})
+	if rr.Code != 429 || decodeJSON(t, rr)["error"] != "rate_limited" {
+		t.Fatalf("posterior cap: expected 429, got %d %s", rr.Code, rr.Body.String())
+	}
+	e.clock = e.clock.Add(2 * time.Hour)
+	if rr := e.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 3000}); rr.Code != 200 {
+		t.Fatalf("posterior next day: %d %s", rr.Code, rr.Body.String())
 	}
 
 	// summary computes route and omits stops/trajectory

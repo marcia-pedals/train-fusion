@@ -10,11 +10,6 @@ output "archive_bucket" {
   value = google_storage_bucket.archive.name
 }
 
-output "recorder_service_account" {
-  description = "The upload-only account older app builds have a key for (recordings.tf)."
-  value       = google_service_account.recorder.email
-}
-
 output "site_host" {
   description = "The public site's host (hosting.tf): the privacy policy is https://<it>/privacy."
   value       = "${local.hosting_site}.web.app"

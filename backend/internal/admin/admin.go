@@ -454,11 +454,20 @@ func deleteMeasurement(ctx context.Context, d api.Docs, bucket Bucket, measureme
 	if err != nil || doc == nil || doc["deletion_requested_at"] == nil {
 		return err
 	}
+	// Every blob ever started for this measurement, not only the ones the document still
+	// names: a retried or re-shared upload leaves earlier blobs that nothing points to.
+	blobs, err := bucket.Sizes(ctx, "measurements/"+measurementID+"-")
+	if err != nil {
+		return err
+	}
 	for _, fieldName := range []string{"posterior_blob", "pending_posterior_blob"} {
 		if blob := blobName(strVal(doc[fieldName])); blob != "" {
-			if err := bucket.Delete(ctx, blob); err != nil {
-				return err
-			}
+			blobs[blob] = 0
+		}
+	}
+	for blob := range blobs {
+		if err := bucket.Delete(ctx, blob); err != nil {
+			return err
 		}
 	}
 	return d.Delete(ctx, "measurements/"+measurementID)
@@ -636,26 +645,15 @@ func SetRole(ctx context.Context, d api.Docs, target, role string) (string, erro
 	if !valid {
 		return "", fmt.Errorf("unknown role %q; expected one of %s", role, strings.Join(api.Roles, ", "))
 	}
+	// By uid only, never by email: an email on a user record isn't proof of who the
+	// account belongs to.
 	uid := target
 	user, err := d.Get(ctx, "users/"+uid)
 	if err != nil {
 		return "", err
 	}
 	if user == nil {
-		var matches []api.DocEntry
-		if strings.Contains(target, "@") {
-			matches, err = d.Query(ctx, "users", "email", target, nil)
-			if err != nil {
-				return "", err
-			}
-		}
-		if len(matches) == 1 {
-			uid = matches[0].ID
-		} else if len(matches) > 1 {
-			return "", fmt.Errorf("multiple accounts match %q; pass a uid instead", target)
-		} else {
-			return "", fmt.Errorf("no registered account found for %q", target)
-		}
+		return "", fmt.Errorf("no registered account with uid %q", target)
 	}
 	if err := d.Update(ctx, "users/"+uid, map[string]any{"role": role}); err != nil {
 		return "", err

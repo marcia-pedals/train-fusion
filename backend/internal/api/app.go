@@ -27,6 +27,11 @@ const (
 	maxUploadBody        = 64 * 1024
 	maxPosteriorMetaBody = 4 * 1024
 	maxAccountBody       = 4 * 1024
+
+	// New sufficient-stats blobs one measurement may start per UTC day. Asking again for
+	// the same size reuses the pending blob and isn't counted, so this only bounds how
+	// much a client can make the bucket hold by asking over and over.
+	PosteriorBlobsPerMeasurementPerDay = 3
 )
 
 var (
@@ -1021,8 +1026,11 @@ func (s *server) registerAccount(w http.ResponseWriter, r *http.Request) error {
 			outcome, role, speedUnit = "full", "member", "mph"
 			return nil
 		}
+		// Only an email the sign-in proved belongs to the person (email link, Google,
+		// Apple): password sign-up, which the email provider also allows, takes any
+		// address unverified, and the admin views show this one next to what was shared.
 		var email any
-		if e, ok := claims["email"]; ok {
+		if e, ok := claims["email"].(string); ok && e != "" && claims["email_verified"] == true {
 			email = e
 		}
 		if err := tx.Set("users/"+uid, map[string]any{
@@ -1211,6 +1219,7 @@ func (s *server) putMeasurement(w http.ResponseWriter, r *http.Request) error {
 		doc["posterior_bytes"] = existing["posterior_bytes"]
 		doc["pending_posterior_blob"] = existing["pending_posterior_blob"]
 		doc["pending_posterior_bytes"] = existing["pending_posterior_bytes"]
+		doc["pending_posterior_content_type"] = existing["pending_posterior_content_type"]
 		if err := s.deps.Docs.Set(ctx, path, doc); err != nil {
 			return err
 		}
@@ -1222,6 +1231,7 @@ func (s *server) putMeasurement(w http.ResponseWriter, r *http.Request) error {
 	doc["posterior_bytes"] = nil
 	doc["pending_posterior_blob"] = nil
 	doc["pending_posterior_bytes"] = nil
+	doc["pending_posterior_content_type"] = nil
 
 	var counter string
 	var limit int
@@ -1299,7 +1309,26 @@ func (s *server) startPosteriorUpload(w http.ResponseWriter, r *http.Request) er
 		}
 	}
 	now := s.deps.now()
-	blob := fmt.Sprintf("measurements/%s-%s-%s.psf1.gz", rideID, deviceHash[:16], randomHex(4))
+	pendingBytes, hasPendingBytes := asInt64(existing["pending_posterior_bytes"])
+	blob := asString(existing["pending_posterior_blob"])
+	reuse := blob != "" && hasPendingBytes && pendingBytes == size &&
+		asString(existing["pending_posterior_content_type"]) == contentType
+	if !reuse {
+		blob = fmt.Sprintf("measurements/%s-%s-%s.psf1.gz", rideID, deviceHash[:16], randomHex(4))
+		counter := fmt.Sprintf("posterior-%s-%s", strings.TrimPrefix(path, "measurements/"), dayUTC(now))
+		ok, err := s.counted(ctx, counter, PosteriorBlobsPerMeasurementPerDay, nil)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return &apiError{
+				Status:  http.StatusTooManyRequests,
+				Code:    "rate_limited",
+				Message: "Too many sufficient-stats uploads for this ride today; it will be retried tomorrow.",
+				Extra:   map[string]any{"retry_after_s": secondsToMidnight(now)},
+			}
+		}
+	}
 	headers := map[string]string{
 		"Content-Type":                contentType,
 		"x-goog-content-length-range": fmt.Sprintf("%d,%d", size, size),
@@ -1310,8 +1339,9 @@ func (s *server) startPosteriorUpload(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 	updates := map[string]any{
-		"pending_posterior_blob":  blob,
-		"pending_posterior_bytes": size,
+		"pending_posterior_blob":         blob,
+		"pending_posterior_bytes":        size,
+		"pending_posterior_content_type": contentType,
 	}
 	if uid != "" && existing["uid"] == nil {
 		updates["uid"] = uid
@@ -1387,10 +1417,11 @@ func (s *server) completePosteriorUpload(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	if err := s.deps.Docs.Update(ctx, path, map[string]any{
-		"posterior_blob":          uri,
-		"posterior_bytes":         expected,
-		"pending_posterior_blob":  nil,
-		"pending_posterior_bytes": nil,
+		"posterior_blob":                 uri,
+		"posterior_bytes":                expected,
+		"pending_posterior_blob":         nil,
+		"pending_posterior_bytes":        nil,
+		"pending_posterior_content_type": nil,
 	}); err != nil {
 		return err
 	}
@@ -1446,6 +1477,7 @@ func formatMeasurement(rawDoc map[string]any, summary bool) map[string]any {
 	delete(d, "device_hash")
 	delete(d, "pending_posterior_blob")
 	delete(d, "pending_posterior_bytes")
+	delete(d, "pending_posterior_content_type")
 	linked := d["uid"] != nil
 	delete(d, "uid")
 	shared := d["shared_at"]
