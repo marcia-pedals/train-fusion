@@ -52,6 +52,7 @@ import base64
 import fcntl
 import hashlib
 import json
+import re
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -61,6 +62,8 @@ from common import paths
 STATE = paths.RECORDINGS_DATA / ".labels-sync.json"
 HIDDEN = paths.LABELS / "HIDDEN"
 SKIP = {".DS_Store"}
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
+FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 
 
 def md5(path: Path) -> str:
@@ -75,6 +78,25 @@ def md5(path: Path) -> str:
 def wanted(rel: str) -> bool:
     name = rel.rsplit("/", 1)[-1]
     return not (name in SKIP or name.endswith(".part"))
+
+
+def validate_rel(rel: str, *, allow_top_level: bool, full_name: str) -> None:
+    """Ensure a bucket-relative object path uses only safe characters and expected depth."""
+    parts = rel.split("/")
+    if len(parts) == 1 and allow_top_level and FILE_RE.fullmatch(parts[0]):
+        return
+    if len(parts) == 2 and ID_RE.fullmatch(parts[0]) and FILE_RE.fullmatch(parts[1]):
+        return
+    raise ValueError(f"unexpected object path in bucket: {full_name!r}")
+
+
+def safe_dest(root: Path, rel: str, *, allow_top_level: bool, full_name: str) -> Path:
+    validate_rel(rel, allow_top_level=allow_top_level, full_name=full_name)
+    root_resolved = root.resolve()
+    dest = (root / rel).resolve()
+    if not dest.is_relative_to(root_resolved) or dest == root_resolved:
+        raise ValueError(f"object path escapes destination directory: {full_name!r}")
+    return dest
 
 
 def download(blob, dest: Path) -> None:
@@ -101,7 +123,8 @@ def sync_raw(bucket, dest: Path = paths.RECORDINGS, dry_run: bool = False,
     by_id: dict[str, list] = {}
     for b in bucket.list_blobs(prefix=paths.RAW_PREFIX):
         rel = b.name[len(paths.RAW_PREFIX):]
-        if "/" in rel and wanted(rel):
+        if rel and not rel.endswith("/") and wanted(rel):
+            validate_rel(rel, allow_top_level=False, full_name=b.name)
             by_id.setdefault(rel.split("/", 1)[0], []).append(b)
     got = {}
     for rid, blobs in sorted(by_id.items()):
@@ -110,15 +133,19 @@ def sync_raw(bucket, dest: Path = paths.RECORDINGS, dry_run: bool = False,
         if not any(b.name.endswith("/meta.json") for b in blobs):
             print(f"raw/{rid}: still uploading (no meta.json yet), skipped")
             continue
-        todo = [b for b in blobs if not (dest / b.name[len(paths.RAW_PREFIX):]).exists()]
+        todo = [
+            (b, safe_dest(dest, b.name[len(paths.RAW_PREFIX):], allow_top_level=False, full_name=b.name))
+            for b in blobs
+        ]
+        todo = [(b, target) for b, target in todo if not target.exists()]
         if not todo:
             continue
         got[rid] = len(todo)
         if dry_run:
             continue
         # meta.json last, as in the bucket: a local meta.json also means the recording is all here
-        for b in sorted(todo, key=lambda b: (b.name.endswith("/meta.json"), b.name)):
-            download(b, dest / b.name[len(paths.RAW_PREFIX):])
+        for b, target in sorted(todo, key=lambda pair: (pair[0].name.endswith("/meta.json"), pair[0].name)):
+            download(b, target)
     return got
 
 
@@ -148,6 +175,7 @@ def sync_labels(bucket, local: Path = paths.LABELS, state_path: Path = STATE,
     for b in bucket.list_blobs(prefix=paths.LABELS_PREFIX):
         rel = b.name[len(paths.LABELS_PREFIX):]
         if rel and not rel.endswith("/") and wanted(rel):
+            validate_rel(rel, allow_top_level=True, full_name=b.name)
             remote[rel] = b
     here = {}
     if local.exists():
@@ -180,7 +208,8 @@ def sync_labels(bucket, local: Path = paths.LABELS, state_path: Path = STATE,
 
     def fetch(rel: str) -> None:
         if not dry_run:
-            download(remote[rel], local / rel)
+            target = safe_dest(local, rel, allow_top_level=True, full_name=remote[rel].name)
+            download(remote[rel], target)
             state[rel] = remote[rel].md5_hash
         done["downloaded"].append(rel)
 

@@ -46,6 +46,9 @@ are refused (`400 bad_request`). Returns the updated profile as `GET /v1/account
 Auth: account token (registration not needed, obviously). Idempotent.
 
 - already registered: `200 {"created": false, "role": "member" | "admin", "speed_unit": "mph" | "kmh"}`;
+- deleted account (stale token after `DELETE /v1/account`): `401 unauthenticated`;
+- new, without a verified email (e.g. unverified password sign-up): deletes the Identity
+  Platform user and returns `403 email_not_verified` (not counted against the signup limit);
 - new, under today's signup limit (24): stores the user with role `member` and `speed_unit` `"mph"`, `201 {"created": true, "role": "member", "speed_unit": "mph"}`;
 - new, over the limit: deletes the Identity Platform user that the sign-in just created,
   and `429 signups_full` with `retry_after_s`.
@@ -53,8 +56,10 @@ Auth: account token (registration not needed, obviously). Idempotent.
 ### `DELETE /v1/account`
 
 Auth: account. Marks every measurement and upload linked to the account for deletion (a
-deletion request, reason `account_deleted`), deletes the user record and the Identity
-Platform user. Clients revoke provider tokens (Apple) before calling this.
+deletion request, reason `account_deleted`), deletes the Identity Platform user, and
+replaces the user record with a tombstone (`deleted_at`, `email: null`) so stale ID tokens
+cannot re-register or access the account. Clients revoke provider tokens (Apple) before
+calling this.
 
 `200 {"measurements_pending_deletion": n, "uploads_pending_deletion": m}`
 
@@ -129,9 +134,10 @@ Body: `{"size": 524288, "content_type": "application/gzip"}` (at most `MAX_POSTE
 Asking again with the same size and content type while a blob is pending (started, not yet
 completed) returns the same blob, freshly signed; a PUT of an object that already arrived
 answers `412`, and the client goes on to `/complete`. A new blob (none pending, or another
-size) is counted: at most 2 per measurement per UTC day, then `429 rate_limited` with
-`retry_after_s`. Deleting a measurement (`just deletions`) deletes every blob under
-`measurements/<ride_id>-<device_hash[:16]>-`, not just the one the document names.
+size) is counted against today's limit: 500 without an account (all devices together), 50
+per account; over it, `429 rate_limited` with `retry_after_s`. Deleting a measurement
+(`just deletions`) deletes every blob under `measurements/<ride_id>-<device_hash[:16]>-`,
+not just the one the document names.
 
 ### `POST /v1/measurements/{ride_id}/posterior/complete`
 
@@ -275,10 +281,10 @@ Query: `summary=true` projects only measurement summary metadata (as in
 
 | Collection | Document | Fields |
 |---|---|---|
-| `users` | `<uid>` | `created_at`, `email` (only if the token says it's verified, else null: password sign-up takes any address), `blocked`, `role` (`member` / `admin`), `speed_unit` (`mph` / `kmh`) |
+| `users` | `<uid>` | `created_at`, `email` (verified email from the token; `null` once deleted), `blocked`, `role` (`member` / `admin`), `speed_unit` (`mph` / `kmh`), `deleted_at` (set on account deletion tombstone) |
 | `measurements` | `<ride_id>-<first 16 of device_hash>` | the body (incl. `model_hash`, `stops`, `trajectory`), `ride_id`, `device_hash`, `uid` (or null), `shared_at`, `deletion_requested_at`, `posterior_blob`, `posterior_bytes`, `pending_posterior_blob`, `pending_posterior_bytes`, `pending_posterior_content_type` |
 | `uploads` | `<upload_id>` | `recording_id`, `uid` (or null), `device_hash`, `files` [{name, size, content_type}], `total_bytes`, `status`, `created_at`, `completed_at`, `deletion_requested_at` |
 | `deletion_requests` | auto id | `requested_at`, `reason` (`requested` / `account_deleted`), `uid`, `device_hash`, `upload_ids`, `measurement_ids`, `done_at` |
-| `counters` | `signups-<YYYY-MM-DD>`, `anon-uploads-<day>`, `user-uploads-<uid>-<day>`, `anon-measurements-<day>`, `user-measurements-<uid>-<day>` | `count` |
+| `counters` | `signups-<YYYY-MM-DD>`, `anon-uploads-<day>`, `user-uploads-<uid>-<day>`, `anon-measurements-<day>`, `user-measurements-<uid>-<day>`, `anon-posteriors-<day>`, `user-posteriors-<uid>-<day>` | `count` |
 
 Counters are incremented in a transaction with the check.

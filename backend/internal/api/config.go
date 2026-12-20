@@ -16,6 +16,8 @@ type Settings struct {
 	SignupsPerDay          int
 	AnonMeasurementsPerDay int
 	UserMeasurementsPerDay int
+	AnonPosteriorsPerDay   int
+	UserPosteriorsPerDay   int
 	ContactEmail           string
 }
 
@@ -31,6 +33,8 @@ func DefaultSettings() Settings {
 		SignupsPerDay:          24,
 		AnonMeasurementsPerDay: 500,
 		UserMeasurementsPerDay: 50,
+		AnonPosteriorsPerDay:   500,
+		UserPosteriorsPerDay:   50,
 		ContactEmail:           "",
 	}
 }
@@ -75,6 +79,8 @@ func SettingsFromLookup(lookup func(string) (string, bool)) Settings {
 	s.SignupsPerDay = getInt("SIGNUPS_PER_DAY", s.SignupsPerDay)
 	s.AnonMeasurementsPerDay = getInt("ANON_MEASUREMENTS_PER_DAY", s.AnonMeasurementsPerDay)
 	s.UserMeasurementsPerDay = getInt("USER_MEASUREMENTS_PER_DAY", s.UserMeasurementsPerDay)
+	s.AnonPosteriorsPerDay = getInt("ANON_POSTERIORS_PER_DAY", s.AnonPosteriorsPerDay)
+	s.UserPosteriorsPerDay = getInt("USER_POSTERIORS_PER_DAY", s.UserPosteriorsPerDay)
 	s.ContactEmail = getStr("CONTACT_EMAIL", s.ContactEmail)
 	return s
 }

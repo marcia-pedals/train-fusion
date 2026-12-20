@@ -27,11 +27,6 @@ const (
 	maxUploadBody        = 64 * 1024
 	maxPosteriorMetaBody = 4 * 1024
 	maxAccountBody       = 4 * 1024
-
-	// New sufficient-stats blobs one measurement may start per UTC day. Asking again for
-	// the same size reuses the pending blob and isn't counted, so this only bounds how
-	// much a client can make the bucket hold by asking over and over.
-	PosteriorBlobsPerMeasurementPerDay = 2
 )
 
 var (
@@ -824,6 +819,9 @@ func (s *server) registeredUser(ctx context.Context, claims map[string]any) (str
 			Message: "This account isn't registered. Sign in again.",
 		}
 	}
+	if user["deleted_at"] != nil {
+		return "", nil, errUnauthenticated("This account has been deleted.")
+	}
 	if asBool(user["blocked"]) {
 		return "", nil, &apiError{
 			Status:  http.StatusForbidden,
@@ -1009,6 +1007,9 @@ func (s *server) registerAccount(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if existing != nil {
+		if existing["deleted_at"] != nil {
+			return errUnauthenticated("This account has been deleted.")
+		}
 		if asBool(existing["blocked"]) {
 			return &apiError{Status: http.StatusForbidden, Code: "blocked", Message: "This account has been blocked."}
 		}
@@ -1020,6 +1021,22 @@ func (s *server) registerAccount(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 
+	// Only allow accounts whose sign-in proved the email belongs to them (email link,
+	// Google, Apple). Password sign-up, which Identity Platform's email provider also
+	// accepts, takes any unverified address; delete that rogue user without consuming
+	// the daily signup quota.
+	email, _ := claims["email"].(string)
+	if email == "" || claims["email_verified"] != true {
+		if delErr := s.deps.Identity.DeleteUser(r.Context(), uid); delErr != nil {
+			log.Printf("couldn't delete the identity user of an unverified signup: %v", delErr)
+		}
+		return &apiError{
+			Status:  http.StatusForbidden,
+			Code:    "email_not_verified",
+			Message: "A verified email address is required. Sign in with Apple, Google, or an emailed sign-in link.",
+		}
+	}
+
 	now := s.deps.now()
 	var outcome, role, speedUnit string
 	err = s.deps.Docs.RunTransaction(r.Context(), func(ctx context.Context, tx Tx) error {
@@ -1028,6 +1045,10 @@ func (s *server) registerAccount(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if user != nil {
+			if user["deleted_at"] != nil {
+				outcome = "deleted"
+				return nil
+			}
 			if asBool(user["blocked"]) {
 				outcome, role, speedUnit = "blocked", RoleOf(user), SpeedUnitOf(user)
 				return nil
@@ -1047,13 +1068,6 @@ func (s *server) registerAccount(w http.ResponseWriter, r *http.Request) error {
 		if int(n) >= s.deps.Settings.SignupsPerDay {
 			outcome, role, speedUnit = "full", "member", "mph"
 			return nil
-		}
-		// Only an email the sign-in proved belongs to the person (email link, Google,
-		// Apple): password sign-up, which the email provider also allows, takes any
-		// address unverified, and the admin views show this one next to what was shared.
-		var email any
-		if e, ok := claims["email"].(string); ok && e != "" && claims["email_verified"] == true {
-			email = e
 		}
 		if err := tx.Set("users/"+uid, map[string]any{
 			"created_at": now,
@@ -1075,6 +1089,8 @@ func (s *server) registerAccount(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	switch outcome {
+	case "deleted":
+		return errUnauthenticated("This account has been deleted.")
 	case "blocked":
 		return &apiError{Status: http.StatusForbidden, Code: "blocked", Message: "This account has been blocked."}
 	case "exists":
@@ -1119,7 +1135,14 @@ func (s *server) deleteAccount(w http.ResponseWriter, r *http.Request) error {
 	if err := s.deps.Identity.DeleteUser(ctx, uid); err != nil {
 		return err
 	}
-	if err := s.deps.Docs.Delete(ctx, "users/"+uid); err != nil {
+	// Replace the user doc with a tombstone (email stripped) rather than deleting it,
+	// so an unexpired ID token cannot resurrect the account or burn the daily signup
+	// quota via POST /v1/account.
+	if err := s.deps.Docs.Set(ctx, "users/"+uid, map[string]any{
+		"deleted_at": s.deps.now(),
+		"email":      nil,
+		"blocked":    false,
+	}); err != nil {
 		return err
 	}
 	log.Printf("deleted an account (%d measurements, %d uploads to delete)", len(mIDs), len(uIDs))
@@ -1316,39 +1339,98 @@ func (s *server) startPosteriorUpload(w http.ResponseWriter, r *http.Request) er
 		}
 	}
 	ctx := r.Context()
-	existing, err := s.deps.Docs.Get(ctx, path)
+	now := s.deps.now()
+	var counter string
+	var limit int
+	if uid != "" {
+		counter = fmt.Sprintf("user-posteriors-%s-%s", uid, dayUTC(now))
+		limit = s.deps.Settings.UserPosteriorsPerDay
+	} else {
+		counter = "anon-posteriors-" + dayUTC(now)
+		limit = s.deps.Settings.AnonPosteriorsPerDay
+	}
+
+	var (
+		blob      string
+		notFound  bool
+		delPend   bool
+		rateLimit bool
+	)
+	err = s.deps.Docs.RunTransaction(ctx, func(ctx context.Context, tx Tx) error {
+		blob, notFound, delPend, rateLimit = "", false, false, false
+
+		existing, err := tx.Get(ctx, path)
+		if err != nil {
+			return err
+		}
+		if existing == nil {
+			notFound = true
+			return nil
+		}
+		if existing["deletion_requested_at"] != nil {
+			delPend = true
+			return nil
+		}
+
+		pendingBytes, hasPendingBytes := asInt64(existing["pending_posterior_bytes"])
+		pendingBlob := asString(existing["pending_posterior_blob"])
+		reuse := pendingBlob != "" && hasPendingBytes && pendingBytes == size &&
+			asString(existing["pending_posterior_content_type"]) == contentType
+		if reuse {
+			blob = pendingBlob
+			if uid != "" && existing["uid"] == nil {
+				updated := cloneMap(existing)
+				updated["uid"] = uid
+				return tx.Set(path, updated)
+			}
+			return nil
+		}
+
+		c, err := tx.Get(ctx, "counters/"+counter)
+		if err != nil {
+			return err
+		}
+		var n int64
+		if c != nil {
+			n, _ = asInt64(c["count"])
+		}
+		if int(n) >= limit {
+			rateLimit = true
+			return nil
+		}
+
+		blob = fmt.Sprintf("measurements/%s-%s-%s.psf1.gz", rideID, deviceHash[:16], randomHex(4))
+		updated := cloneMap(existing)
+		updated["pending_posterior_blob"] = blob
+		updated["pending_posterior_bytes"] = size
+		updated["pending_posterior_content_type"] = contentType
+		if uid != "" && updated["uid"] == nil {
+			updated["uid"] = uid
+		}
+		if err := tx.Set(path, updated); err != nil {
+			return err
+		}
+		return tx.Set("counters/"+counter, map[string]any{"count": n + 1})
+	})
 	if err != nil {
 		return err
 	}
-	if existing == nil {
+	if notFound {
 		return errNotFound("Upload the ride's measurements before its sufficient stats.")
 	}
-	if existing["deletion_requested_at"] != nil {
+	if delPend {
 		return &apiError{
 			Status:  http.StatusConflict,
 			Code:    "deletion_pending",
 			Message: "These measurements are waiting to be deleted, so sufficient stats can't be attached.",
 		}
 	}
-	now := s.deps.now()
-	pendingBytes, hasPendingBytes := asInt64(existing["pending_posterior_bytes"])
-	blob := asString(existing["pending_posterior_blob"])
-	reuse := blob != "" && hasPendingBytes && pendingBytes == size &&
-		asString(existing["pending_posterior_content_type"]) == contentType
-	if !reuse {
-		blob = fmt.Sprintf("measurements/%s-%s-%s.psf1.gz", rideID, deviceHash[:16], randomHex(4))
-		counter := fmt.Sprintf("posterior-%s-%s", strings.TrimPrefix(path, "measurements/"), dayUTC(now))
-		ok, err := s.counted(ctx, counter, PosteriorBlobsPerMeasurementPerDay, nil)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return &apiError{
-				Status:  http.StatusTooManyRequests,
-				Code:    "rate_limited",
-				Message: "Too many sufficient-stats uploads for this ride today; it will be retried tomorrow.",
-				Extra:   map[string]any{"retry_after_s": secondsToMidnight(now)},
-			}
+	if rateLimit {
+		return &apiError{
+			Status:  http.StatusTooManyRequests,
+			Code:    "rate_limited",
+			Message: "Too many sufficient-stats uploads today; it will be retried tomorrow.",
+			Extra:   map[string]any{"retry_after_s": secondsToMidnight(now)},
 		}
 	}
 	headers := map[string]string{
@@ -1358,17 +1440,6 @@ func (s *server) startPosteriorUpload(w http.ResponseWriter, r *http.Request) er
 	}
 	signedURL, err := s.deps.Blobs.SignedPutURL(ctx, blob, headers, URLLifetime)
 	if err != nil {
-		return err
-	}
-	updates := map[string]any{
-		"pending_posterior_blob":         blob,
-		"pending_posterior_bytes":        size,
-		"pending_posterior_content_type": contentType,
-	}
-	if uid != "" && existing["uid"] == nil {
-		updates["uid"] = uid
-	}
-	if err := s.deps.Docs.Update(ctx, path, updates); err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

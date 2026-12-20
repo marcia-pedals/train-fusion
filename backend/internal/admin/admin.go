@@ -181,7 +181,7 @@ func who(ctx context.Context, d api.Docs, r map[string]any) (string, string, err
 			return "", "", err
 		}
 		var about string
-		if user == nil {
+		if user == nil || user["deleted_at"] != nil {
 			about = "account deleted"
 		} else {
 			about = strVal(user["email"])
@@ -653,7 +653,7 @@ func SetRole(ctx context.Context, d api.Docs, target, role string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if user == nil {
+	if user == nil || user["deleted_at"] != nil {
 		return "", fmt.Errorf("no registered account with uid %q", target)
 	}
 	if err := d.Update(ctx, "users/"+uid, map[string]any{"role": role}); err != nil {
