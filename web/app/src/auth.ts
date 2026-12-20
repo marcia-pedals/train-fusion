@@ -71,6 +71,7 @@ export async function signInWithApple(): Promise<User | null> {
   provider.addScope("email");
   try {
     const result = await signInWithPopup(requireAuth(), provider);
+    clearPendingEmail();
     return result.user;
   } catch (err) {
     if (isPopupCancelled(err)) return null;
@@ -84,6 +85,7 @@ export async function signInWithGoogle(): Promise<User | null> {
   provider.setCustomParameters({prompt: "select_account"});
   try {
     const result = await signInWithPopup(requireAuth(), provider);
+    clearPendingEmail();
     return result.user;
   } catch (err) {
     if (isPopupCancelled(err)) return null;
@@ -129,6 +131,7 @@ export async function completeEmailLink(rawEmail: string, href: string): Promise
 
 export async function signOut(): Promise<void> {
   clearSessionHint();
+  clearPendingEmail();
   if (!auth) return;
   await firebaseSignOut(auth);
 }
@@ -189,25 +192,28 @@ export function clearSessionHint(storage: StorageLike | null = defaultStorage())
   }
 }
 
-export function readPendingEmail(): string | null {
+export function readPendingEmail(storage: StorageLike | null = defaultStorage()): string | null {
+  if (!storage) return null;
   try {
-    return window.localStorage.getItem(PENDING_EMAIL_KEY);
+    return storage.getItem(PENDING_EMAIL_KEY);
   } catch {
     return null;
   }
 }
 
-function writePendingEmail(email: string): void {
+export function writePendingEmail(email: string, storage: StorageLike | null = defaultStorage()): void {
+  if (!storage) return;
   try {
-    window.localStorage.setItem(PENDING_EMAIL_KEY, email);
+    storage.setItem(PENDING_EMAIL_KEY, email);
   } catch {
     // storage may be unavailable (e.g. private browsing restrictions)
   }
 }
 
-export function clearPendingEmail(): void {
+export function clearPendingEmail(storage: StorageLike | null = defaultStorage()): void {
+  if (!storage) return;
   try {
-    window.localStorage.removeItem(PENDING_EMAIL_KEY);
+    storage.removeItem(PENDING_EMAIL_KEY);
   } catch {
     // ignore
   }

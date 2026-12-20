@@ -120,6 +120,15 @@ describe("SpeedPlot helpers", () => {
 
     const slow = niceSpeedAxis(5, "mph");
     expect(slow.yMax).toBeGreaterThanOrEqual(20);
+
+    // extreme or non-finite values stay bounded instead of hanging
+    const huge = niceSpeedAxis(1e9, "mph");
+    expect(huge.ticks.length).toBeGreaterThanOrEqual(2);
+    expect(huge.ticks.length).toBeLessThanOrEqual(16);
+    expect(huge.yMax).toBeGreaterThanOrEqual(1e9);
+
+    const bad = niceSpeedAxis(Number.POSITIVE_INFINITY, "mph");
+    expect(bad.ticks).toEqual([0, 5, 10, 15, 20]);
   });
 
   it("picks wall-clock aligned x-axis time ticks", () => {
@@ -134,6 +143,15 @@ describe("SpeedPlot helpers", () => {
 
     const short = niceTimeTicks(1000000, 1000090, 6);
     expect(short.showSeconds).toBe(true);
+
+    // extreme time spans stay bounded instead of hanging
+    const hugeSpan = niceTimeTicks(0, 1e11, 6);
+    expect(hugeSpan.ticks.length).toBeGreaterThanOrEqual(2);
+    expect(hugeSpan.ticks.length).toBeLessThanOrEqual(10);
+    expect(hugeSpan.showSeconds).toBe(false);
+
+    const invalid = niceTimeTicks(Number.NaN, 1000, 6);
+    expect(invalid.ticks).toEqual([]);
   });
 
   it("separates colliding stop labels within [minX, maxX]", () => {

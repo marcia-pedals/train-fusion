@@ -304,11 +304,15 @@ final class RideStore {
     static func unshareKey(_ kind: Shared, _ id: String) -> String { (kind == .measurements ? "m:" : "r:") + id }
 
     init() {
+        Self.root.excludeFromBackup()
+        Self.posteriorsRoot.excludeFromBackup()
         if let data = try? Data(contentsOf: Self.file), let saved = try? JSONDecoder().decode([Ride].self, from: data) {
             rides = saved
+            Self.file.excludeFromBackup()
         }
         if let data = try? Data(contentsOf: Self.elsewhereFile), let saved = try? JSONDecoder().decode([Ride].self, from: data) {
             elsewhere = saved
+            Self.elsewhereFile.excludeFromBackup()
         }
         installSample()
         Uploader.shared.onFinished = { [weak self] id, outcome in self?.uploadFinished(id, outcome) }
@@ -318,6 +322,7 @@ final class RideStore {
         rides.sort { $0.id > $1.id }
         try? FileManager.default.createDirectory(at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(rides).write(to: Self.file, options: .atomic)
+        Self.file.excludeFromBackup()
     }
 
     func ride(_ id: String) -> Ride? { rides.first { $0.id == id } }
@@ -390,6 +395,7 @@ final class RideStore {
             guard let data = try? JSONSerialization.data(withJSONObject: sample.meta(startedUnix: started),
                                                          options: [.prettyPrinted, .sortedKeys]) else { return }
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            Self.root.excludeFromBackup()
             try? data.write(to: dir.appendingPathComponent("meta.json"))
         }
         if UserDefaults.standard.bool(forKey: Self.sampleInstalledKey) {
@@ -687,5 +693,6 @@ final class RideStore {
         }
         try? FileManager.default.createDirectory(at: Self.elsewhereFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(elsewhere).write(to: Self.elsewhereFile, options: .atomic)
+        Self.elsewhereFile.excludeFromBackup()
     }
 }

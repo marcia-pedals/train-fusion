@@ -109,8 +109,8 @@ may be null. `car_position`: `unspecified` / `upper` / `lower` / `vestibule`; `c
 samples. The app sends a sample every 2 s (every few more for a ride over 5.5 hours, to stay
 within that), and every number with at most two decimals. Unknown fields are refused.
 
-- new: `201 {"id": "<ride_id>"}`, counted against today's limit: 10,000 without an account
-  (all devices together), 1,000 per account; over it, `429 rate_limited` with
+- new: `201 {"id": "<ride_id>"}`, counted against today's limit: 500 without an account
+  (all devices together), 50 per account; over it, `429 rate_limited` with
   `retry_after_s`;
 - replaced: `200 {"id": "<ride_id>"}`, not counted;
 - bad body or id: `400 bad_request`.
@@ -129,7 +129,7 @@ Body: `{"size": 524288, "content_type": "application/gzip"}` (at most `MAX_POSTE
 Asking again with the same size and content type while a blob is pending (started, not yet
 completed) returns the same blob, freshly signed; a PUT of an object that already arrived
 answers `412`, and the client goes on to `/complete`. A new blob (none pending, or another
-size) is counted: at most 3 per measurement per UTC day, then `429 rate_limited` with
+size) is counted: at most 2 per measurement per UTC day, then `429 rate_limited` with
 `retry_after_s`. Deleting a measurement (`just deletions`) deletes every blob under
 `measurements/<ride_id>-<device_hash[:16]>-`, not just the one the document names.
 

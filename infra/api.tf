@@ -57,8 +57,8 @@ resource "google_cloud_run_v2_service" "api" {
           ANON_UPLOADS_PER_DAY      = "100"
           USER_UPLOADS_PER_DAY      = "12"
           SIGNUPS_PER_DAY           = "24"
-          ANON_MEASUREMENTS_PER_DAY = "10000"
-          USER_MEASUREMENTS_PER_DAY = "1000"
+          ANON_MEASUREMENTS_PER_DAY = "500"
+          USER_MEASUREMENTS_PER_DAY = "50"
           CONTACT_EMAIL             = var.contact_email
         }
         content {

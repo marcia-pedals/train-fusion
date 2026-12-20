@@ -1,9 +1,12 @@
 import {describe, expect, it} from "vitest";
 import {
   type StorageLike,
+  clearPendingEmail,
   clearSessionHint,
+  readPendingEmail,
   readSessionHint,
   userLabel,
+  writePendingEmail,
   writeSessionHint,
 } from "./auth";
 
@@ -98,5 +101,27 @@ describe("userLabel", () => {
       userLabel({email: null, providerData: [{providerId: "google.com"} as never]}),
     ).toBe("Signed in with Google");
     expect(userLabel({email: null, providerData: []})).toBe("Signed in with email link");
+  });
+});
+
+describe("pendingEmail storage", () => {
+  it("round-trips and clears pending email cleanly", () => {
+    const storage = makeMemoryStorage();
+    expect(readPendingEmail(storage)).toBeNull();
+    writePendingEmail("rider@example.com", storage);
+    expect(readPendingEmail(storage)).toBe("rider@example.com");
+    clearPendingEmail(storage);
+    expect(readPendingEmail(storage)).toBeNull();
+  });
+
+  it("handles missing or throwing storage without throwing", () => {
+    expect(readPendingEmail(null)).toBeNull();
+    expect(() => writePendingEmail("rider@example.com", null)).not.toThrow();
+    expect(() => clearPendingEmail(null)).not.toThrow();
+
+    const throwing = makeThrowingStorage();
+    expect(readPendingEmail(throwing)).toBeNull();
+    expect(() => writePendingEmail("rider@example.com", throwing)).not.toThrow();
+    expect(() => clearPendingEmail(throwing)).not.toThrow();
   });
 });

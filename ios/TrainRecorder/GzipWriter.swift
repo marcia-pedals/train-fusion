@@ -40,7 +40,9 @@ enum SufficientStatsWriter {
     static func write(_ stats: InferenceEngine.SufficientStats, modelHash: String?,
                       startedUnix: Double, to url: URL) throws {
         let fm = FileManager.default
-        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let dir = url.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        dir.excludeFromBackup()
         var header: [String: Any] = [
             "format": "psf_l1_stats",
             "version": 1,

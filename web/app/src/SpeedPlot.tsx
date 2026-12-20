@@ -160,19 +160,28 @@ export function buildStopMarkers(
 /** Picks nice y-axis ticks starting at 0 for speed values. */
 export function niceSpeedAxis(maxSpeed: number, unit: SpeedUnit): {yMax: number; ticks: number[]} {
   const minCeiling = unit === "mph" ? 20 : 30;
-  const target = Math.max(maxSpeed * 1.06, minCeiling);
-  const steps = [5, 10, 20, 25, 50];
-  let step = 50;
-  for (const candidate of steps) {
-    if (Math.ceil(target / candidate) <= 6) {
-      step = candidate;
+  const safeMax = Number.isFinite(maxSpeed) && maxSpeed > 0 ? maxSpeed : 0;
+  const target = Math.max(safeMax * 1.06, minCeiling);
+
+  const rawStep = target / 6;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(Math.max(rawStep, 1))));
+  const mantissa = rawStep / magnitude;
+  let nice = 10;
+  for (const candidate of [1, 2, 2.5, 5, 10]) {
+    if (mantissa <= candidate) {
+      nice = candidate;
       break;
     }
   }
+  const step = Math.max(5, nice * magnitude);
   const yMax = Math.max(step, Math.ceil(target / step) * step);
+  if (!Number.isFinite(step) || !Number.isFinite(yMax) || step <= 0) {
+    return {yMax: minCeiling, ticks: [0, minCeiling]};
+  }
   const ticks: number[] = [];
-  for (let v = 0; v <= yMax + 1e-9; v += step) {
+  for (let v = 0; v <= yMax + step * 1e-9 && ticks.length < 16; v += step) {
     ticks.push(v);
+    if (v + step <= v) break;
   }
   return {yMax, ticks};
 }
@@ -183,19 +192,29 @@ export function niceTimeTicks(
   tMax: number,
   maxTicks: number,
 ): {ticks: number[]; showSeconds: boolean} {
+  if (!Number.isFinite(tMin) || !Number.isFinite(tMax)) {
+    return {ticks: [], showSeconds: false};
+  }
+  const limit = Math.max(2, Math.min(20, Math.floor(maxTicks)));
   const span = Math.max(tMax - tMin, 1);
-  const candidates = [15, 30, 60, 120, 300, 600, 900, 1200, 1800, 3600];
-  let step = candidates[candidates.length - 1];
+  const candidates = [15, 30, 60, 120, 300, 600, 900, 1200, 1800, 3600, 7200, 10800, 21600, 43200, 86400];
+  let step: number | null = null;
   for (const c of candidates) {
-    if (span / c <= Math.max(2, maxTicks)) {
+    if (span / c <= limit) {
       step = c;
       break;
     }
   }
+  if (step === null) {
+    const rawStep = span / limit;
+    const days = Math.ceil(rawStep / 86400);
+    step = Math.max(rawStep, days * 86400);
+  }
   const first = Math.ceil(tMin / step) * step;
   const ticks: number[] = [];
-  for (let t = first; t <= tMax + 1e-6; t += step) {
+  for (let t = first; t <= tMax + step * 1e-6 && ticks.length < limit + 4; t += step) {
     ticks.push(t);
+    if (t + step <= t) break;
   }
   if (ticks.length === 0) {
     ticks.push(tMin, tMax);
@@ -247,11 +266,13 @@ export function layoutStopLabels(
 }
 
 function formatAxisTime(unixS: number, showSeconds: boolean): string {
+  const date = new Date(unixS * 1000);
+  if (Number.isNaN(date.getTime())) return "—";
   return new Intl.DateTimeFormat(undefined, {
     hour: "numeric",
     minute: "2-digit",
     ...(showSeconds ? {second: "2-digit"} : {}),
-  }).format(new Date(unixS * 1000));
+  }).format(date);
 }
 
 interface SpeedPlotProps {

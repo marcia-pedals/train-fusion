@@ -29,8 +29,8 @@ func DefaultSettings() Settings {
 		AnonUploadsPerDay:      24,
 		UserUploadsPerDay:      12,
 		SignupsPerDay:          24,
-		AnonMeasurementsPerDay: 10_000,
-		UserMeasurementsPerDay: 1_000,
+		AnonMeasurementsPerDay: 500,
+		UserMeasurementsPerDay: 50,
 		ContactEmail:           "",
 	}
 }

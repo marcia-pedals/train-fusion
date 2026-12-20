@@ -179,6 +179,8 @@ export function App() {
   useEffect(() => {
     const href = window.location.href;
     if (!isEmailLinkUrl(href)) return;
+    // Scrub oobCode from the address bar and history immediately after capturing it.
+    clearUrlQuery();
     const saved = readPendingEmail();
     if (!saved) {
       setEmailLinkUrl(href);
@@ -189,12 +191,8 @@ export function App() {
     setBusyProvider("confirm-email");
     setAuthError(null);
     completeEmailLink(saved, href)
-      .then(() => {
-        if (!cancelled) clearUrlQuery();
-      })
       .catch((err: unknown) => {
         if (!cancelled) {
-          clearUrlQuery();
           setAuthError(err instanceof Error ? err.message : "Couldn't complete email sign-in.");
           setSignInOpen(true);
         }

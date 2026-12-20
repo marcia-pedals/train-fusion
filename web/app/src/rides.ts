@@ -385,11 +385,13 @@ export function buildTripRows(
 }
 
 export function formatClockSeconds(unixS: number): string {
+  const date = new Date(unixS * 1000);
+  if (Number.isNaN(date.getTime())) return "—";
   return new Intl.DateTimeFormat(undefined, {
     hour: "numeric",
     minute: "2-digit",
     second: "2-digit",
-  }).format(new Date(unixS * 1000));
+  }).format(date);
 }
 
 export function formatDwell(seconds: number): string {
@@ -468,19 +470,23 @@ export function formatTrain(train: TrainInfo | null): string | null {
 
 export function formatDate(unixS: number | null, fallbackId: string): string {
   if (unixS === null) return fallbackId;
+  const date = new Date(unixS * 1000);
+  if (Number.isNaN(date.getTime())) return fallbackId;
   return new Intl.DateTimeFormat(undefined, {
     year: "numeric",
     month: "short",
     day: "numeric",
-  }).format(new Date(unixS * 1000));
+  }).format(date);
 }
 
 export function formatTime(unixS: number | null): string {
   if (unixS === null) return "—";
+  const date = new Date(unixS * 1000);
+  if (Number.isNaN(date.getTime())) return "—";
   return new Intl.DateTimeFormat(undefined, {
     hour: "numeric",
     minute: "2-digit",
-  }).format(new Date(unixS * 1000));
+  }).format(date);
 }
 
 export function formatDirection(direction: string | null): string {
