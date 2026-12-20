@@ -27,10 +27,9 @@ Three, behind a tab bar:
   the record (stop) button. With nothing going on the middle of the screen says "Tap ⦿ to
   start." (the button's symbol, not its colour). While the sample ride is on the phone, a
   button at the top, "Not on train? Play sample ride", plays it back (not while recording). If microphone access was refused there's
-  a banner saying rides can't be recorded; if Motion & Fitness was refused (on a phone with a
-  barometer), one saying recording works without the barometer but placing the train on the
-  line is less sure (the barometer only feeds the station layer's elevation match), with
-  Dismiss, which hides it for good. Both have Open Settings, and are looked at again whenever the app comes to the front. While recording, and the first row is the train ("Enter
+  a banner saying rides can't be recorded, with Open Settings, looked at again whenever the
+  app comes to the front. Starting a recording asks only for the microphone: the barometer
+  is opt-in, from Settings. While recording, and the first row is the train ("Enter
   trip and car number"; tap for a sheet with trip number, car number and upper / lower /
   vestibule, whose Save refuses numbers that can't be right; tap again to edit or clear;
   it goes into `meta.json` and the model doesn't use it). When a recording is being
@@ -67,7 +66,10 @@ Three, behind a tab bar:
   so it isn't tapped by accident, with "Delete all shared Train Measurements" and "Delete
   all shared Full Recordings" (each confirmed; done by hand within 30 days); the account
   (sign in with Apple, Google or an email link; sign out; delete account); the privacy
-  policy.
+  policy; and last, on a phone with a barometer, **Record Barometer**. Recordings get the
+  barometer only if Motion & Fitness access was given, and never ask for it themselves:
+  turning this on asks the first time; after that iOS holds the switch, so it opens the
+  app's page in iOS Settings.
 - **History**: the rides on the phone (`Application Support/rides.json`; a ride outlives its
   recording), then, under "Shared, not on this phone", rides deleted from the phone that
   still have something shared. When there are both, each is a section that folds away
@@ -296,7 +298,7 @@ the start time in UTC, e.g. `20261115T181502Z`.
 | `accel.csv.gz` | `uptime_s,x_g,y_g,z_g`: raw accelerometer, 100 Hz, in g (gravity included) |
 | `gyro.csv.gz` | `uptime_s,x_rad_s,y_rad_s,z_rad_s`: raw gyroscope, 100 Hz |
 | `mag.csv.gz` | `uptime_s,x_ut,y_ut,z_ut`: raw magnetometer, 100 Hz, in µT. Uncalibrated: the earth's field plus the phone's own bias and anything magnetic nearby |
-| `baro.csv.gz` | `uptime_s,pressure_kpa,relative_altitude_m`: barometer, about 1 Hz. The altitude is iOS's, relative to the start of the recording. Empty if "Motion & Fitness" access was refused |
+| `baro.csv.gz` | `uptime_s,pressure_kpa,relative_altitude_m`: barometer, about 1 Hz. The altitude is iOS's, relative to the start of the recording. Empty unless "Motion & Fitness" access was given (Settings, Record Barometer) |
 | `device_motion.csv.gz` | iOS's own fusion of the motion sensors, 100 Hz (below) |
 | `clock.csv` | `uptime_s,unix_s,ntp_offset_s,ntp_round_trip_s`: how uptime maps to clock time (below) |
 | `meta.json` | device, app version, start/end, audio format and input, sample counts, and `ride`: what the rider typed in about the train (`trip_number`: the trip the rider overrode the inferred one with, or null; `car_number`, or null; `car_position`: `unspecified` / `upper` / `lower` / `vestibule`; `car_end`, which end of the car along the line, missing from older recordings: `unspecified` / `north` / `middle` / `south`), or null; and `inferred` (below). Uploaded last: if it's in the bucket, everything is |

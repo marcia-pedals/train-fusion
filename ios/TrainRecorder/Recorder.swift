@@ -1,5 +1,4 @@
 import AVFoundation
-import CoreMotion
 import Observation
 import UIKit
 
@@ -76,8 +75,6 @@ final class Recorder {
     /// Microphone access was refused: nothing can be recorded (the Measure screen says so,
     /// with a way to Settings).
     private(set) var microphoneDenied = false
-    /// Motion & Fitness access was refused: recordings work, without the barometer.
-    private(set) var motionDenied = false
     /// Car (and where in it) of the recording in progress (or, typed in before starting,
     /// of the next one). Set with `setRide`.
     private(set) var ride: RideInfo?
@@ -111,9 +108,7 @@ final class Recorder {
         error = nil
         microphoneDenied = !(await AVAudioApplication.requestRecordPermission())
         guard !microphoneDenied else { return }
-        // Wait for the Motion & Fitness answer too, so the recording starts only once both
-        // questions are out of the way. Without it there's no barometer, but it records.
-        motionDenied = !(await MotionCapture.requestPermission())
+        // (no Motion & Fitness question: the barometer is opt-in, from Settings)
 
         let now = Clock.now()
         let id = RecordingID.make(Date(timeIntervalSince1970: now.unix))
@@ -159,8 +154,6 @@ final class Recorder {
     /// the app (perhaps from Settings). What hasn't been asked yet doesn't count as refused.
     func checkPermissions() {
         microphoneDenied = AVAudioApplication.shared.recordPermission == .denied
-        motionDenied = CMAltimeter.isRelativeAltitudeAvailable()
-            && [.denied, .restricted].contains(CMAltimeter.authorizationStatus())
     }
 
     func setRide(_ ride: RideInfo?) {

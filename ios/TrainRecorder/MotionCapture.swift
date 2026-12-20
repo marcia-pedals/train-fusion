@@ -43,14 +43,20 @@ final class MotionCapture {
     private let manager = CMMotionManager()
     /// One for the app, not one per recording: Core Motion keeps part of every CMAltimeter
     /// alive (with its connection to the system) after the app lets go of it. Only one
-    /// recording runs at a time (`Recorder`), and the permission question is over before
-    /// one starts, so nothing uses it twice at once.
+    /// recording runs at a time (`Recorder`), and a recording only uses it once access was
+    /// given, after which `requestPermission` doesn't touch it: nothing uses it twice at once.
     private static let altimeter = CMAltimeter()
 
+    /// Whether recordings get the barometer: the phone has one and access was given.
+    static var barometerAllowed: Bool {
+        CMAltimeter.isRelativeAltitudeAvailable() && CMAltimeter.authorizationStatus() == .authorized
+    }
+
     /// Asks for Motion & Fitness access (the barometer needs it) if it hasn't been asked
-    /// yet, and returns once the rider has answered: whether it's allowed. There's no call
-    /// that only asks, so this starts barometer updates and waits for the first answer
-    /// (a reading, or the not-authorized error). No barometer: nothing to ask, true.
+    /// yet, and returns once the rider has answered: whether it's allowed. Only Settings'
+    /// Record Barometer switch asks; recordings never do. There's no call that only asks,
+    /// so this starts barometer updates and waits for the first answer (a reading, or the
+    /// not-authorized error). No barometer: nothing to ask, true.
     static func requestPermission() async -> Bool {
         guard CMAltimeter.isRelativeAltitudeAvailable() else { return true }
         switch CMAltimeter.authorizationStatus() {
@@ -132,9 +138,10 @@ final class MotionCapture {
             inference?.deviceMotion(d.timestamp, attitude: Quat(q.x, q.y, q.z, q.w), rotationRate: SIMD3(r.x, r.y, r.z),
                                     gravity: SIMD3(g.x, g.y, g.z), magAccuracy: Int(m.accuracy.rawValue))
         }
-        // About one sample a second. Asks for "Motion & Fitness" access the first time;
-        // if that's refused, baro.csv.gz stays empty.
-        if CMAltimeter.isRelativeAltitudeAvailable() {
+        // About one sample a second, only if "Motion & Fitness" access was already given
+        // (Settings, Record Barometer): starting it otherwise would ask, mid-ride. Without
+        // it baro.csv.gz stays empty.
+        if Self.barometerAllowed {
             Self.altimeter.startRelativeAltitudeUpdates(to: baro.queue) { [baro] data, _ in
                 guard let d = data else { return }
                 baro.add(timestamp: d.timestamp, d.pressure.doubleValue, d.relativeAltitude.doubleValue)

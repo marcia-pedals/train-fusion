@@ -1,4 +1,5 @@
 import AuthenticationServices
+import CoreMotion
 import SwiftUI
 
 /// Settings' choices for sharing Train Measurements (AppSettings' two flags).
@@ -86,6 +87,7 @@ struct SettingsScreen: View {
                 if let policy = BackendConfig.privacyPolicy {
                     Section { Link("Privacy policy", destination: policy) }
                 }
+                BarometerSection()
             }
             .navigationTitle("Settings")
             .navigationDestination(isPresented: $showingAccount) { AccountScreen(store: store) }
@@ -337,6 +339,45 @@ struct AccountScreen: View {
             }
             .padding()
             .presentationDetents([.medium])
+        }
+    }
+}
+
+/// The last row of Settings: whether recordings get the barometer. That's Motion & Fitness
+/// access, which recordings never ask for themselves: turning this on asks (the first time),
+/// and after that iOS keeps the switch, so this opens the app's page in iOS Settings. Nothing
+/// on a phone without a barometer.
+private struct BarometerSection: View {
+    @State private var status = CMAltimeter.authorizationStatus()
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        if CMAltimeter.isRelativeAltitudeAvailable() {
+            Section {
+                Toggle("Record Barometer", isOn: Binding(get: { status == .authorized }, set: { set($0) }))
+            } footer: {
+                switch status {
+                case .notDetermined:
+                    Text("Asks for Motion & Fitness access.")
+                case .authorized:
+                    Text("Turned off in iOS Settings, under Motion & Fitness.")
+                default:
+                    Text("Motion & Fitness access is off. Turned on in iOS Settings.")
+                }
+            }
+            .onChange(of: scenePhase) { if scenePhase == .active { status = CMAltimeter.authorizationStatus() } }
+        }
+    }
+
+    private func set(_ on: Bool) {
+        if on, status == .notDetermined {
+            Task {
+                _ = await MotionCapture.requestPermission()
+                status = CMAltimeter.authorizationStatus()
+            }
+        } else if let settings = URL(string: UIApplication.openSettingsURLString) {
+            openURL(settings)
         }
     }
 }
