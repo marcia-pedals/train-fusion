@@ -242,6 +242,96 @@ def test_measurement_extended_metadata_and_posterior_blob(env):
     assert m["posterior_bytes"] == 1234
     assert "pending_posterior_blob" not in m
 
+    # summary=true projects only table metadata (no trajectory, posterior, model_hash, or stop timestamps)
+    selects: list[tuple[str, object]] = []
+    orig_query = env.docs.query
+
+    def spy_query(collection, field=None, value=None, select=None):
+        selects.append((collection, tuple(select) if select is not None else None))
+        return orig_query(collection, field, value, select=select)
+
+    env.docs.query = spy_query
+    try:
+        [summary] = env.client.get(
+            "/v1/measurements?summary=true", headers=env.headers("u1", DEVICE)
+        ).json()["measurements"]
+    finally:
+        env.docs.query = orig_query
+
+    assert summary == {
+        "id": REC,
+        "started_unix_s": body["started_unix_s"],
+        "ended_unix_s": body["ended_unix_s"],
+        "train": body["train"],
+        "direction": body["direction"],
+        "station_confidence": body["station_confidence"],
+        "stops": [{"station": "Example"}],
+        "linked": True,
+        "shared_at_unix_s": env.clock().timestamp(),
+        "deletion_requested": False,
+    }
+    assert selects and all(
+        col == "measurements" and fields is not None and "trajectory" not in fields
+        for col, fields in selects
+    )
+
+
+def test_admin_rides_summary_projects_fields(env):
+    env.register("u1")
+    env.register("u2")
+    env.docs.update("users/u1", {"role": "admin"})
+
+    rich = {
+        **MEASUREMENT,
+        "model_hash": "b" * 64,
+        "stops": [
+            {
+                "station": "Example",
+                "first_stationary_unix_s": 1763230595.0,
+                "last_stationary_unix_s": 1763230645.0,
+                "doors_opened_unix_s": 1763230600.0,
+                "doors_closed_unix_s": 1763230640.0,
+            },
+        ],
+        "trajectory": {
+            "started_unix_s": 1763230502.12,
+            "step_s": 10.0,
+            "speed_mps": [0.0, 10.0],
+            "position_m": [0.0, 50.0],
+        },
+    }
+    assert put(env, uid="u2", device=DEVICE, rec=REC, body=rich).status_code == 201
+    assert start(env, uid="u2", device=DEVICE, rec=REC).status_code == 201
+
+    selects: dict[str, tuple[str, ...] | None] = {}
+    orig_query = env.docs.query
+
+    def spy_query(collection, field=None, value=None, select=None):
+        selects[collection] = tuple(select) if select is not None else None
+        return orig_query(collection, field, value, select=select)
+
+    env.docs.query = spy_query
+    try:
+        r = env.client.get("/v1/admin/rides?summary=true", headers=env.headers("u1"))
+    finally:
+        env.docs.query = orig_query
+
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["measurements"]) == 1
+    m = body["measurements"][0]
+    assert m["id"] == REC
+    assert m["uid"] == "u2"
+    assert m["email"] == "u2@example.com"
+    assert len(m["device_id"]) == 16
+    assert m["stops"] == [{"station": "Example"}]
+    for omitted in ("trajectory", "app_version", "model_hash", "posterior_blob", "posterior_bytes"):
+        assert omitted not in m
+
+    assert selects["users"] == ("email",)
+    assert selects["measurements"] is not None and "trajectory" not in selects["measurements"]
+    assert selects["uploads"] is not None and "files" not in selects["uploads"]
+
 
 def test_signup_limit(small_env):
     env = small_env

@@ -18,8 +18,8 @@ export interface StopInfo {
   station: string | null;
   first_stationary_unix_s?: number | null;
   last_stationary_unix_s?: number | null;
-  doors_opened_unix_s: number | null;
-  doors_closed_unix_s: number | null;
+  doors_opened_unix_s?: number | null;
+  doors_closed_unix_s?: number | null;
 }
 
 export interface TrajectoryInfo {
@@ -33,7 +33,7 @@ export interface MeasurementRecord {
   id: string;
   started_unix_s: number;
   ended_unix_s: number | null;
-  app_version: string;
+  app_version?: string;
   model_hash?: string | null;
   train: TrainInfo | null;
   direction: string | null;
@@ -126,8 +126,12 @@ export async function registerAccount(token: string): Promise<RegisterResult> {
   };
 }
 
-export async function listMeasurements(token: string): Promise<MeasurementRecord[]> {
-  const data = await apiFetch<{measurements: MeasurementRecord[]}>("/v1/measurements", token);
+export async function listMeasurements(
+  token: string,
+  options?: {summary?: boolean},
+): Promise<MeasurementRecord[]> {
+  const path = options?.summary ? "/v1/measurements?summary=true" : "/v1/measurements";
+  const data = await apiFetch<{measurements: MeasurementRecord[]}>(path, token);
   return data.measurements;
 }
 
@@ -136,6 +140,10 @@ export async function listUploads(token: string): Promise<UploadRecord[]> {
   return data.uploads;
 }
 
-export function listAdminRides(token: string): Promise<AdminRidesResponse> {
-  return apiFetch<AdminRidesResponse>("/v1/admin/rides", token);
+export function listAdminRides(
+  token: string,
+  options?: {summary?: boolean},
+): Promise<AdminRidesResponse> {
+  const path = options?.summary ? "/v1/admin/rides?summary=true" : "/v1/admin/rides";
+  return apiFetch<AdminRidesResponse>(path, token);
 }

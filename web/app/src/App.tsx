@@ -1,7 +1,8 @@
 import type {User} from "firebase/auth";
-import {type FormEvent, type MouseEvent, useCallback, useEffect, useState} from "react";
+import {type FormEvent, type MouseEvent, useCallback, useEffect, useRef, useState} from "react";
 import {
   type AccountRole,
+  type RegisterResult,
   ApiError,
   listAdminRides,
   listMeasurements,
@@ -87,6 +88,8 @@ export function App() {
   const [adminRides, setAdminRides] = useState<AdminRideItem[] | null>(null);
   const [adminError, setAdminError] = useState<string | null>(null);
 
+  const accountPromiseRef = useRef<{uid: string; promise: Promise<RegisterResult>} | null>(null);
+
   const authBusy = busyProvider !== null;
   const signedIn = user !== null || (!authReady && sessionHint !== null);
   const accountLabel = user ? userLabel(user) : (sessionHint?.label ?? "");
@@ -116,6 +119,7 @@ export function App() {
         writeSessionHint(nextHint);
         setSessionHint(nextHint);
       } else {
+        accountPromiseRef.current = null;
         clearSessionHint();
         setSessionHint(null);
         setConfirmedRole(null);
@@ -168,85 +172,172 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [signInOpen]);
 
-  const loadAccountAndRides = useCallback(async (currentUser: User, isCancelled: () => boolean) => {
-    setRidesError(null);
-    setAdminError(null);
-    try {
-      const account = await withFreshToken(currentUser, (token) => registerAccount(token));
-      if (isCancelled()) return;
-      setConfirmedRole(account.role);
-      const nextHint: SessionHint = {
-        uid: currentUser.uid,
-        label: userLabel(currentUser),
-        role: account.role,
-      };
-      writeSessionHint(nextHint);
-      setSessionHint(nextHint);
-    } catch (err) {
-      if (isCancelled()) return;
-      if (err instanceof ApiError && (err.status === 403 || err.status === 429 || err.status === 401)) {
-        setAuthError(err.message);
-        setSignInOpen(true);
-        setSessionHint(null);
-        setConfirmedRole(null);
-        await signOut();
-        return;
-      }
-      const msg = err instanceof Error ? err.message : "Couldn't reach the server.";
-      setRidesError(msg);
-      setAdminError(msg);
-      return;
-    }
-
-    try {
-      const [measurements, uploads] = await withFreshToken(currentUser, (token) =>
-        Promise.all([listMeasurements(token), listUploads(token)]),
-      );
-      if (isCancelled()) return;
-      setRides(mergeRides(measurements, uploads));
-    } catch (err) {
-      if (isCancelled()) return;
-      if (err instanceof ApiError && (err.status === 403 || err.status === 401)) {
-        setAuthError(err.message);
-        setSignInOpen(true);
-        setSessionHint(null);
-        setConfirmedRole(null);
-        await signOut();
-        return;
-      }
-      setRidesError(err instanceof Error ? err.message : "Couldn't load your rides.");
-    }
+  const rejectSession = useCallback(async (message: string) => {
+    setAuthError(message);
+    setSignInOpen(true);
+    setSessionHint(null);
+    setConfirmedRole(null);
+    await signOut();
   }, []);
 
   useEffect(() => {
     if (!user) return;
     let cancelled = false;
-    void loadAccountAndRides(user, () => cancelled);
+    const promise = withFreshToken(user, (token) => registerAccount(token));
+    accountPromiseRef.current = {uid: user.uid, promise};
+    promise
+      .then((account) => {
+        if (cancelled) return;
+        setConfirmedRole(account.role);
+        const nextHint: SessionHint = {
+          uid: user.uid,
+          label: userLabel(user),
+          role: account.role,
+        };
+        writeSessionHint(nextHint);
+        setSessionHint(nextHint);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && (err.status === 403 || err.status === 429 || err.status === 401)) {
+          void rejectSession(err.message);
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [user, loadAccountAndRides]);
+  }, [user, rejectSession]);
+
+  const loadRides = useCallback(async (currentUser: User, isCancelled: () => boolean) => {
+    setRidesError(null);
+    const fetchRides = () =>
+      withFreshToken(currentUser, (token) =>
+        Promise.all([listMeasurements(token, {summary: true}), listUploads(token)]),
+      );
+
+    let measurements;
+    let uploads;
+    try {
+      [measurements, uploads] = await fetchRides();
+    } catch (err) {
+      if (isCancelled()) return;
+      if (
+        err instanceof ApiError &&
+        err.status === 403 &&
+        err.code === "not_registered" &&
+        accountPromiseRef.current?.uid === currentUser.uid
+      ) {
+        try {
+          await accountPromiseRef.current.promise;
+        } catch (accountErr) {
+          if (isCancelled()) return;
+          if (
+            accountErr instanceof ApiError &&
+            (accountErr.status === 403 || accountErr.status === 429 || accountErr.status === 401)
+          ) {
+            return;
+          }
+          setRidesError(accountErr instanceof Error ? accountErr.message : "Couldn't reach the server.");
+          return;
+        }
+        if (isCancelled()) return;
+        try {
+          [measurements, uploads] = await fetchRides();
+        } catch (retryErr) {
+          if (isCancelled()) return;
+          if (retryErr instanceof ApiError && (retryErr.status === 403 || retryErr.status === 401)) {
+            await rejectSession(retryErr.message);
+            return;
+          }
+          setRidesError(retryErr instanceof Error ? retryErr.message : "Couldn't load your rides.");
+          return;
+        }
+      } else if (err instanceof ApiError && (err.status === 403 || err.status === 401)) {
+        await rejectSession(err.message);
+        return;
+      } else {
+        setRidesError(err instanceof Error ? err.message : "Couldn't load your rides.");
+        return;
+      }
+    }
+
+    if (isCancelled()) return;
+    setRides(mergeRides(measurements, uploads));
+  }, [rejectSession]);
+
+  useEffect(() => {
+    if (!user || activePage !== "rides") return;
+    let cancelled = false;
+    void loadRides(user, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [user, activePage, loadRides]);
 
   const loadAdminRides = useCallback(async (currentUser: User, isCancelled: () => boolean) => {
     setAdminError(null);
+    const fetchAdmin = () =>
+      withFreshToken(currentUser, (token) => listAdminRides(token, {summary: true}));
+
+    let data;
     try {
-      const data = await withFreshToken(currentUser, (token) => listAdminRides(token));
-      if (isCancelled()) return;
-      setAdminRides(mergeAdminRides(data.measurements, data.uploads));
+      data = await fetchAdmin();
     } catch (err) {
       if (isCancelled()) return;
-      setAdminError(err instanceof Error ? err.message : "Couldn't load all rides.");
+      if (
+        err instanceof ApiError &&
+        err.status === 403 &&
+        (err.code === "forbidden" || err.code === "not_registered") &&
+        accountPromiseRef.current?.uid === currentUser.uid
+      ) {
+        let account: RegisterResult;
+        try {
+          account = await accountPromiseRef.current.promise;
+        } catch (accountErr) {
+          if (isCancelled()) return;
+          if (
+            accountErr instanceof ApiError &&
+            (accountErr.status === 403 || accountErr.status === 429 || accountErr.status === 401)
+          ) {
+            return;
+          }
+          setAdminError(accountErr instanceof Error ? accountErr.message : "Couldn't reach the server.");
+          return;
+        }
+        if (isCancelled() || account.role !== "admin") return;
+        if (err.code === "not_registered") {
+          try {
+            data = await fetchAdmin();
+          } catch (retryErr) {
+            if (isCancelled()) return;
+            setAdminError(retryErr instanceof Error ? retryErr.message : "Couldn't load all rides.");
+            return;
+          }
+        } else {
+          setAdminError(err.message);
+          return;
+        }
+      } else if (err instanceof ApiError && (err.status === 403 || err.status === 401)) {
+        await rejectSession(err.message);
+        return;
+      } else {
+        setAdminError(err instanceof Error ? err.message : "Couldn't load all rides.");
+        return;
+      }
     }
-  }, []);
+
+    if (isCancelled()) return;
+    setAdminRides(mergeAdminRides(data.measurements, data.uploads));
+  }, [rejectSession]);
 
   useEffect(() => {
-    if (!user || confirmedRole !== "admin" || activePage !== "admin") return;
+    if (!user || activePage !== "admin") return;
     let cancelled = false;
     void loadAdminRides(user, () => cancelled);
     return () => {
       cancelled = true;
     };
-  }, [user, confirmedRole, activePage, loadAdminRides]);
+  }, [user, activePage, loadAdminRides]);
 
   function navigate(next: SignedInPage, e: MouseEvent<HTMLAnchorElement>) {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
