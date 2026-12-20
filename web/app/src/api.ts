@@ -38,7 +38,8 @@ export interface MeasurementRecord {
   train: TrainInfo | null;
   direction: string | null;
   station_confidence: number | null;
-  stops: StopInfo[];
+  route?: string | null;
+  stops?: StopInfo[];
   trajectory?: TrajectoryInfo | null;
   posterior_blob?: string | null;
   posterior_bytes?: number | null;

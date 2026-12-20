@@ -14,7 +14,6 @@ import {
   mergeRides,
   parseRecordingIdUnixS,
   rideTitle,
-  stationShortName,
 } from "./rides";
 
 function makeMeasurement(overrides: Partial<MeasurementRecord> = {}): MeasurementRecord {
@@ -26,10 +25,7 @@ function makeMeasurement(overrides: Partial<MeasurementRecord> = {}): Measuremen
     train: {trip_number: 101, car_number: 300, car_position: "upper"},
     direction: "southbound",
     station_confidence: 0.98,
-    stops: [
-      {station: "San Francisco 4th & King Street", doors_opened_unix_s: 946825260, doors_closed_unix_s: 946825300},
-      {station: "San Jose Diridon", doors_opened_unix_s: 946826950, doors_closed_unix_s: 946826990},
-    ],
+    route: "San Francisco → San Jose",
     linked: true,
     shared_at_unix_s: 946827100,
     deletion_requested: false,
@@ -88,7 +84,7 @@ describe("mergeRides", () => {
     expect(rides[0].recordingStatus).toBe("pending");
   });
 
-  it("handles summary measurements without app_version or stop timestamps", () => {
+  it("handles summary measurements with route and without stops or app_version", () => {
     const summary: MeasurementRecord = {
       id: "20000102T150000Z",
       started_unix_s: 946825200,
@@ -96,17 +92,14 @@ describe("mergeRides", () => {
       train: {trip_number: 101, car_number: 300, car_position: "upper"},
       direction: "southbound",
       station_confidence: 0.98,
-      stops: [
-        {station: "San Francisco 4th & King Street"},
-        {station: "San Jose Diridon"},
-      ],
+      route: "San Francisco → San Jose",
       linked: true,
       shared_at_unix_s: 946827100,
       deletion_requested: false,
     };
     const [ride] = mergeRides([summary], []);
     expect(rideTitle(ride)).toBe("San Francisco → San Jose");
-    expect(ride.stops).toHaveLength(2);
+    expect(ride.route).toBe("San Francisco → San Jose");
   });
 
   it("prefers complete upload over an earlier pending attempt", () => {
@@ -156,21 +149,21 @@ describe("mergeAdminRides", () => {
 });
 
 describe("formatting", () => {
-  it("builds shortened station titles and flags low confidence", () => {
+  it("formats route titles, low-confidence labels, and fallbacks", () => {
     const [confident] = mergeRides([makeMeasurement()], []);
     expect(rideTitle(confident)).toBe("San Francisco → San Jose");
 
     const [unsure] = mergeRides([makeMeasurement({station_confidence: 0.7})], []);
     expect(rideTitle(unsure)).toBe("San Francisco → San Jose (unsure)");
 
+    const [dirOnly] = mergeRides([makeMeasurement({route: null, direction: "northbound"})], []);
+    expect(rideTitle(dirOnly)).toBe("Northbound ride");
+
+    const [unknown] = mergeRides([makeMeasurement({route: null, direction: null})], []);
+    expect(rideTitle(unknown)).toBe("Unknown ride");
+
     const [uploadOnly] = mergeRides([], [makeUpload()]);
     expect(rideTitle(uploadOnly)).toBe("Uploaded recording");
-  });
-
-  it("shortens long station names", () => {
-    expect(stationShortName("South San Francisco")).toBe("South SF");
-    expect(stationShortName("California Avenue")).toBe("California Ave");
-    expect(stationShortName("Example")).toBe("Example");
   });
 
   it("formats durations, train info, direction, and recording ids", () => {

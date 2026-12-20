@@ -523,7 +523,6 @@ export function App() {
                           <th scope="col">Dir</th>
                           <th scope="col">Route</th>
                           <th scope="col" className="num">Duration</th>
-                          <th scope="col" className="num">Stops</th>
                           <th scope="col">Train</th>
                           <th scope="col">ID</th>
                         </tr>
@@ -574,7 +573,6 @@ export function App() {
                           <th scope="col">Dir</th>
                           <th scope="col">Route</th>
                           <th scope="col" className="num">Duration</th>
-                          <th scope="col" className="num">Stops</th>
                           <th scope="col">Train</th>
                         </tr>
                       </thead>
@@ -713,7 +711,6 @@ export function App() {
 function RideRow({ride}: {ride: RideItem}) {
   const duration = formatDuration(ride.startedUnixS, ride.endedUnixS);
   const train = formatTrain(ride.train);
-  const stops = ride.hasMeasurements ? String(ride.stops.length) : "—";
   const dir = formatDirection(ride.direction);
 
   return (
@@ -723,7 +720,6 @@ function RideRow({ride}: {ride: RideItem}) {
       <td className="nowrap mono dir-cell">{dir}</td>
       <td className="route-cell">{rideTitle(ride)}</td>
       <td className="num mono">{duration ?? "—"}</td>
-      <td className="num mono">{stops}</td>
       <td className="nowrap train-cell">{train ?? "—"}</td>
     </tr>
   );
@@ -732,7 +728,6 @@ function RideRow({ride}: {ride: RideItem}) {
 function AdminRideRow({ride}: {ride: AdminRideItem}) {
   const duration = formatDuration(ride.startedUnixS, ride.endedUnixS);
   const train = formatTrain(ride.train);
-  const stops = ride.hasMeasurements ? String(ride.stops.length) : "—";
   const dir = formatDirection(ride.direction);
   const owner = formatOwner(ride);
 
@@ -743,7 +738,6 @@ function AdminRideRow({ride}: {ride: AdminRideItem}) {
       <td className="nowrap mono dir-cell">{dir}</td>
       <td className="route-cell">{rideTitle(ride)}</td>
       <td className="num mono">{duration ?? "—"}</td>
-      <td className="num mono">{stops}</td>
       <td className="nowrap train-cell">{train ?? "—"}</td>
       <td className="nowrap">
         <span className="id-wrap">
