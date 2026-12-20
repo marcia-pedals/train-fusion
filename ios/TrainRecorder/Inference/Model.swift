@@ -162,7 +162,7 @@ struct Belief: Sendable {
     }
     var patterns: [Pattern] = []  // the station layer's order; before the first stop, the priors
     /// Which scheduled trip the train is (RideTimetable.trip), once the position is confident.
-    enum Trip: Sendable, Equatable {
+    enum Trip: Sendable, Equatable, Codable {
         case missing  // the timetable has no trips for when the ride started
         case notYetKnown  // the position isn't confident yet
         case unknownPattern  // confident, but only the all-stations fallback is a likely stop pattern
@@ -219,3 +219,32 @@ struct Belief: Sendable {
 
 let modeNames = ["moving", "stopped, before doors", "door-open chime", "doors open", "door-close chime", "stopped, after doors"]
 let phoneNames = ["resting", "held", "handled"]
+
+extension Belief.Trip {
+    /// meta.json's `inferred.trip`: `status`, and `name` with "found".
+    var status: String {
+        switch self {
+        case .trip: "found"
+        case .missing: "missing"
+        case .notYetKnown: "not_yet_known"
+        case .unknownPattern: "unknown_pattern"
+        case .noneFits: "none_fits"
+        }
+    }
+
+    var name: String? {
+        if case .trip(let name) = self { return name }
+        return nil
+    }
+
+    init?(status: String?, name: String?) {
+        switch status {
+        case "found": guard let name else { return nil }; self = .trip(name)
+        case "missing": self = .missing
+        case "not_yet_known": self = .notYetKnown
+        case "unknown_pattern": self = .unknownPattern
+        case "none_fits": self = .noneFits
+        default: return nil
+        }
+    }
+}

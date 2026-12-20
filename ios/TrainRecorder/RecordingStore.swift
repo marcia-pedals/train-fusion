@@ -46,6 +46,11 @@ struct Ride: Codable, Identifiable, Equatable {
         var doorsClosed: Double?
     }
 
+    struct Departure: Codable, Equatable {
+        var station: String
+        var time: Double  // unix seconds, as scheduled
+    }
+
     struct Trajectory: Codable, Equatable {
         var startedUnixS: Double
         var stepS: Double
@@ -89,6 +94,10 @@ struct Ride: Codable, Identifiable, Equatable {
     var stationConfidence: Double?
     var stops: [Stop] = []
     var trajectory: Trajectory?
+    /// The trip the model inferred and its schedule, from meta.json (not shared, so nil for
+    /// rides made from what the server has, and for recordings from before they were saved).
+    var inferredTrip: Belief.Trip?
+    var schedule: [Departure]?
     var posteriorBlob: String?
     var posteriorPending: Bool?
     var upload = Upload.undecided
@@ -110,13 +119,20 @@ struct Ride: Codable, Identifiable, Equatable {
     var measurementsShared: Bool { sharedAt != nil && measurementsDeletionRequested != true }
     var recordingShared: Bool { upload == .uploaded && recordingDeletionRequested != true }
 
-    /// Where the model heard the ride start and end.
+    private static let titleDate: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("MMMd")  // Jan 5
+        return f
+    }()
+
+    /// The day, then where the model heard the ride start and end.
     var title: String {
+        let day = RecordingID.date(id).map { Self.titleDate.string(from: $0) + " · " } ?? ""
         let named = stops.compactMap(\.station)  // (a stop not at a station has none)
-        guard let origin = named.first.map(stationShortName) else { return isSample ? "Sample ride" : "Unknown ride" }
+        guard let origin = named.first.map(stationShortName) else { return day + (isSample ? "Sample ride" : "Unknown ride") }
         let destination = named.count > 1 ? named.last.map(stationShortName) : nil
         let sure = (stationConfidence ?? 0) > 0.9
-        return (isSample ? "Sample: " : "") + origin + (destination.map { " → " + $0 } ?? "") + (sure ? "" : " (unsure)")
+        return day + (isSample ? "Sample: " : "") + origin + (destination.map { " → " + $0 } ?? "") + (sure ? "" : " (unsure)")
     }
 
     /// The body of PUT /v1/measurements/<id>.
@@ -219,6 +235,13 @@ struct Ride: Codable, Identifiable, Equatable {
                let speeds = tr["speed_mps"] as? [Double] {
                 let pos = (tr["position_m"] as? [Any])?.map { $0 as? Double }
                 ride.trajectory = Trajectory(startedUnixS: unix(trStart), stepS: stepS, speedMps: speeds, positionM: pos)
+            }
+            if let trip = inferred["trip"] as? [String: Any] {
+                ride.inferredTrip = Belief.Trip(status: trip["status"] as? String, name: trip["name"] as? String)
+            }
+            ride.schedule = (inferred["schedule"] as? [[String: Any]])?.compactMap { d in
+                guard let station = d["station"] as? String, let time = d["departure_unix_s"] as? Double else { return nil }
+                return Departure(station: station, time: time)
             }
         }
         return ride

@@ -73,14 +73,19 @@ Three, behind a tab bar:
 - **History**: the rides on the phone (`Application Support/rides.json`; a ride outlives its
   recording), then, under "Shared, not on this phone", rides deleted from the phone that
   still have something shared. When there are both, each is a section that folds away
-  (tap its header); the first starts open, the second folded. A row is titled by where the
-  model heard the ride start and end with the short station names ("Millbrae → San Jose"; "Unknown
-  ride" if it named no stop), then the date, length and size (while the recording is on the phone), then what's
+  (tap its header); the first starts open, the second folded. A row is titled by the day and where the
+  model heard the ride start and end with the short station names ("Jan 5 · Millbrae → San Jose"; "Jan 5 · Unknown
+  ride" if it named no stop), then the time, length and size (while the recording is on the phone), then what's
   shared, in words ("Not Shared", "Shared: Measurements", "Shared: Measurements,
   Recording"), followed by anything under way ("Sharing Recording 43%", "Couldn't share
-  Measurements"). Tapping a row opens the ride, titled like the row: its date, duration
-  and train (if typed in), one per row (the size is on Delete Full Recording); Play back while the recording is on the phone (Stop playback for
-  the ride being played back); **Phone Data**: Delete Full Recording
+  Measurements"). Tapping a row opens the ride, titled like the row: over everything one line,
+  its time, duration and car (if typed in, with where in it), then two tabs, opening
+  on Trip.
+  **Trip**: Play back while the recording is on the phone (Stop playback for the ride being
+  played back), then the same stops table as the Measure tab's Trip tab, made from what the
+  ride kept of the model's final belief (its stops, station confidence, and the trip and
+  schedule from meta.json's `inferred`; the trip typed in, if any, in place of the inferred
+  one; the trip isn't a button here: it can't be changed). **Settings**: **Phone Data**: Delete Full Recording
   (with its size, and "Keeps the ride in History"); **Sharing**, a row each for
   Train Measurements and Full Recording with its state in words and Share (asking first, as
   in [accounts-and-uploads.md](accounts-and-uploads.md)) or Unshare (confirmed first; asks
@@ -308,8 +313,12 @@ the start time in UTC, e.g. `20261115T181502Z`.
 found (above), each with `stopped_uptime_s` (when the train started standing),
 `doors_opened_uptime_s` and `doors_closed_uptime_s` (the start of each chime; null where
 none was heard) and `station`, its best guess (null where it takes the stop for one not at a
-station); `direction`; and `station_confidence`, the probability it gave the last station
-stop's station and the direction. Recordings made with earlier versions of the app have a stop per
+station); `direction`; `station_confidence`, the probability it gave the last station
+stop's station and the direction; `trip`, the scheduled trip it took the train to be
+(`status`: `found`, with its `name`, or why there is none: `missing` (no schedule for the
+day), `not_yet_known`, `unknown_pattern`, `none_fits`); and `schedule`, that trip's stations
+and when it was scheduled to leave each (`station`, `departure_unix_s`), empty without a
+trip. Recordings from before `trip` and `schedule` were saved don't have them. Recordings made with earlier versions of the app have a stop per
 door opening heard, without `stopped_uptime_s`.
 It's a convenience (History's titles come from it), not ground truth: the model in the app
 changes, and the recording can always be replayed through a newer one.

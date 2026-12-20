@@ -401,17 +401,37 @@ func stationShortName(_ name: String) -> String {
 /// Columns: when the train left (departure, a clock time as the phone shows them), how far that was off the schedule (delay; only with a
 /// trip) and how long it stood with its doors open (dwell), as `Timing` makes them. A stop
 /// still to come shows only when it is scheduled to leave, in grey. The trip
-/// (Belief.Trip.short, or the override) heads the stops' column, with a button to the trip
-/// sheet.
+/// (Belief.Trip.short, or the override) heads the stops' column, with onSetTrip a button to
+/// the trip sheet.
 ///
 /// A trip override replaces the inferred trip: its schedule is the GTFS trip of that name on
 /// the ride's service day, or, if there is none, no schedule (no delays, no stops to come).
-private struct StopsCard: View {
-    let belief: Belief
+///
+/// Shown live (from the belief), and for a ride in History (from what its `Ride` kept of the
+/// final belief: `init(ride:)`).
+struct StopsCard: View {
+    /// The belief's stopLog, how sure it is of the last station (Place.confidence), the
+    /// second it is about, its trip and that trip's schedule.
+    let stopLog: [Belief.Stop]
+    let confidence: Double
+    let second: Int
+    let trip: Belief.Trip
+    let schedule: [(station: String, time: Double)]
     let start: Date?
     let tripOverride: Int?
     let onSetTrip: ((Int?) -> Void)?
     @State private var editingTrip = ProcessInfo.processInfo.arguments.contains("-edittrip")  // (for screenshots)
+
+    init(stopLog: [Belief.Stop], confidence: Double, second: Int, trip: Belief.Trip,
+         schedule: [(station: String, time: Double)], start: Date?, tripOverride: Int?, onSetTrip: ((Int?) -> Void)?) {
+        (self.stopLog, self.confidence, self.second, self.trip, self.schedule) = (stopLog, confidence, second, trip, schedule)
+        (self.start, self.tripOverride, self.onSetTrip) = (start, tripOverride, onSetTrip)
+    }
+
+    init(belief: Belief, start: Date?, tripOverride: Int?, onSetTrip: ((Int?) -> Void)?) {
+        self.init(stopLog: belief.stopLog, confidence: belief.place?.confidence ?? 0, second: belief.second,
+                  trip: belief.trip, schedule: belief.schedule, start: start, tripOverride: tripOverride, onSetTrip: onSetTrip)
+    }
 
     /// The GTFS trip named `trip` on the service day of `start`: its stations and when it is
     /// scheduled to leave each (Unix s), in travel order; nil if there is none.
@@ -460,7 +480,7 @@ private struct StopsCard: View {
             return Timing(dep: closed, depGuess: false, dwell: closed - (stop.opened ?? stop.stood), dwellGuess: stop.opened == nil)
         }
         guard let left = stop.left else {  // still there
-            let now = max(belief.second, stop.stood)
+            let now = max(second, stop.stood)
             return Timing(dep: now, depGuess: false, dwell: now - (stop.opened ?? stop.stood), dwellGuess: stop.opened == nil)
         }
         return Timing(dep: left, depGuess: true, dwell: left - (stop.opened ?? stop.stood), dwellGuess: true)
@@ -523,16 +543,19 @@ private struct StopsCard: View {
         }
     }
 
+    private var tripName: some View {
+        Text(tripOverride.map { "Trip \($0)" } ?? trip.short).fontWeight(.semibold)
+    }
+
     var body: some View {
-        let confidence = belief.place?.confidence ?? 0
         let named = confidence > 0.6, mark = confidence > 0.9 ? "" : "?"
-        let schedule = tripOverride.map { Self.scheduled($0, start: start) ?? [] } ?? belief.schedule
+        let schedule = tripOverride.map { Self.scheduled($0, start: start) ?? [] } ?? self.schedule
         let when = Dictionary(schedule.map { ($0.station, $0.time) }, uniquingKeysWith: { a, _ in a })
-        var rows: [Row] = belief.stopLog.isEmpty
+        var rows: [Row] = stopLog.isEmpty
             ? [.observed(1, nil)]
-            : belief.stopLog.enumerated().map { .observed($0.offset + 1, $0.element) }
+            : stopLog.enumerated().map { .observed($0.offset + 1, $0.element) }
         // the trip's stops after the last one seen
-        if let seen = belief.stopLog.last(where: { $0.station.map { when[$0] != nil } ?? false })?.station,
+        if let seen = stopLog.last(where: { $0.station.map { when[$0] != nil } ?? false })?.station,
            let k = schedule.firstIndex(where: { $0.station == seen }) {
             rows += schedule.indices.dropFirst(k + 1).map { .upcoming($0, schedule[$0].station, schedule[$0].time) }
         }
@@ -540,14 +563,21 @@ private struct StopsCard: View {
             VStack(spacing: 8) {
                 // the trip over the stops, the columns' names over theirs
                 HStack(spacing: 3) {
-                    Button { editingTrip = true } label: {
-                        HStack(spacing: 4) {
-                            Text(tripOverride.map { "Trip \($0)" } ?? belief.trip.short).fontWeight(.semibold)
-                            Image(systemName: "chevron.up.chevron.down")  // iOS's sign for a choice
-                                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    // (a button to the trip sheet only where the trip can be changed)
+                    Group {
+                        if onSetTrip != nil {
+                            Button { editingTrip = true } label: {
+                                HStack(spacing: 4) {
+                                    tripName
+                                    Image(systemName: "chevron.up.chevron.down")  // iOS's sign for a choice
+                                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            tripName
                         }
                     }
-                    .buttonStyle(.plain)
                     .font(.subheadline)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     // (each label in the header's size, over a column as wide as the rows')
@@ -600,7 +630,7 @@ private struct StopsCard: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .sheet(isPresented: $editingTrip) {
-            TripSheet(trip: belief.trip, override: tripOverride, known: { Self.scheduled($0, start: start) != nil }, onSave: onSetTrip)
+            TripSheet(trip: trip, override: tripOverride, known: { Self.scheduled($0, start: start) != nil }, onSave: onSetTrip)
         }
     }
 }
