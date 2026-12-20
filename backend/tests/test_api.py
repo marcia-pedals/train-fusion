@@ -1,7 +1,11 @@
+import hashlib
 import json
 from datetime import timedelta
 
 from conftest import DEVICE, OTHER_DEVICE
+
+DEVICE_ID = hashlib.sha256(DEVICE.encode()).hexdigest()[:16]
+OTHER_DEVICE_ID = hashlib.sha256(OTHER_DEVICE.encode()).hexdigest()[:16]
 
 REC = "20300101T120000Z"
 REC2 = "20300101T130000Z"
@@ -260,6 +264,7 @@ def test_measurement_extended_metadata_and_posterior_blob(env):
 
     assert summary == {
         "id": REC,
+        "ride_id": f"{REC}-{DEVICE_ID}",
         "started_unix_s": body["started_unix_s"],
         "ended_unix_s": body["ended_unix_s"],
         "train": body["train"],
@@ -459,7 +464,8 @@ def test_measurements_without_an_account(env):
         "posterior_bytes": None,
         "stops": [{**MEASUREMENT["stops"][0], "first_stationary_unix_s": None, "last_stationary_unix_s": None}],
     }
-    assert {k: v for k, v in found[1].items() if k not in ("id", "linked", "shared_at_unix_s", "deletion_requested")} == expected
+    assert {k: v for k, v in found[1].items() if k not in ("id", "ride_id", "linked", "shared_at_unix_s", "deletion_requested")} == expected
+    assert found[1]["ride_id"] == f"{REC}-{DEVICE_ID}"
     assert found[1]["linked"] is False and found[1]["shared_at_unix_s"] == env.clock.t.timestamp()
 
     # replacing: 200, not counted
@@ -764,7 +770,8 @@ def test_list_uploads(env):
     r = env.client.get("/v1/uploads", headers=env.headers("u1", DEVICE))
     uploads = r.json()["uploads"]
     assert [u["upload_id"] for u in uploads] == [b, a]  # newest first
-    assert uploads[0] == {"upload_id": b, "recording_id": REC2, "status": "pending", "linked": True,
+    assert uploads[0] == {"upload_id": b, "recording_id": REC2, "ride_id": f"{REC2}-{OTHER_DEVICE_ID}",
+                          "status": "pending", "linked": True,
                           "created_unix_s": (env.clock.t - timedelta(minutes=1)).timestamp(),
                           "deletion_requested": False}
     assert uploads[1]["linked"] is False
@@ -832,6 +839,87 @@ def test_deletion_request_for_one_recording(env):
     # someone else's recording, or one there isn't: nothing
     assert env.client.post(f"/v1/uploads/deletion-request?recording_id={REC2}",
                            headers=env.headers(device=OTHER_DEVICE)).json() == {"requested": 0}
+
+
+def test_get_ride(env):
+    env.register("u1")
+    env.register("u2")
+    env.register("admin1")
+    env.docs.update("users/admin1", {"role": "admin"})
+
+    rich = {
+        **MEASUREMENT,
+        "trajectory": {
+            "started_unix_s": 1763230502.12,
+            "step_s": 10.0,
+            "speed_mps": [0.0, 15.0, 0.0],
+            "position_m": [0.0, 90.0, 180.0],
+        },
+    }
+    # two phones record the same ride_id simultaneously: u1 on DEVICE, anonymous on OTHER_DEVICE
+    assert put(env, uid="u1", device=DEVICE, rec=REC, body=rich).status_code == 201
+    assert start(env, uid="u1", device=DEVICE, rec=REC).status_code == 201
+    assert put(env, uid=None, device=OTHER_DEVICE, rec=REC).status_code == 201
+    assert start(env, uid="u1", device=DEVICE, rec=REC2).status_code == 201  # upload-only
+
+    # obtain opaque ride_ids directly from the listing APIs (as the client does)
+    listed_m = env.client.get("/v1/measurements?summary=true", headers=env.headers("u1")).json()["measurements"]
+    listed_u = env.client.get("/v1/uploads", headers=env.headers("u1")).json()["uploads"]
+    admin_list = env.client.get("/v1/admin/rides?summary=true", headers=env.headers("admin1")).json()["measurements"]
+
+    u1_ride_id = listed_m[0]["ride_id"]
+    upload_only_ride_id = next(u["ride_id"] for u in listed_u if u["recording_id"] == REC2)
+    anon_ride_id = next(m["ride_id"] for m in admin_list if m["uid"] is None)
+
+    # unauthenticated or malformed id
+    assert env.client.get(f"/v1/rides/{u1_ride_id}").status_code == 401
+    assert env.client.get(f"/v1/rides/{REC}", headers=env.headers("u1")).status_code == 404
+    assert env.client.get("/v1/rides/not-a-ride", headers=env.headers("u1")).status_code == 404
+    assert env.client.get(f"/v1/rides/{REC2}-{OTHER_DEVICE_ID}", headers=env.headers("admin1")).status_code == 404
+
+    # another non-admin account cannot read u1's ride (or the anonymous ride)
+    assert env.client.get(f"/v1/rides/{u1_ride_id}", headers=env.headers("u2")).status_code == 404
+    assert env.client.get(f"/v1/rides/{anon_ride_id}", headers=env.headers("u1")).status_code == 404
+
+    # owner gets full measurement (including stops and trajectory) + upload, without admin-only fields
+    r = env.client.get(f"/v1/rides/{u1_ride_id}", headers=env.headers("u1"))
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["measurements"]) == 1
+    assert body["measurements"][0]["id"] == REC
+    assert body["measurements"][0]["ride_id"] == u1_ride_id
+    assert "email" not in body["measurements"][0]
+    assert "device_id" not in body["measurements"][0]
+    assert body["measurements"][0]["stops"][0]["station"] == "Example"
+    assert body["measurements"][0]["trajectory"]["speed_mps"] == [0.0, 15.0, 0.0]
+    assert len(body["uploads"]) == 1 and body["uploads"][0]["ride_id"] == u1_ride_id
+
+    # upload-only ride succeeds with empty measurements
+    r = env.client.get(f"/v1/rides/{upload_only_ride_id}", headers=env.headers("u1"))
+    assert r.status_code == 200
+    assert r.json()["measurements"] == []
+    assert len(r.json()["uploads"]) == 1 and r.json()["uploads"][0]["ride_id"] == upload_only_ride_id
+
+    # admin can read any ride via the exact same endpoint and receives uid + email + device_id
+    r = env.client.get(f"/v1/rides/{u1_ride_id}", headers=env.headers("admin1"))
+    assert r.status_code == 200
+    adm = r.json()
+    assert len(adm["measurements"]) == 1
+    assert adm["measurements"][0]["uid"] == "u1"
+    assert adm["measurements"][0]["email"] == "u1@example.com"
+    assert adm["measurements"][0]["device_id"] == DEVICE_ID
+    assert adm["measurements"][0]["trajectory"]["speed_mps"] == [0.0, 15.0, 0.0]
+    assert len(adm["uploads"]) == 1 and adm["uploads"][0]["email"] == "u1@example.com"
+
+    # and admin can read the simultaneous anonymous ride separately by its opaque ride_id
+    r = env.client.get(f"/v1/rides/{anon_ride_id}", headers=env.headers("admin1"))
+    assert r.status_code == 200
+    anon = r.json()
+    assert len(anon["measurements"]) == 1
+    assert anon["measurements"][0]["uid"] is None
+    assert anon["measurements"][0]["email"] is None
+    assert anon["measurements"][0]["device_id"] == OTHER_DEVICE_ID
+    assert anon["uploads"] == []
 
 
 # ------------------------------------------------------------------ pages

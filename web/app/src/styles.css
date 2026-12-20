@@ -458,6 +458,39 @@ body {
   background: var(--row-hover);
 }
 
+.spec-table-links tbody td {
+  padding: 0;
+  height: 1px;
+}
+
+.row-link {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 6px 10px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.row-link-num {
+  justify-content: flex-end;
+}
+
+.spec-table-links tbody tr:hover .row-link-primary {
+  text-decoration: underline;
+}
+
+.spec-table-links tbody tr:has(.row-link:focus-visible) {
+  background: var(--row-hover);
+  outline: 2px solid var(--cobalt);
+  outline-offset: -2px;
+}
+
+.row-link:focus-visible {
+  outline: none;
+}
+
 .spec-table .num {
   text-align: right;
 }
@@ -506,6 +539,260 @@ body {
 .muted {
   color: var(--ink-muted);
   margin: 0;
+}
+
+/* ------------------------------------------------------------------ ride details */
+
+.detail-crumb {
+  margin-bottom: 8px;
+}
+
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--cobalt);
+  text-decoration: none;
+}
+
+.back-link:hover {
+  color: var(--navy);
+  text-decoration: underline;
+}
+
+.spec-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin: 0 0 16px;
+  padding: 8px 12px;
+  background: var(--chrome);
+  border: 1px solid var(--border);
+}
+
+.spec-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.spec-item dt {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.spec-item dd {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.detail-section {
+  margin-top: 16px;
+}
+
+.section-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.section-bar h2 {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  color: var(--navy);
+}
+
+.unit-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  background: var(--chrome);
+}
+
+.unit-btn {
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.unit-btn + .unit-btn {
+  border-left: 1px solid var(--border);
+}
+
+.unit-btn:hover:not(.unit-btn-active) {
+  background: var(--chrome-deep);
+  color: var(--ink);
+}
+
+.unit-btn-active {
+  background: var(--cobalt);
+  color: #ffffff;
+}
+
+/* ------------------------------------------------------------------ speed plot */
+
+.plot-box {
+  width: 100%;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  overflow-x: auto;
+}
+
+.speed-svg {
+  display: block;
+}
+
+.plot-bg {
+  fill: var(--bg);
+}
+
+.plot-frame {
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.plot-grid-line {
+  stroke: var(--border-light);
+  stroke-width: 1;
+}
+
+.plot-axis-line {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.plot-tick-label {
+  fill: var(--ink-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.plot-unit-label {
+  fill: var(--ink-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.plot-area {
+  fill: rgba(27, 63, 156, 0.1);
+}
+
+.plot-line {
+  fill: none;
+  stroke: var(--cobalt);
+  stroke-width: 1.75;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.plot-dot {
+  fill: var(--cobalt);
+}
+
+.plot-stop-band {
+  fill: rgba(13, 148, 136, 0.14);
+}
+
+.plot-stop-band-other {
+  fill: rgba(75, 90, 115, 0.1);
+}
+
+.plot-stop-line {
+  stroke: var(--teal);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.plot-stop-line-other {
+  stroke: var(--ink-muted);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+  opacity: 0.65;
+}
+
+.plot-stop-leader {
+  stroke: var(--teal);
+  stroke-width: 1;
+}
+
+.plot-stop-leader-other {
+  stroke: var(--ink-muted);
+  stroke-width: 1;
+  opacity: 0.65;
+}
+
+.plot-stop-label {
+  fill: var(--navy);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.plot-stop-label-muted {
+  fill: var(--ink-muted);
+  font-weight: 500;
+}
+
+/* ------------------------------------------------------------------ trip table */
+
+.trip-table-wrap {
+  max-width: 560px;
+}
+
+.trip-table thead th.trip-header-col {
+  text-transform: none;
+  font-size: 12.5px;
+  letter-spacing: 0;
+  color: var(--navy);
+}
+
+.trip-table tbody tr:hover {
+  background: var(--row-alt);
+}
+
+.trip-stop-station {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.trip-stop-muted {
+  color: var(--ink-muted);
+}
+
+.trip-stop-other {
+  font-weight: 400;
+  color: var(--ink-muted);
+}
+
+.trip-dwell-cell {
+  color: var(--ink-muted);
+}
+
+.guess-mark {
+  display: inline-block;
+  width: 0.7em;
+  text-align: left;
+  color: var(--ink-muted);
+}
+
+.guess-mark-hidden {
+  visibility: hidden;
 }
 
 /* ------------------------------------------------------------------ footer */
