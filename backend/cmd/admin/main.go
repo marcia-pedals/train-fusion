@@ -3,7 +3,7 @@
 //
 //	just deletions
 //	just block-account <uid>
-//	just set-role <uid-or-email> <member|admin>
+//	just set-role <uid> <member|admin>
 package main
 
 import (
@@ -32,7 +32,7 @@ func usage() {
 commands:
   deletions                 list pending deletion requests; type "delete" to carry them all out
   block <uid>               disable an account and mark it blocked
-  set-role <account> <role> set an account's role (member or admin)
+  set-role <uid> <role>     set an account's role (member or admin)
 `)
 	os.Exit(2)
 }
