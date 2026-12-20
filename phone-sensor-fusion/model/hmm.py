@@ -64,28 +64,41 @@ def smooth_upto(m: Messages, log_b: np.ndarray, trans, t1: int) -> np.ndarray:
 
 def smooth_upto_cached(m: Messages, log_b: np.ndarray, trans, t1: int,
                        prev_gamma: np.ndarray | None = None,
-                       prev_beta: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, int]:
+                       prev_beta: np.ndarray | None = None,
+                       pending=None) -> tuple[np.ndarray, np.ndarray, int]:
     """Like smooth_upto(), also returning the normalized backward messages [t1 + 1, N] and the
     last frame `t_conv` (-1 if none) where the backward message converged to `prev_beta`: all
-    frames <= t_conv then match `prev_gamma` and are copied without walking further back."""
+    frames <= t_conv then match `prev_gamma` and are copied without walking further back.
+
+    If `pending` is given (for frames `t_start..t1` whose wheel lines have not arrived yet),
+    those frames and transitions into them use `pending.alpha`, `pending.b`, and `pending.bwd`;
+    `prev_gamma` / `prev_beta` are only matched on settled frames `<= pending.s_end`."""
     N = m.alpha.shape[1]
     gamma = np.empty((t1 + 1, N))
     betas = np.empty((t1 + 1, N))
     beta = np.full(N, 1.0 / N)
-    gamma[t1] = m.alpha[t1]
+    s_end = t1 if pending is None else pending.s_end
+    t_start = s_end + 1
+    gamma[t1] = m.alpha[t1] if pending is None else pending.alpha[t1 - t_start]
     betas[t1] = beta
     b_all = m.b
     fast = hasattr(trans, "bwd")
-    prev_len = 0 if prev_beta is None else len(prev_beta)
+    prev_len = 0 if prev_beta is None else min(len(prev_beta), s_end + 1)
     t_conv = -1
     for t in range(t1 - 1, -1, -1):
-        b = b_all[t + 1] if b_all is not None else np.exp(log_b[t + 1] - log_b[t + 1].max())
-        y = b * beta
-        beta = trans.bwd(y, t) if fast else (trans(t) @ y)
+        if pending is not None and t + 1 >= t_start:
+            k = (t + 1) - t_start
+            y = pending.b[k] * beta
+            beta = pending.bwd(y, k)
+        else:
+            b = b_all[t + 1] if b_all is not None else np.exp(log_b[t + 1] - log_b[t + 1].max())
+            y = b * beta
+            beta = trans.bwd(y, t) if fast else (trans(t) @ y)
         s = beta.sum()
         if s > 0:
             beta /= s
-        g = m.alpha[t] * beta
+        alpha_t = pending.alpha[t - t_start] if (pending is not None and t >= t_start) else m.alpha[t]
+        g = alpha_t * beta
         gamma[t] = g / g.sum()
         betas[t] = beta
         if t < prev_len and np.allclose(beta, prev_beta[t], rtol=1e-7, atol=1e-14) and np.max(np.abs(gamma[t] - prev_gamma[t])) < 1e-7:

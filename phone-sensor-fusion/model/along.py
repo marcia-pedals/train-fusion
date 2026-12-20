@@ -290,6 +290,25 @@ class Live:
         ang = self._ang_base + self.turned
         self.n = np.c_[np.cos(ang), np.sin(ang)]  # the reading's direction for a train speeding up: -u
 
+    def copy(self) -> Live:
+        """Cheap snapshot sharing immutable grid arrays while copying mutable filter state."""
+        c = object.__new__(Live)
+        c.dv, c.dv2, c.jump = self.dv, self.dv2, self.jump
+        c.real_idx, c.dv_real, c.dv2_real = self.real_idx, self.dv_real, self.dv2_real
+        c.eps, c.sd_out = self.eps, self.sd_out
+        c._idx, c._r1, c._rm1, c._rflip = self._idx, self._r1, self._rm1, self._rflip
+        c._ang_base, c._mix = self._ang_base, self._mix
+        c.turned = self.turned
+        c.n = self.n.copy()
+        c.p = self.p.copy()
+        c.up = self.up.copy()
+        c.e1 = self.e1.copy()
+        c.e2 = self.e2.copy()
+        c.P = self.P.copy()
+        if hasattr(self, "y"):
+            c.y = self.y.copy()
+        return c
+
     def forget(self, share: float) -> None:
         """Give up this share of what is believed of u."""
         share = min(max(share, 0.0), 1.0)
