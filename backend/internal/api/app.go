@@ -1412,6 +1412,13 @@ func (s *server) completePosteriorUpload(w http.ResponseWriter, r *http.Request)
 	if existing == nil {
 		return errNotFound("There's no such measurement.")
 	}
+	if existing["deletion_requested_at"] != nil {
+		return &apiError{
+			Status:  http.StatusConflict,
+			Code:    "deletion_pending",
+			Message: "These measurements are waiting to be deleted, so sufficient stats can't be attached.",
+		}
+	}
 	uri := fmt.Sprintf("gs://%s/%s", s.deps.Settings.RecordingsBucket, blob)
 	if asString(existing["posterior_blob"]) == uri {
 		writeJSON(w, http.StatusOK, map[string]any{

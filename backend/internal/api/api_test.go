@@ -330,8 +330,21 @@ func TestMeasurementsPosteriorSummaryAndLimits(t *testing.T) {
 		t.Fatalf("posterior cap: expected 429, got %d %s", rr.Code, rr.Body.String())
 	}
 	e.clock = e.clock.Add(2 * time.Hour)
-	if rr := e.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 3000}); rr.Code != 200 {
+	rr = e.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 3000})
+	if rr.Code != 200 {
 		t.Fatalf("posterior next day: %d %s", rr.Code, rr.Body.String())
+	}
+	pendingBlob := decodeJSON(t, rr)["blob"].(string)
+	e.blobs.Objects[pendingBlob] = 3000
+	if rr := e.do("POST", "/v1/measurements/deletion-request?ride_id="+testRec, "u1", testDevice, nil); rr.Code != 200 {
+		t.Fatalf("delete measurement: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := e.do("POST", "/v1/measurements/"+testRec+"/posterior/complete", "u1", testDevice, map[string]any{"blob": pendingBlob}); rr.Code != 409 || decodeJSON(t, rr)["error"] != "deletion_pending" {
+		t.Fatalf("complete after deletion request: expected 409 deletion_pending, got %d %s", rr.Code, rr.Body.String())
+	}
+	// re-share to verify summary below
+	if rr := e.do("PUT", "/v1/measurements/"+testRec+"?undo_deletion=true", "u1", testDevice, body); rr.Code != 200 {
+		t.Fatalf("undo_deletion: %d %s", rr.Code, rr.Body.String())
 	}
 
 	// summary computes route and omits stops/trajectory

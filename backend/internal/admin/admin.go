@@ -228,7 +228,8 @@ func BuildPlan(ctx context.Context, d api.Docs, now time.Time) (*Plan, error) {
 		reqAt, _ := timeVal(r["requested_at"])
 		usableUntil := reqAt.Add(api.URLLifetime)
 		uploadIDs := stringSlice(r["upload_ids"])
-		if len(uploadIDs) > 0 && usableUntil.After(now) {
+		measurementIDs := stringSlice(r["measurement_ids"])
+		if (len(uploadIDs) > 0 || len(measurementIDs) > 0) && usableUntil.After(now) {
 			waiting = append(waiting, WaitingRequest{ID: e.ID, UsableUntil: usableUntil})
 			continue
 		}
@@ -247,7 +248,7 @@ func BuildPlan(ctx context.Context, d api.Docs, now time.Time) (*Plan, error) {
 			groupOrder = append(groupOrder, key)
 		}
 		g.Requests = append(g.Requests, e)
-		for _, m := range stringSlice(r["measurement_ids"]) {
+		for _, m := range measurementIDs {
 			doc, err := d.Get(ctx, "measurements/"+m)
 			if err != nil {
 				return nil, err
