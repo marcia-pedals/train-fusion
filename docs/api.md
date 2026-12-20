@@ -84,12 +84,13 @@ most 256 KB):
       "first_stationary_unix_s": 1763230598.0,
       "last_stationary_unix_s": 1763230645.0,
       "doors_opened_unix_s": 1763230600.0,
-      "doors_closed_unix_s": 1763230640.0
+      "doors_closed_unix_s": 1763230640.0,
+      "scheduled_departure_unix_s": 1763230620.0
     }
   ],
   "trajectory": {
     "started_unix_s": 1763230502.12,
-    "step_s": 10.0,
+    "step_s": 2.0,
     "speed_mps": [0.0, 4.21, 18.75],
     "position_m": [0.0, 21.4, 184.2]
   }
@@ -104,8 +105,9 @@ linked to the account signed in now, or to none). The deletion request still lis
 `ended_unix_s`, `model_hash`, `train`, `direction`, `station_confidence`, `trajectory`,
 `trajectory.position_m`, every field of `train` but the positions, and every field of a stop
 may be null. `car_position`: `unspecified` / `upper` / `lower` / `vestibule`; `car_end`
-(which end of the car, along the line): `unspecified` / `north` / `middle` / `south`. At most 200 stops and 5,000 trajectory
-samples. Unknown fields are refused.
+(which end of the car, along the line): `unspecified` / `north` / `middle` / `south`. At most 200 stops and 10,000 trajectory
+samples. The app sends a sample every 2 s (every few more for a ride over 5.5 hours, to stay
+within that), and every number with at most two decimals. Unknown fields are refused.
 
 - new: `201 {"id": "<ride_id>"}`, counted against today's limit: 10,000 without an account
   (all devices together), 1,000 per account; over it, `429 rate_limited` with

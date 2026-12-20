@@ -198,8 +198,7 @@ struct LevelBars: View {
 /// A line spectrum the filter read (dB over the floor, the steady lines taken out; or with
 /// `raw`, the power spectrum it was made from), drawn in bins of `pool` of its own,
 /// with a dashed line where its comb expects each of its lines at the speed believed for
-/// the second the spectrum describes (none while the train more likely stands there), and
-/// a solid one where it expects them at the speed the spectrum alone backs most.
+/// the second the spectrum describes (none while the train more likely stands there).
 /// The x axis runs to where the comb's lines can reach.
 struct CombChart: View {
     let title: String
@@ -265,15 +264,6 @@ struct CombChart: View {
                 bars.addRect(CGRect(x: x0, y: y(db), width: max(x1 - x0, 1), height: size.height - y(db)))
             }
             g.fill(bars, with: .color(.blue.opacity(s.used ? 1 : 0.35)))
-            // where the spectrum alone puts the lines (faint when it backs no speed much)
-            if s.used, s.ownStrength > Self.ownMin {
-                let opacity = min(1, 0.3 + 0.7 * (s.ownStrength - Self.ownMin) / (Self.ownFull - Self.ownMin))
-                for hz in s.ownLines where hz <= maxHz {
-                    var rule = Path()
-                    rule.move(to: CGPoint(x: x(hz), y: 0)); rule.addLine(to: CGPoint(x: x(hz), y: size.height))
-                    g.stroke(rule, with: .color(Self.ownColor.opacity(opacity)), lineWidth: 1.5)
-                }
-            }
             // where the comb expects the lines at the filter's speed
             if s.used, s.moving >= 0.5 {
                 for hz in s.lines where hz <= maxHz {
@@ -289,31 +279,15 @@ struct CombChart: View {
         }
     }
 
-    /// The spectrum's own lines: drawn once its likelihood backs a speed by more than
-    /// `ownMin` (log, over the average across speeds), in full from `ownFull`.
-    private static let ownMin = 0.5, ownFull = 3.0
-    private static let ownColor = Color.purple
-
-    /// Which lines are which: the filter's (dashed orange), the spectrum's own (purple).
+    /// What the dashed orange lines are: the filter's.
     private var legend: some View {
-        HStack(spacing: 10) {
-            legendItem("filter") {
-                Path { p in p.move(to: CGPoint(x: 0, y: 4)); p.addLine(to: CGPoint(x: 14, y: 4)) }
-                    .stroke(Color.orange, style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
-            }
-            legendItem("spectrum") {
-                Path { p in p.move(to: CGPoint(x: 0, y: 4)); p.addLine(to: CGPoint(x: 14, y: 4)) }
-                    .stroke(Self.ownColor, lineWidth: 2)
-            }
+        HStack(spacing: 4) {
+            Path { p in p.move(to: CGPoint(x: 0, y: 4)); p.addLine(to: CGPoint(x: 14, y: 4)) }
+                .stroke(Color.orange, style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
+                .frame(width: 14, height: 8)
+            Text("filter")
         }
         .font(.caption2).foregroundStyle(.secondary)
-    }
-
-    private func legendItem<Mark: View>(_ name: String, @ViewBuilder _ mark: () -> Mark) -> some View {
-        HStack(spacing: 4) {
-            mark().frame(width: 14, height: 8)
-            Text(name)
-        }
     }
 
     /// The width left of the plot for the dB labels.

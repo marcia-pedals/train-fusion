@@ -337,7 +337,9 @@ extension Ride {
         }
         return StopsCard(stopLog: log, confidence: stationConfidence ?? 0,
                          second: ended.map(second) ?? log.last?.stood ?? 0,
-                         trip: inferredTrip ?? .missing, schedule: (schedule ?? []).map { ($0.station, $0.time) },
+                         trip: inferredTrip ?? .missing,
+                         // (each stop's own scheduled departure, as saved: the override's if there was one)
+                         schedule: stops.compactMap { s in s.station.flatMap { st in s.scheduledDeparture.map { (st, $0) } } },
                          start: start, tripOverride: train?.trip, onSetTrip: nil, observedOnly: true)
     }
 }

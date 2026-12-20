@@ -65,11 +65,13 @@ Three, behind a tab bar:
   Recordings (Ask or Never), and Delete Shared Data, a screen of its own
   so it isn't tapped by accident, with "Delete all shared Train Measurements" and "Delete
   all shared Full Recordings" (each confirmed; done by hand within 30 days); the account
-  (sign in with Apple, Google or an email link; sign out; delete account); the privacy
-  policy; and last, on a phone with a barometer, **Record Barometer**. Recordings get the
-  barometer only if Motion & Fitness access was given, and never ask for it themselves:
-  turning this on asks the first time; after that iOS holds the switch, so it opens the
-  app's page in iOS Settings.
+  (sign in with Apple, Google or an email link; sign out; delete account); on a phone with a
+  barometer, **Advanced**: Record Barometer; and last, the privacy policy. Record
+  Barometer is the app's own setting (off to begin with), turned on and off there.
+  Recordings get the barometer only with it on and Motion & Fitness access given, and never
+  ask for access themselves: turning it on asks, the first time. On without access, a
+  warning under it says the barometer isn't recorded, with a link to the app's page in iOS
+  Settings, where Motion & Fitness is turned on.
 - **History**: the rides on the phone (`Application Support/rides.json`; a ride outlives its
   recording), then, under "Shared, not on this phone", rides deleted from the phone that
   still have something shared. When there are both, each is a section that folds away
@@ -208,11 +210,8 @@ spectra the combs read: Sound (the motor tone) and Vibrations (the wheel lines),
 either raw (the power spectrum in dB) or cleaned (what the comb scores: over the local
 floor, steady lines out), each 4 bins to a bar (their maximum). Dashed orange lines are
 where the comb expects its lines at the filter's speed for the second the spectrum
-describes (the Vibrations one is ~3 s behind; none while the train more likely stands);
-solid purple ones at the speed that comb's likelihood alone backs most, faint when it
-backs none much. The switch only changes the bars drawn: the lines are the model's either
-way. At a steady speed the motor tone is itself a steady line, taken out of the cleaned
-spectrum, so its own speed wanders then.
+describes (the Vibrations one is ~3 s behind; none while the train more likely stands).
+The switch only changes the bars drawn: the lines are the model's either way.
 
 On the Belief tab, above the station and stop-pattern cards: P(state) (the stop cycle's
 five states, then accelerating, cruising and braking) and P(speed) at the filter's
@@ -304,7 +303,7 @@ the start time in UTC, e.g. `20261115T181502Z`.
 | `accel.csv.gz` | `uptime_s,x_g,y_g,z_g`: raw accelerometer, 100 Hz, in g (gravity included) |
 | `gyro.csv.gz` | `uptime_s,x_rad_s,y_rad_s,z_rad_s`: raw gyroscope, 100 Hz |
 | `mag.csv.gz` | `uptime_s,x_ut,y_ut,z_ut`: raw magnetometer, 100 Hz, in µT. Uncalibrated: the earth's field plus the phone's own bias and anything magnetic nearby |
-| `baro.csv.gz` | `uptime_s,pressure_kpa,relative_altitude_m`: barometer, about 1 Hz. The altitude is iOS's, relative to the start of the recording. Empty unless "Motion & Fitness" access was given (Settings, Record Barometer) |
+| `baro.csv.gz` | `uptime_s,pressure_kpa,relative_altitude_m`: barometer, about 1 Hz. The altitude is iOS's, relative to the start of the recording. Empty unless Record Barometer (Settings, Advanced) is on and "Motion & Fitness" access was given |
 | `device_motion.csv.gz` | iOS's own fusion of the motion sensors, 100 Hz (below) |
 | `clock.csv` | `uptime_s,unix_s,ntp_offset_s,ntp_round_trip_s`: how uptime maps to clock time (below) |
 | `meta.json` | device, app version, start/end, audio format and input, sample counts, and `ride`: what the rider typed in about the train (`trip_number`: the trip the rider overrode the inferred one with, or null; `car_number`, or null; `car_position`: `unspecified` / `upper` / `lower` / `vestibule`; `car_end`, which end of the car along the line, missing from older recordings: `unspecified` / `north` / `middle` / `south`), or null; and `inferred` (below). Uploaded last: if it's in the bucket, everything is |
@@ -313,13 +312,16 @@ the start time in UTC, e.g. `20261115T181502Z`.
 (null if it wasn't stopped properly, or the model never ran): `stops`, one per stop it
 found (above), each with `stopped_uptime_s` (when the train started standing),
 `doors_opened_uptime_s` and `doors_closed_uptime_s` (the start of each chime; null where
-none was heard) and `station`, its best guess (null where it takes the stop for one not at a
-station); `direction`; `station_confidence`, the probability it gave the last station
+none was heard), `station`, its best guess (null where it takes the stop for one not at a
+station), and `scheduled_departure_unix_s`, when the trip was scheduled to leave that
+station (the trip typed in over the inferred one if there is one, else the inferred trip;
+null without a trip, or for a station not on it); `direction`; `station_confidence`, the probability it gave the last station
 stop's station and the direction; `trip`, the scheduled trip it took the train to be
 (`status`: `found`, with its `name`, or why there is none: `missing` (no schedule for the
-day), `not_yet_known`, `unknown_pattern`, `none_fits`); and `schedule`, that trip's stations
-and when it was scheduled to leave each (`station`, `departure_unix_s`), empty without a
-trip. Recordings from before `trip` and `schedule` were saved don't have them. Recordings made with earlier versions of the app have a stop per
+day), `not_yet_known`, `unknown_pattern`, `none_fits`). Recordings from before `trip` and `scheduled_departure_unix_s` were saved
+don't have them; some recordings from before `scheduled_departure_unix_s` have instead
+`schedule`, the inferred trip's stations and when it was scheduled to leave each
+(`station`, `departure_unix_s`). Recordings made with earlier versions of the app have a stop per
 door opening heard, without `stopped_uptime_s`.
 It's a convenience (History's titles come from it), not ground truth: the model in the app
 changes, and the recording can always be replayed through a newer one.

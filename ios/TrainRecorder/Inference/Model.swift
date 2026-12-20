@@ -205,10 +205,6 @@ struct Belief: Sendable {
         let raw: [Float]  // the power spectrum it was made from (dB), before the floor and the steady lines were taken out
         let hzPerBin: Double
         let lines: [Double]  // Hz
-        /// The lines at the speed the spectrum alone backs most (its comb's likelihood, no
-        /// prior), and how strongly: that likelihood's log over its average across speeds.
-        var ownLines: [Double] = []
-        var ownStrength = 0.0
         let speed: Double  // m/s, given moving, that the lines are for
         let moving: Double  // P(moving) in that second
         let used: Bool  // false: not weighed (the wheel lines while the phone is handled)

@@ -203,6 +203,7 @@ def test_measurement_extended_metadata_and_posterior_blob(env):
                 "last_stationary_unix_s": 1763230645.0,
                 "doors_opened_unix_s": None,
                 "doors_closed_unix_s": None,
+                "scheduled_departure_unix_s": 1763230620.0,
             },
         ],
         "trajectory": {
@@ -264,6 +265,7 @@ def test_measurement_extended_metadata_and_posterior_blob(env):
     assert m["stops"][0]["first_stationary_unix_s"] == 1763230595.0
     assert m["stops"][0]["last_stationary_unix_s"] == 1763230645.0
     assert m["stops"][0]["doors_opened_unix_s"] is None
+    assert m["stops"][0]["scheduled_departure_unix_s"] == 1763230620.0
     assert m["trajectory"]["step_s"] == 10.0
     assert m["trajectory"]["speed_mps"] == [0.0, 12.5, 0.0]
     assert m["posterior_blob"] == uri
@@ -488,7 +490,8 @@ def test_measurements_without_an_account(env):
         "trajectory": None,
         "posterior_blob": None,
         "posterior_bytes": None,
-        "stops": [{**MEASUREMENT["stops"][0], "first_stationary_unix_s": None, "last_stationary_unix_s": None}],
+        "stops": [{**MEASUREMENT["stops"][0], "first_stationary_unix_s": None, "last_stationary_unix_s": None,
+                   "scheduled_departure_unix_s": None}],
     }
     assert {k: v for k, v in found[1].items() if k not in ("id", "ride_id", "linked", "shared_at_unix_s", "deletion_requested")} == expected
     assert found[1]["ride_id"] == f"{REC}-{DEVICE_ID}"

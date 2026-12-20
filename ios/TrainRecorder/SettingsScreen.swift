@@ -84,10 +84,10 @@ struct SettingsScreen: View {
                         Text(account.user.map { $0.email ?? "Signed in" } ?? "Not signed in")
                     }
                 }
+                BarometerSection()
                 if let policy = BackendConfig.privacyPolicy {
                     Section { Link("Privacy policy", destination: policy) }
                 }
-                BarometerSection()
             }
             .navigationTitle("Settings")
             .navigationDestination(isPresented: $showingAccount) { AccountScreen(store: store) }
@@ -343,41 +343,45 @@ struct AccountScreen: View {
     }
 }
 
-/// The last row of Settings: whether recordings get the barometer. That's Motion & Fitness
-/// access, which recordings never ask for themselves: turning this on asks (the first time),
-/// and after that iOS keeps the switch, so this opens the app's page in iOS Settings. Nothing
-/// on a phone without a barometer.
+/// Advanced: whether recordings get the barometer (`AppSettings.recordBarometer`, kept by
+/// the app, so it turns on and off here). The barometer also needs Motion & Fitness access,
+/// which recordings never ask for themselves: turning this on asks, the first time. On
+/// without access, a warning under it says so, with a way to the app's page in iOS
+/// Settings. Nothing on a phone without a barometer.
 private struct BarometerSection: View {
+    @AppStorage(AppSettings.recordBarometerKey) private var on = false
     @State private var status = CMAltimeter.authorizationStatus()
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openURL) private var openURL
 
     var body: some View {
         if CMAltimeter.isRelativeAltitudeAvailable() {
             Section {
-                Toggle("Record Barometer", isOn: Binding(get: { status == .authorized }, set: { set($0) }))
+                Toggle("Record Barometer", isOn: Binding(get: { on }, set: { set($0) }))
+            } header: {
+                Text("Advanced")
             } footer: {
-                switch status {
-                case .notDetermined:
+                if on, status == .denied || status == .restricted {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Motion & Fitness access is off, so the barometer isn't recorded.")
+                            .foregroundStyle(.orange)
+                        if let settings = URL(string: UIApplication.openSettingsURLString) {
+                            Link("Turn on Motion & Fitness", destination: settings)
+                        }
+                    }
+                } else if !on, status == .notDetermined {
                     Text("Asks for Motion & Fitness access.")
-                case .authorized:
-                    Text("Turned off in iOS Settings, under Motion & Fitness.")
-                default:
-                    Text("Motion & Fitness access is off. Turned on in iOS Settings.")
                 }
             }
             .onChange(of: scenePhase) { if scenePhase == .active { status = CMAltimeter.authorizationStatus() } }
         }
     }
 
-    private func set(_ on: Bool) {
-        if on, status == .notDetermined {
-            Task {
-                _ = await MotionCapture.requestPermission()
-                status = CMAltimeter.authorizationStatus()
-            }
-        } else if let settings = URL(string: UIApplication.openSettingsURLString) {
-            openURL(settings)
+    private func set(_ new: Bool) {
+        on = new
+        guard new, status == .notDetermined else { return }
+        Task {
+            _ = await MotionCapture.requestPermission()
+            status = CMAltimeter.authorizationStatus()
         }
     }
 }

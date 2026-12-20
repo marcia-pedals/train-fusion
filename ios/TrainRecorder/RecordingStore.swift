@@ -44,11 +44,7 @@ struct Ride: Codable, Identifiable, Equatable {
         var lastStationary: Double?  // unix seconds, when the train started moving again (nil if still stopped at end)
         var doorsOpened: Double?  // unix seconds, NTP-corrected
         var doorsClosed: Double?
-    }
-
-    struct Departure: Codable, Equatable {
-        var station: String
-        var time: Double  // unix seconds, as scheduled
+        var scheduledDeparture: Double?  // unix seconds: when the trip was scheduled to leave its station
     }
 
     struct Trajectory: Codable, Equatable {
@@ -94,10 +90,9 @@ struct Ride: Codable, Identifiable, Equatable {
     var stationConfidence: Double?
     var stops: [Stop] = []
     var trajectory: Trajectory?
-    /// The trip the model inferred and its schedule, from meta.json (not shared, so nil for
-    /// rides made from what the server has, and for recordings from before they were saved).
+    /// The trip the model inferred, from meta.json (not shared, so nil for rides made from
+    /// what the server has, and for recordings from before it was saved).
     var inferredTrip: Belief.Trip?
-    var schedule: [Departure]?
     var posteriorBlob: String?
     var posteriorPending: Bool?
     var upload = Upload.undecided
@@ -135,8 +130,22 @@ struct Ride: Codable, Identifiable, Equatable {
         return day + (isSample ? "Sample: " : "") + origin + (destination.map { " → " + $0 } ?? "") + (sure ? "" : " (unsure)")
     }
 
-    /// The body of PUT /v1/measurements/<id>.
-    var apiBody: [String: Any] {
+    /// The body of PUT /v1/measurements/<id>, every number in it with at most two decimals.
+    var apiBody: [String: Any] { Self.twoDecimals(apiBodyExact) as! [String: Any] }
+
+    /// Every Double in `value` (dictionaries and arrays included) rounded to two decimals, as
+    /// a Decimal: JSONSerialization writes a Double in full (27.43 can come out as
+    /// 27.430000000000000), a Decimal digit for digit. Not finite (or absurdly large): null.
+    private static func twoDecimals(_ value: Any) -> Any {
+        switch value {
+        case let d as Double: return d.isFinite && abs(d) < 1e15 ? Decimal(Int64((d * 100).rounded())) / 100 : NSNull()
+        case let a as [Any]: return a.map(twoDecimals)
+        case let o as [String: Any]: return o.mapValues(twoDecimals)
+        default: return value
+        }
+    }
+
+    private var apiBodyExact: [String: Any] {
         let trajectoryBody: Any = trajectory.map { t in
             [
                 "started_unix_s": t.startedUnixS,
@@ -163,6 +172,7 @@ struct Ride: Codable, Identifiable, Equatable {
                     "last_stationary_unix_s": $0.lastStationary ?? NSNull(),
                     "doors_opened_unix_s": $0.doorsOpened ?? NSNull(),
                     "doors_closed_unix_s": $0.doorsClosed ?? NSNull(),
+                    "scheduled_departure_unix_s": $0.scheduledDeparture ?? NSNull(),
                 ] as [String: Any]
             },
             "trajectory": trajectoryBody,
@@ -186,7 +196,8 @@ struct Ride: Codable, Identifiable, Equatable {
                 firstStationary: stop["first_stationary_unix_s"] as? Double,
                 lastStationary: stop["last_stationary_unix_s"] as? Double,
                 doorsOpened: stop["doors_opened_unix_s"] as? Double,
-                doorsClosed: stop["doors_closed_unix_s"] as? Double
+                doorsClosed: stop["doors_closed_unix_s"] as? Double,
+                scheduledDeparture: stop["scheduled_departure_unix_s"] as? Double
             )
         }
         if let tr = m["trajectory"] as? [String: Any],
@@ -226,7 +237,8 @@ struct Ride: Codable, Identifiable, Equatable {
                     firstStationary: (stop["stopped_uptime_s"] as? Double).map(unix),
                     lastStationary: (stop["left_uptime_s"] as? Double).map(unix),
                     doorsOpened: (stop["doors_opened_uptime_s"] as? Double).map(unix),
-                    doorsClosed: (stop["doors_closed_uptime_s"] as? Double).map(unix)
+                    doorsClosed: (stop["doors_closed_uptime_s"] as? Double).map(unix),
+                    scheduledDeparture: stop["scheduled_departure_unix_s"] as? Double
                 )
             }
             if let tr = inferred["trajectory"] as? [String: Any],
@@ -238,10 +250,6 @@ struct Ride: Codable, Identifiable, Equatable {
             }
             if let trip = inferred["trip"] as? [String: Any] {
                 ride.inferredTrip = Belief.Trip(status: trip["status"] as? String, name: trip["name"] as? String)
-            }
-            ride.schedule = (inferred["schedule"] as? [[String: Any]])?.compactMap { d in
-                guard let station = d["station"] as? String, let time = d["departure_unix_s"] as? Double else { return nil }
-                return Departure(station: station, time: time)
             }
         }
         return ride

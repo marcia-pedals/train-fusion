@@ -519,8 +519,8 @@ private struct RideSheet: View {
                     .pickerStyle(.segmented)
                     .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
                 }
-                Section("Side") {
-                    Picker("Side", selection: $end) {
+                Section("Side of car") {
+                    Picker("Side of car", selection: $end) {
                         // (shorter than End.label: "Northern side" doesn't fit a segment)
                         ForEach(RideInfo.End.allCases, id: \.self) { end in
                             Text([.north: "North", .middle: "Middle", .south: "South"][end] ?? "Unset").tag(end)

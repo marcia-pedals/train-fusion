@@ -33,7 +33,7 @@ enum FinishRide {
                 while let b = engine.processNext() { last = b }
             }
             let t = Date()
-            let trajectory = engine.smoothedTrajectory(step: 10)
+            let trajectory = engine.smoothedTrajectory()
             let t1 = Date()
             let stats = engine.sufficientStats()
             let t2 = Date()
@@ -44,7 +44,8 @@ enum FinishRide {
             + "stats \(final.stats?.steps.count ?? 0) s")
 
         Recorder.saveStats(final, id: recording.id, dir: dir, started: (startedUptime, startedUnix))
-        meta["inferred"] = Recorder.inferred(final.belief, final, startedUptime: startedUptime)
+        meta["inferred"] = Recorder.inferred(final.belief, final, started: (startedUptime, startedUnix),
+                                             tripOverride: (meta["ride"] as? [String: Any])?["trip_number"] as? Int)
         let data = try JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: metaURL, options: .atomic)
         let bytes = (try? RideStore.posteriorURL(for: recording.id).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0

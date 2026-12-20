@@ -30,6 +30,7 @@ export interface StopInfo {
   last_stationary_unix_s?: number | null;
   doors_opened_unix_s?: number | null;
   doors_closed_unix_s?: number | null;
+  scheduled_departure_unix_s?: number | null;
 }
 
 export interface TrajectoryInfo {

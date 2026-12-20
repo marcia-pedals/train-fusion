@@ -334,16 +334,8 @@ final class InferenceEngine {
         b.levels = levels(frame, alpha: now.alpha, rumble: now.seenChime ? now.rumble?.delta : nil, resting: latest.phoneState == 0)
         b.tone = Belief.Spectrum(second: frame.second, db: latest.toneSteady, raw: frame.toneRaw, hzPerBin: Double(model.dsp.fs) / Double(model.dsp.tone.nfft),
                                  lines: combLines(model.tone, speed: b.speedMoving).map { $0 * Double(model.dsp.fs) / Double(model.dsp.tone.nfft) }, speed: b.speedMoving, moving: b.modeP[0], used: true)
-        b.tone?.own(model.tone, latest.toneRel, self)
         b.wheel = lastWheel
         return b
-    }
-
-    /// The speed (m/s) a comb's likelihood per speed (`addComb`'s) backs most, and that
-    /// likelihood there (log, over its average across speeds).
-    fileprivate func best(_ rel: [Double]) -> (speed: Double, strength: Double)? {
-        guard let i = rel.indices.max(by: { rel[$0] < rel[$1] }) else { return nil }
-        return (model.v[nSt + i], rel[i])
     }
 
     /// The vibration level and the rumble of second `f`, and what the belief `alpha`
@@ -421,7 +413,6 @@ final class InferenceEngine {
         lastWheel = Belief.Spectrum(second: t, db: steady, raw: raw, hzPerBin: hzPerBin,
                                     lines: (comb ?? (model.wheel["resting"] ?? nil)).map { combLines($0, speed: b.speedMoving).map { $0 * hzPerBin } } ?? [],
                                     speed: b.speedMoving, moving: b.modeP[0], used: comb != nil)
-        if let comb, let wheelRel { lastWheel!.own(comb, wheelRel, self) }
         lastSettled = (t, b.speedMean, b.modeP[0])
         if t > 0 {
             seconds[t - 1].yawCross = step.yawCross
@@ -498,7 +489,7 @@ final class InferenceEngine {
         return (v, stand, dist)
     }
 
-    /// Subsampled smoothed trajectory (0.1 Hz = every 10 s), in recording seconds starting at 0.
+    /// Subsampled smoothed trajectory (0.5 Hz = every 2 s), in recording seconds starting at 0.
     struct Trajectory: Sendable {
         let stepS: Double
         let speedMps: [Double]
@@ -524,10 +515,16 @@ final class InferenceEngine {
         let steps: [Step]
     }
 
-    /// Final smoothed trajectory at `step` seconds (0.1 Hz = 10 s) from second 0 to the end.
-    func smoothedTrajectory(step: Int = 10) -> Trajectory? {
+    /// The most samples a trajectory has: the API's limit (docs/api.md).
+    static let maxTrajectorySamples = 10_000
+
+    /// Final smoothed trajectory every `step` seconds (0.5 Hz = 2 s) from second 0 to the
+    /// end; every few more seconds for a ride so long (over 5.5 hours at 2 s) that it would
+    /// have more than `maxTrajectorySamples`.
+    func smoothedTrajectory(step: Int = 2) -> Trajectory? {
         guard step > 0, !kept.isEmpty else { return nil }
         let (v, _, dist) = smooth(from: 0)
+        let step = max(step, (v.count + Self.maxTrajectorySamples - 1) / Self.maxTrajectorySamples)
         let pos = stationLayer.positions(stopTimes: stopTimes, dist: dist)
         var speeds: [Double] = []
         var positions: [Double]? = pos != nil ? [] : nil
@@ -985,14 +982,5 @@ struct SteadyLines {
         if past.count > s.window + s.gap { past.removeFirst() }
         count += 1
         return out
-    }
-}
-
-extension Belief.Spectrum {
-    /// Fills in the lines at the speed comb `c`'s likelihood `rel` backs most.
-    fileprivate mutating func own(_ c: Model.Comb, _ rel: [Double], _ engine: InferenceEngine) {
-        guard let best = engine.best(rel) else { return }
-        ownLines = engine.combLines(c, speed: best.speed).map { $0 * hzPerBin }
-        ownStrength = best.strength
     }
 }
