@@ -9,15 +9,18 @@ import {
   buildRideDetail,
   buildTripRows,
   computeRoute,
+  formatDate,
   formatDirection,
   formatDuration,
   formatDwell,
   formatOwner,
+  formatTime,
   formatTrain,
   mergeAdminRides,
   mergeRides,
   parseRecordingIdUnixS,
   parseRoute,
+  rideDetailTitle,
   rideHref,
   rideTitle,
   stationShortName,
@@ -177,6 +180,10 @@ describe("formatting", () => {
 
     const [uploadOnly] = mergeRides([], [makeUpload()]);
     expect(rideTitle(uploadOnly)).toBe("Uploaded recording");
+
+    expect(rideDetailTitle(confident)).toBe(
+      `${formatDate(confident.startedUnixS, confident.id)} · ${formatTime(confident.startedUnixS)} · San Francisco → San Jose`,
+    );
   });
 
   it("formats durations, train info, direction, and recording ids", () => {
@@ -213,10 +220,12 @@ describe("formatting", () => {
 });
 
 describe("routing", () => {
-  it("parses rides, admin, and opaque ride detail routes", () => {
+  it("parses rides, admin, settings, and opaque ride detail routes", () => {
     expect(parseRoute("/")).toEqual({kind: "rides"});
     expect(parseRoute("/admin")).toEqual({kind: "admin"});
     expect(parseRoute("/admin/")).toEqual({kind: "admin"});
+    expect(parseRoute("/settings")).toEqual({kind: "settings"});
+    expect(parseRoute("/settings/")).toEqual({kind: "settings"});
     expect(parseRoute("/rides/opaque-ride-id")).toEqual({
       kind: "ride",
       rideId: "opaque-ride-id",

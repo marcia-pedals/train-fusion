@@ -39,7 +39,9 @@ URL_LIFETIME = timedelta(hours=12)
 MAX_MEASUREMENT_BODY = 256 * 1024
 MAX_UPLOAD_BODY = 64 * 1024
 MAX_POSTERIOR_META_BODY = 4 * 1024
+MAX_ACCOUNT_BODY = 4 * 1024
 ROLES = ("member", "admin")
+SPEED_UNITS = ("mph", "kmh")
 SHORT_STATIONS = {
     "San Francisco 4th & King Street": "San Francisco",
     "South San Francisco": "South SF",
@@ -68,6 +70,11 @@ UPLOAD_LIST_FIELDS = ("recording_id", "status", "uid", "device_hash", "created_a
 def role_of(user: dict | None) -> Literal["member", "admin"]:
     role = (user or {}).get("role")
     return role if role in ROLES else "member"
+
+
+def speed_unit_of(user: dict | None) -> Literal["mph", "kmh"]:
+    unit = (user or {}).get("speed_unit")
+    return unit if unit in SPEED_UNITS else "mph"
 
 
 def station_short_name(name: str) -> str:
@@ -183,6 +190,10 @@ class PosteriorStart(Strict):
 
 class PosteriorComplete(Strict):
     blob: str = Field(min_length=1, max_length=256)
+
+
+class AccountUpdate(Strict):
+    speed_unit: Literal["mph", "kmh"] | None = None
 
 
 class FileSpec(Strict):
@@ -356,10 +367,31 @@ def create_app(deps: Deps | None = None) -> FastAPI:
 
     # -------------------------------------------------------------- account
 
+    def format_account(uid: str, user: dict) -> dict:
+        return {
+            "uid": uid,
+            "email": user.get("email"),
+            "role": role_of(user),
+            "speed_unit": speed_unit_of(user),
+        }
+
     @app.get("/v1/account")
     def get_account(claims: dict = Depends(token_claims)):
         uid, user = registered_user(claims)
-        return {"uid": uid, "email": user.get("email"), "role": role_of(user)}
+        return format_account(uid, user)
+
+    @app.patch("/v1/account")
+    def update_account(claims: dict = Depends(token_claims),
+                       raw: bytes = Depends(body_reader(MAX_ACCOUNT_BODY))):
+        uid, user = registered_user(claims)
+        req = parse(AccountUpdate, raw)
+        updates: dict[str, Any] = {}
+        if req.speed_unit is not None:
+            updates["speed_unit"] = req.speed_unit
+        if updates:
+            docs.update(f"users/{uid}", updates)
+            user = {**user, **updates}
+        return format_account(uid, user)
 
     @app.post("/v1/account")
     def register(claims: dict = Depends(token_claims)):
@@ -368,35 +400,42 @@ def create_app(deps: Deps | None = None) -> FastAPI:
         if existing is not None:
             if existing.get("blocked"):
                 raise ApiError(403, "blocked", "This account has been blocked.")
-            return JSONResponse({"created": False, "role": role_of(existing)}, status_code=200)
+            return JSONResponse(
+                {"created": False, "role": role_of(existing), "speed_unit": speed_unit_of(existing)},
+                status_code=200,
+            )
 
         now = deps.now()
 
-        def run(tx) -> tuple[str, str]:
+        def run(tx) -> tuple[str, str, str]:
             user = tx.get(f"users/{uid}")
             if user is not None:
                 if user.get("blocked"):
-                    return "blocked", role_of(user)
-                return "exists", role_of(user)
+                    return "blocked", role_of(user), speed_unit_of(user)
+                return "exists", role_of(user), speed_unit_of(user)
             counter = f"signups-{day(now)}"
             c = tx.get(f"counters/{counter}")
             n = c["count"] if c else 0
             if n >= s.signups_per_day:
-                return "full", "member"
+                return "full", "member", "mph"
             tx.set(f"users/{uid}", {
-                "created_at": now, "email": claims.get("email"), "blocked": False, "role": "member",
+                "created_at": now,
+                "email": claims.get("email"),
+                "blocked": False,
+                "role": "member",
+                "speed_unit": "mph",
             })
             tx.set(f"counters/{counter}", {"count": n + 1})
-            return "created", "member"
+            return "created", "member", "mph"
 
-        outcome, role = docs.run_transaction(run)
+        outcome, role, speed_unit = docs.run_transaction(run)
         if outcome == "blocked":
             raise ApiError(403, "blocked", "This account has been blocked.")
         if outcome == "exists":
-            return JSONResponse({"created": False, "role": role}, status_code=200)
+            return JSONResponse({"created": False, "role": role, "speed_unit": speed_unit}, status_code=200)
         if outcome == "created":
             log.info("registered a new account")
-            return JSONResponse({"created": True, "role": role}, status_code=201)
+            return JSONResponse({"created": True, "role": role, "speed_unit": speed_unit}, status_code=201)
         # full: undo the sign-in, which created the Identity Platform user
         try:
             deps.identity.delete_user(uid)

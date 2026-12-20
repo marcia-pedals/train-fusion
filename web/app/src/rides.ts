@@ -11,6 +11,7 @@ import type {
 export type AppRoute =
   | {kind: "rides"}
   | {kind: "admin"}
+  | {kind: "settings"}
   | {kind: "ride"; rideId: string};
 
 const SHORT_STATIONS: Record<string, string> = {
@@ -31,6 +32,7 @@ function safeDecode(segment: string): string {
 export function parseRoute(pathname: string): AppRoute {
   const clean = pathname.replace(/\/+$/, "") || "/";
   if (clean === "/admin") return {kind: "admin"};
+  if (clean === "/settings") return {kind: "settings"};
   const ride = /^\/rides\/([^/]+)$/.exec(clean);
   if (ride) {
     return {kind: "ride", rideId: safeDecode(ride[1])};
@@ -431,6 +433,16 @@ export function rideTitle(ride: RideItem): string {
     return `${ride.direction[0].toUpperCase()}${ride.direction.slice(1)} ride`;
   }
   return "Unknown ride";
+}
+
+/** Detail page heading: "date · time · route". */
+export function rideDetailTitle(ride: RideItem): string {
+  const parts: string[] = [formatDate(ride.startedUnixS, ride.id)];
+  if (ride.startedUnixS !== null) {
+    parts.push(formatTime(ride.startedUnixS));
+  }
+  parts.push(rideTitle(ride));
+  return parts.join(" · ");
 }
 
 export function formatDuration(startedUnixS: number | null, endedUnixS: number | null): string | null {

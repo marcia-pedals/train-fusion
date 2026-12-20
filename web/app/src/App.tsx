@@ -3,14 +3,17 @@ import {type FormEvent, type MouseEvent, useCallback, useEffect, useRef, useStat
 import {
   type AccountRole,
   type RegisterResult,
+  type SpeedUnit,
   ApiError,
   getRide,
   listAdminRides,
   listMeasurements,
   listUploads,
   registerAccount,
+  updateAccount,
 } from "./api";
 import {RideDetailView} from "./RideDetailView";
+import {SettingsView} from "./SettingsView";
 import {
   type SessionHint,
   authConfigured,
@@ -34,7 +37,6 @@ import {
   type RideItem,
   buildRideDetail,
   formatDate,
-  formatDirection,
   formatDuration,
   formatOwner,
   formatTime,
@@ -93,6 +95,9 @@ export function App() {
     authConfigured ? readSessionHint() : null,
   );
   const [confirmedRole, setConfirmedRole] = useState<AccountRole | null>(null);
+  const [confirmedSpeedUnit, setConfirmedSpeedUnit] = useState<SpeedUnit | null>(null);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
   const [route, setRoute] = useState<AppRoute>(() => parseRoute(window.location.pathname));
   const [rideOrigin, setRideOrigin] = useState<ListSection>(() => sectionFromHistoryState());
   const [authReady, setAuthReady] = useState(!authConfigured);
@@ -120,13 +125,16 @@ export function App() {
   const signedIn = user !== null || (!authReady && sessionHint !== null);
   const accountLabel = user ? userLabel(user) : (sessionHint?.label ?? "");
   const displayRole: AccountRole = confirmedRole ?? sessionHint?.role ?? "member";
+  const displaySpeedUnit: SpeedUnit = confirmedSpeedUnit ?? sessionHint?.speedUnit ?? "mph";
   const activeRoute: AppRoute =
     route.kind === "admin" && displayRole !== "admin" ? {kind: "rides"} : route;
   const fromAdmin = displayRole === "admin" && rideOrigin === "admin";
-  const activeSection: ListSection =
-    activeRoute.kind === "admin" || (activeRoute.kind === "ride" && fromAdmin)
-      ? "admin"
-      : "rides";
+  const activeSection: "rides" | "admin" | "settings" =
+    activeRoute.kind === "settings"
+      ? "settings"
+      : activeRoute.kind === "admin" || (activeRoute.kind === "ride" && fromAdmin)
+        ? "admin"
+        : "rides";
 
   useEffect(() => {
     function onPopState() {
@@ -148,6 +156,7 @@ export function App() {
           uid: nextUser.uid,
           label: userLabel(nextUser),
           role: prev?.uid === nextUser.uid ? prev.role : "member",
+          speedUnit: prev?.uid === nextUser.uid ? prev.speedUnit : undefined,
         };
         writeSessionHint(nextHint);
         setSessionHint(nextHint);
@@ -156,6 +165,8 @@ export function App() {
         clearSessionHint();
         setSessionHint(null);
         setConfirmedRole(null);
+        setConfirmedSpeedUnit(null);
+        setSettingsError(null);
         setRides(null);
         setRidesError(null);
         setAdminRides(null);
@@ -210,6 +221,7 @@ export function App() {
     setSignInOpen(true);
     setSessionHint(null);
     setConfirmedRole(null);
+    setConfirmedSpeedUnit(null);
     await signOut();
   }, []);
 
@@ -222,10 +234,12 @@ export function App() {
       .then((account) => {
         if (cancelled) return;
         setConfirmedRole(account.role);
+        setConfirmedSpeedUnit(account.speed_unit);
         const nextHint: SessionHint = {
           uid: user.uid,
           label: userLabel(user),
           role: account.role,
+          speedUnit: account.speed_unit,
         };
         writeSessionHint(nextHint);
         setSessionHint(nextHint);
@@ -532,12 +546,61 @@ export function App() {
     setSignInOpen(false);
   }
 
+  async function handleChangeSpeedUnit(nextUnit: SpeedUnit) {
+    if (!user || nextUnit === displaySpeedUnit || savingSettings) return;
+    const prevUnit = confirmedSpeedUnit;
+    setSavingSettings(true);
+    setSettingsError(null);
+    setConfirmedSpeedUnit(nextUnit);
+
+    const runUpdate = () =>
+      withFreshToken(user, (token) => updateAccount(token, {speed_unit: nextUnit}));
+
+    try {
+      let profile;
+      try {
+        profile = await runUpdate();
+      } catch (err) {
+        if (
+          err instanceof ApiError &&
+          err.status === 403 &&
+          err.code === "not_registered" &&
+          accountPromiseRef.current?.uid === user.uid
+        ) {
+          await accountPromiseRef.current.promise;
+          profile = await runUpdate();
+        } else {
+          throw err;
+        }
+      }
+      setConfirmedSpeedUnit(profile.speed_unit);
+      const nextHint: SessionHint = {
+        uid: user.uid,
+        label: userLabel(user),
+        role: profile.role,
+        speedUnit: profile.speed_unit,
+      };
+      writeSessionHint(nextHint);
+      setSessionHint(nextHint);
+    } catch (err) {
+      setConfirmedSpeedUnit(prevUnit);
+      if (err instanceof ApiError && (err.status === 403 || err.status === 401)) {
+        await rejectSession(err.message);
+        return;
+      }
+      setSettingsError(err instanceof Error ? err.message : "Couldn't save your settings.");
+    } finally {
+      setSavingSettings(false);
+    }
+  }
+
   async function handleSignOut() {
     setAuthError(null);
     setAuthNotice(null);
     clearSessionHint();
     setSessionHint(null);
     setConfirmedRole(null);
+    setConfirmedSpeedUnit(null);
     if (window.location.pathname !== "/") {
       window.history.replaceState(null, "", "/");
     }
@@ -579,7 +642,7 @@ export function App() {
 
       <div className="workspace">
         <nav className="rail" aria-label="Navigation">
-          <ul className="nav-list">
+          <ul className="nav-list nav-list-main">
             {!signedIn ? (
               <li>
                 <a className="nav-item nav-item-active" href="/" aria-current="page">
@@ -613,6 +676,20 @@ export function App() {
               </>
             )}
           </ul>
+          {signedIn && (
+            <ul className="nav-list nav-list-bottom">
+              <li>
+                <a
+                  className={activeSection === "settings" ? "nav-item nav-item-active" : "nav-item"}
+                  href="/settings"
+                  aria-current={activeRoute.kind === "settings" ? "page" : undefined}
+                  onClick={(e) => navigateToPath("/settings", e)}
+                >
+                  Settings
+                </a>
+              </li>
+            </ul>
+          )}
         </nav>
 
         <div className="content-scroll" ref={contentScrollRef}>
@@ -621,12 +698,20 @@ export function App() {
               <section className="home">
                 <p className="home-text">Feel the train.</p>
               </section>
+            ) : activeRoute.kind === "settings" ? (
+              <SettingsView
+                speedUnit={displaySpeedUnit}
+                saving={savingSettings}
+                error={settingsError}
+                onChangeSpeedUnit={(unit) => void handleChangeSpeedUnit(unit)}
+              />
             ) : activeRoute.kind === "ride" ? (
               <RideDetailView
                 ride={detailState.ride}
                 loading={detailState.loading}
                 error={detailState.error}
                 notFound={detailState.notFound}
+                speedUnit={displaySpeedUnit}
                 backHref={fromAdmin ? "/admin" : "/"}
                 backLabel={fromAdmin ? "All Rides" : "Your Rides"}
                 onNavigateBack={(e) => navigateToPath(fromAdmin ? "/admin" : "/", e)}
@@ -661,7 +746,6 @@ export function App() {
                         <tr>
                           <th scope="col">Date</th>
                           <th scope="col">Time</th>
-                          <th scope="col">Dir</th>
                           <th scope="col">Route</th>
                           <th scope="col" className="num">Duration</th>
                           <th scope="col">Train</th>
@@ -715,7 +799,6 @@ export function App() {
                         <tr>
                           <th scope="col">Date</th>
                           <th scope="col">Time</th>
-                          <th scope="col">Dir</th>
                           <th scope="col">Route</th>
                           <th scope="col" className="num">Duration</th>
                           <th scope="col">Train</th>
@@ -867,7 +950,6 @@ function RideRow({ride, onNavigate}: {ride: RideItem; onNavigate: RowNavigate}) 
   const href = rideHref(ride.rideId);
   const duration = formatDuration(ride.startedUnixS, ride.endedUnixS);
   const train = formatTrain(ride.train);
-  const dir = formatDirection(ride.direction);
   const onClick = (e: MouseEvent<HTMLAnchorElement>) => onNavigate(href, e, "rides");
 
   return (
@@ -880,11 +962,6 @@ function RideRow({ride, onNavigate}: {ride: RideItem; onNavigate: RowNavigate}) 
       <td className="nowrap mono">
         <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
           {formatTime(ride.startedUnixS)}
-        </a>
-      </td>
-      <td className="nowrap mono dir-cell">
-        <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
-          {dir}
         </a>
       </td>
       <td className="route-cell">
@@ -910,7 +987,6 @@ function AdminRideRow({ride, onNavigate}: {ride: AdminRideItem; onNavigate: RowN
   const href = rideHref(ride.rideId);
   const duration = formatDuration(ride.startedUnixS, ride.endedUnixS);
   const train = formatTrain(ride.train);
-  const dir = formatDirection(ride.direction);
   const owner = formatOwner(ride);
   const onClick = (e: MouseEvent<HTMLAnchorElement>) => onNavigate(href, e, "admin");
 
@@ -924,11 +1000,6 @@ function AdminRideRow({ride, onNavigate}: {ride: AdminRideItem; onNavigate: RowN
       <td className="nowrap mono">
         <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
           {formatTime(ride.startedUnixS)}
-        </a>
-      </td>
-      <td className="nowrap mono dir-cell">
-        <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
-          {dir}
         </a>
       </td>
       <td className="route-cell">

@@ -2,18 +2,64 @@ import {describe, expect, it} from "vitest";
 import {
   buildStopMarkers,
   convertSpeed,
+  firstDoorChimeUnixS,
   layoutStopLabels,
   niceSpeedAxis,
   niceTimeTicks,
+  sliceTrajectoryFrom,
+  speedUnitLabel,
 } from "./SpeedPlot";
 
 describe("SpeedPlot helpers", () => {
   it("converts speed to mph and km/h", () => {
-    expect(convertSpeed(10, "km/h")).toBeCloseTo(36, 5);
+    expect(convertSpeed(10, "kmh")).toBeCloseTo(36, 5);
     expect(convertSpeed(10, "mph")).toBeCloseTo(22.3694, 3);
+    expect(speedUnitLabel("mph")).toBe("mph");
+    expect(speedUnitLabel("kmh")).toBe("km/h");
   });
 
-  it("builds stop markers centered on each stop span with iOS labels", () => {
+  it("finds the earliest detected door chime across stops", () => {
+    expect(
+      firstDoorChimeUnixS([
+        {station: null, first_stationary_unix_s: 900, last_stationary_unix_s: 920},
+        {station: "San Francisco 4th & King Street", doors_closed_unix_s: 1055},
+        {station: "Palo Alto", doors_opened_unix_s: 2005, doors_closed_unix_s: 2045},
+      ]),
+    ).toBe(1055);
+
+    expect(
+      firstDoorChimeUnixS([
+        {station: "San Francisco 4th & King Street", doors_opened_unix_s: 1005, doors_closed_unix_s: 1055},
+      ]),
+    ).toBe(1005);
+
+    expect(
+      firstDoorChimeUnixS([{station: null, first_stationary_unix_s: 900}]),
+    ).toBeNull();
+  });
+
+  it("slices trajectory from tMin and interpolates the starting sample", () => {
+    const trajectory = {
+      started_unix_s: 1000,
+      step_s: 10,
+      speed_mps: [0, 10, 20, 10, 0],
+      position_m: null,
+    };
+
+    // tMin between sample 1 (t=1010, v=10 m/s) and sample 2 (t=1020, v=20 m/s) -> 15 m/s = 54 km/h
+    const sliced = sliceTrajectoryFrom(trajectory, "kmh", 1015);
+    expect(sliced.map((p) => p.t)).toEqual([1015, 1020, 1030, 1040]);
+    expect(sliced[0].speed).toBeCloseTo(54, 5);
+    expect(sliced[1].speed).toBeCloseTo(72, 5);
+    expect(sliced[3].speed).toBeCloseTo(0, 5);
+
+    // tMin before trajectory start keeps all samples
+    const all = sliceTrajectoryFrom(trajectory, "kmh", 950);
+    expect(all).toHaveLength(5);
+    expect(all[0].t).toBe(1000);
+  });
+
+  it("builds door-opening and door-closing lines per stop, with stationary fallback", () => {
     const markers = buildStopMarkers(
       [
         {
@@ -42,20 +88,27 @@ describe("SpeedPlot helpers", () => {
     expect(markers[0]).toMatchObject({
       label: "San Francisco",
       notAStation: false,
-      atUnixS: 1030,
-      bandStartUnixS: 1000,
-      bandEndUnixS: 1060,
+      doorsOpenedUnixS: 1005,
+      doorsClosedUnixS: 1055,
+      fallbackUnixS: null,
+      labelAnchorUnixS: 1030,
+      bandStartUnixS: 1005,
+      bandEndUnixS: 1055,
     });
     expect(markers[1]).toMatchObject({
       label: "Not a station",
       notAStation: true,
-      atUnixS: 1410,
+      doorsOpenedUnixS: null,
+      doorsClosedUnixS: null,
+      fallbackUnixS: 1410,
+      labelAnchorUnixS: 1410,
     });
     expect(markers[2]).toMatchObject({
       label: "Palo Alto",
-      atUnixS: 2020,
-      bandStartUnixS: 2000,
-      bandEndUnixS: 2040,
+      doorsOpenedUnixS: 2005,
+      doorsClosedUnixS: null,
+      fallbackUnixS: null,
+      labelAnchorUnixS: 2005,
     });
   });
 
