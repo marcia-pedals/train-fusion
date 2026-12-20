@@ -69,6 +69,7 @@ struct HistoryScreen: View {
                            onUnshare: { kind in Task { await store.unshare(kind, id) } },
                            onDelete: deleteAction(id),
                            onDeleteRecording: deleteRecordingAction(id))
+                    .id(id)  // a fresh view (Trip tab first) for each ride opened
             }
         }
         .task { await store.syncSharing() }
@@ -294,9 +295,9 @@ struct RideRow: View {
 }
 
 extension Ride {
-    private static let dateFormat: DateFormatter = {
+    static let timeFormat: DateFormatter = {
         let f = DateFormatter()
-        f.dateFormat = "MMM d h:mma"  // Jan 5 9:05am
+        f.dateFormat = "h:mm a"  // 9:05 am
         f.amSymbol = "am"
         f.pmSymbol = "pm"
         return f
@@ -310,9 +311,10 @@ extension Ride {
         return Duration.seconds(duration.rounded()).formatted(.time(pattern: duration >= 3600 ? .hourMinuteSecond : .minuteSecond))
     }
 
-    /// Date · length · size (while the recording is on the phone), for the row.
+    /// Time · length · size (while the recording is on the phone), for the row (the date is
+    /// in the title).
     func summary(_ recording: Recording?) -> String {
-        var parts = [date.map(Self.dateFormat.string) ?? id]
+        var parts = [date.map(Self.timeFormat.string) ?? id]
         if let duration {
             parts.append(duration)
         } else if recording != nil {
@@ -324,13 +326,29 @@ extension Ride {
         return parts.joined(separator: " · ")
     }
 
+    /// The car and where in it, for the ride's header; nil with no car (the trip is in the
+    /// stops table).
     var trainText: String? {
-        train.map { t in
-            var parts = [t.trip.map { "Trip \(String($0))" }, t.car.map { "Car \(String($0))" }]
-            parts.append(t.end.flatMap(RideInfo.End.init(rawValue:)).flatMap(\.label))
-            parts.append(t.position == "unspecified" ? nil : t.position)
-            return parts.compactMap { $0 }.joined(separator: " · ")
+        guard let t = train, let car = t.car else { return nil }
+        return [String(car), t.position == "unspecified" ? nil : t.position.capitalized,
+                t.end.flatMap(RideInfo.End.init(rawValue:)).flatMap(\.label)].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// The stops table of the Measure tab, from what the ride kept of the final belief.
+    var stopsCard: StopsCard {
+        let start = started.map { Date(timeIntervalSince1970: $0) } ?? date
+        let origin = started ?? date?.timeIntervalSince1970 ?? 0
+        let second = { (unix: Double) in Int((unix - origin).rounded()) }
+        let log = stops.compactMap { stop -> Belief.Stop? in
+            // (older recordings have no stopped_uptime_s: from the doors)
+            guard let stood = stop.firstStationary ?? stop.doorsOpened ?? stop.doorsClosed else { return nil }
+            return Belief.Stop(at: second(stood), stood: second(stood), opened: stop.doorsOpened.map(second),
+                               closed: stop.doorsClosed.map(second), station: stop.station, left: stop.lastStationary.map(second))
         }
+        return StopsCard(stopLog: log, confidence: stationConfidence ?? 0,
+                         second: ended.map(second) ?? log.last?.stood ?? 0,
+                         trip: inferredTrip ?? .missing, schedule: (schedule ?? []).map { ($0.station, $0.time) },
+                         start: start, tripOverride: train?.trip, onSetTrip: nil)
     }
 }
 
@@ -357,71 +375,115 @@ struct RideDetail: View {
     /// Play back was tapped while recording: saying to stop it first.
     @State private var mustStopRecording = false
 
+    enum Tab: String, CaseIterable { case trip = "Trip", settings = "Settings" }
+    /// Trip whenever a ride is opened (`.id(id)` below).
+    @State private var tab: Tab = ProcessInfo.processInfo.arguments.contains("-ridesettings") ? .settings : .trip  // (for screenshots)
+
     var body: some View {
         if let ride = store.anyRide(id) {
-            List {
-                Section {
-                    LabeledContent("Date", value: ride.date?.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()) ?? ride.id)
-                    if let duration = ride.duration {
-                        LabeledContent("Duration", value: duration)
-                    } else if store.recordings[id] != nil {
-                        LabeledContent("Duration", value: "not stopped properly")
-                    }
-                    if let train = ride.trainText {
-                        LabeledContent("Train", value: train)
-                    }
+            VStack(spacing: 12) {
+                header(ride)
+                Picker("View", selection: $tab) {
+                    ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                .monospacedDigit()
-                if store.recordings[id] != nil {  // only while there's something to play
-                    Section {
-                        if isPlaying {
-                            Button(action: onStopPlayback) { Label("Stop playback", systemImage: "stop.fill") }
-                        } else {
-                            Button {
-                                if isRecording { mustStopRecording = true } else { onReplay() }
-                            } label: { Label("Play back", systemImage: "play.fill") }
-                            .disabled(replayProblem != nil)
-                            .alert("Stop recording first", isPresented: $mustStopRecording) {
-                                Button("OK", role: .cancel) {}
-                            }
-                        }
-                    } footer: {
-                        if let replayProblem, !isPlaying { Text(replayProblem) }
-                    }
-                }
-                // freeing space (the ride stays) apart from deleting the ride (at the bottom)
-                if let onDeleteRecording, let recording = store.recordings[id] {
-                    Section("Phone Data") {
-                        Button(role: .destructive) { confirmDeleteRecording = true } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Delete Full Recording (\(ByteCountFormatter.string(fromByteCount: recording.bytes, countStyle: .file)))")
-                                Text("Keeps the ride in History").font(.footnote).foregroundStyle(Color(.secondaryLabel))
-                            }
-                        }
-                        .confirmDeleteRecording(ride, isPresented: $confirmDeleteRecording, onDelete: onDeleteRecording)
-                    }
-                }
-                if !ride.isSample {  // (made up: never shared)
-                    Section("Sharing") {
-                        sharing(.measurements, status: store.measurementsStatus(ride), onShare: onShareMeasurements)
-                        sharing(.recording, status: store.recordingStatus(ride, uploadState), onShare: onShareRecording)
-                    }
-                }
-                if let onDelete {
-                    Section {
-                        Button("Delete Ride", role: .destructive) { confirmDelete = true }
-                            .frame(maxWidth: .infinity)
-                            .confirmDelete(ride, store: store, isPresented: $confirmDelete, onDelete: onDelete)
-                    }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                switch tab {
+                case .trip: trip(ride)
+                case .settings: settings(ride)
                 }
             }
-            .listStyle(.insetGrouped)
-            .refreshable { await store.syncSharing() }
+            .padding(.top, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .navigationTitle(ride.title)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                // the title shrinks to fit, rather than being cut off
+                ToolbarItem(placement: .principal) {
+                    Text(ride.title).font(.headline).lineLimit(1).minimumScaleFactor(0.6)
+                }
+            }
         } else {
             Color.clear  // gone (deleted, or nothing of it shared any more): on its way back to the list
         }
+    }
+
+    /// One line over both tabs: time · duration · the car (the date is in the title).
+    private func header(_ ride: Ride) -> some View {
+        var parts = [ride.date.map(Ride.timeFormat.string) ?? ride.id]
+        if let duration = ride.duration {
+            parts.append(duration)
+        } else if store.recordings[id] != nil {
+            parts.append("not stopped properly")
+        }
+        if let train = ride.trainText { parts.append("Car " + train) }
+        return Text(parts.joined(separator: " · "))
+            .font(.subheadline.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1).minimumScaleFactor(0.7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal)
+    }
+
+    /// Play back (while there's something to play), then the stops.
+    private func trip(_ ride: Ride) -> some View {
+        VStack(spacing: 8) {
+            if store.recordings[id] != nil {
+                VStack(spacing: 4) {
+                    if isPlaying {
+                        Button(action: onStopPlayback) { Label("Stop playback", systemImage: "stop.fill").frame(maxWidth: .infinity) }
+                            .buttonStyle(.bordered)
+                    } else {
+                        Button {
+                            if isRecording { mustStopRecording = true } else { onReplay() }
+                        } label: { Label("Play back", systemImage: "play.fill").frame(maxWidth: .infinity) }
+                        .buttonStyle(.bordered)
+                        .disabled(replayProblem != nil)
+                        .alert("Stop recording first", isPresented: $mustStopRecording) {
+                            Button("OK", role: .cancel) {}
+                        }
+                        if let replayProblem {
+                            Text(replayProblem).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            ride.stopsCard
+        }
+        .padding(.horizontal)
+    }
+
+    /// Deleting and sharing.
+    private func settings(_ ride: Ride) -> some View {
+        List {
+            // freeing space (the ride stays) apart from deleting the ride (at the bottom)
+            if let onDeleteRecording, let recording = store.recordings[id] {
+                Section("Phone Data") {
+                    Button(role: .destructive) { confirmDeleteRecording = true } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Delete Full Recording (\(ByteCountFormatter.string(fromByteCount: recording.bytes, countStyle: .file)))")
+                            Text("Keeps the ride in History").font(.footnote).foregroundStyle(Color(.secondaryLabel))
+                        }
+                    }
+                    .confirmDeleteRecording(ride, isPresented: $confirmDeleteRecording, onDelete: onDeleteRecording)
+                }
+            }
+            if !ride.isSample {  // (made up: never shared)
+                Section("Sharing") {
+                    sharing(.measurements, status: store.measurementsStatus(ride), onShare: onShareMeasurements)
+                    sharing(.recording, status: store.recordingStatus(ride, uploadState), onShare: onShareRecording)
+                }
+            }
+            if let onDelete {
+                Section {
+                    Button("Delete Ride", role: .destructive) { confirmDelete = true }
+                        .frame(maxWidth: .infinity)
+                        .confirmDelete(ride, store: store, isPresented: $confirmDelete, onDelete: onDelete)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .refreshable { await store.syncSharing() }
     }
 
     /// One kind of sharing: its name, its state in words, and Share or Unshare.
