@@ -75,21 +75,22 @@ Three, behind a tab bar:
   still have something shared. When there are both, each is a section that folds away
   (tap its header); the first starts open, the second folded. A row is titled by the day and where the
   model heard the ride start and end with the short station names ("Jan 5 · Millbrae → San Jose"; "Jan 5 · Unknown
-  ride" if it named no stop), then the time, length and size (while the recording is on the phone), then what's
+  ride" if it named no stop), then the time and size (while the recording is on the phone), then what's
   shared, in words ("Not Shared", "Shared: Measurements", "Shared: Measurements,
   Recording"), followed by anything under way ("Sharing Recording 43%", "Couldn't share
   Measurements"). Tapping a row opens the ride, titled like the row: over everything one line,
-  its time, duration and car (if typed in, with where in it), then two tabs, opening
+  its time and car (if typed in, with where in it), then two tabs, opening
   on Trip.
   **Trip**: Play back while the recording is on the phone (Stop playback for the ride being
-  played back), then the same stops table as the Measure tab's Trip tab, made from what the
+  played back), then the same stops table as the Measure tab's Trip tab, with only the stops
+  the model found (none of the trip's other stops), made from what the
   ride kept of the model's final belief (its stops, station confidence, and the trip and
   schedule from meta.json's `inferred`; the trip typed in, if any, in place of the inferred
-  one; the trip isn't a button here: it can't be changed). **Settings**: **Phone Data**: Delete Full Recording
-  (with its size, and "Keeps the ride in History"); **Sharing**, a row each for
+  one; the trip isn't a button here: it can't be changed). **Settings**: **Sharing**, a row each for
   Train Measurements and Full Recording with its state in words and Share (asking first, as
   in [accounts-and-uploads.md](accounts-and-uploads.md)) or Unshare (confirmed first; asks
-  for that ride's to be deleted); and, on its own at the bottom, Delete Ride. A ride
+  for that ride's to be deleted); then **Phone Data**: Delete Full Recording
+  (with its size, and "Keeps the ride in History") and Delete Ride. A ride
   that's only shared offers just Unshare. Deleting
   from the phone brings what's shared up to date at once, so the ride shows under "Shared,
   not on this phone" if anything of it is shared. Replay plays a finished recording back through the

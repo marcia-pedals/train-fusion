@@ -512,16 +512,18 @@ private struct RideSheet: View {
                 } footer: {
                     if let problem { Text(problem).foregroundStyle(.red) }
                 }
-                Section("Where in the car") {
+                Section("Level") {
                     Picker("Level", selection: $position) {
                         ForEach(RideInfo.Position.allCases, id: \.self) { Text($0 == .unspecified ? "Unset" : $0.rawValue.capitalized).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
+                }
+                Section("Side") {
                     Picker("Side", selection: $end) {
                         // (shorter than End.label: "Northern side" doesn't fit a segment)
                         ForEach(RideInfo.End.allCases, id: \.self) { end in
-                            Text([.north: "North side", .middle: "Middle", .south: "South side"][end] ?? "Unset").tag(end)
+                            Text([.north: "North", .middle: "Middle", .south: "South"][end] ?? "Unset").tag(end)
                         }
                     }
                     .pickerStyle(.segmented)

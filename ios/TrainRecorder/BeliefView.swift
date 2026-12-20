@@ -420,12 +420,16 @@ struct StopsCard: View {
     let start: Date?
     let tripOverride: Int?
     let onSetTrip: ((Int?) -> Void)?
+    /// Only the stops the model found: no stops still to come, and no "Stop 1" before the
+    /// first (for a finished ride).
+    var observedOnly = false
     @State private var editingTrip = ProcessInfo.processInfo.arguments.contains("-edittrip")  // (for screenshots)
 
     init(stopLog: [Belief.Stop], confidence: Double, second: Int, trip: Belief.Trip,
-         schedule: [(station: String, time: Double)], start: Date?, tripOverride: Int?, onSetTrip: ((Int?) -> Void)?) {
+         schedule: [(station: String, time: Double)], start: Date?, tripOverride: Int?, onSetTrip: ((Int?) -> Void)?,
+         observedOnly: Bool = false) {
         (self.stopLog, self.confidence, self.second, self.trip, self.schedule) = (stopLog, confidence, second, trip, schedule)
-        (self.start, self.tripOverride, self.onSetTrip) = (start, tripOverride, onSetTrip)
+        (self.start, self.tripOverride, self.onSetTrip, self.observedOnly) = (start, tripOverride, onSetTrip, observedOnly)
     }
 
     init(belief: Belief, start: Date?, tripOverride: Int?, onSetTrip: ((Int?) -> Void)?) {
@@ -552,10 +556,10 @@ struct StopsCard: View {
         let schedule = tripOverride.map { Self.scheduled($0, start: start) ?? [] } ?? self.schedule
         let when = Dictionary(schedule.map { ($0.station, $0.time) }, uniquingKeysWith: { a, _ in a })
         var rows: [Row] = stopLog.isEmpty
-            ? [.observed(1, nil)]
+            ? (observedOnly ? [] : [.observed(1, nil)])
             : stopLog.enumerated().map { .observed($0.offset + 1, $0.element) }
         // the trip's stops after the last one seen
-        if let seen = stopLog.last(where: { $0.station.map { when[$0] != nil } ?? false })?.station,
+        if !observedOnly, let seen = stopLog.last(where: { $0.station.map { when[$0] != nil } ?? false })?.station,
            let k = schedule.firstIndex(where: { $0.station == seen }) {
             rows += schedule.indices.dropFirst(k + 1).map { .upcoming($0, schedule[$0].station, schedule[$0].time) }
         }

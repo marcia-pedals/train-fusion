@@ -305,21 +305,11 @@ extension Ride {
 
     var date: Date? { RecordingID.date(id) }
 
-    var duration: String? {
-        guard let started, let ended, stoppedProperly else { return nil }
-        let duration = ended - started
-        return Duration.seconds(duration.rounded()).formatted(.time(pattern: duration >= 3600 ? .hourMinuteSecond : .minuteSecond))
-    }
-
-    /// Time · length · size (while the recording is on the phone), for the row (the date is
-    /// in the title).
+    /// Time · size (while the recording is on the phone), for the row (the date is in the
+    /// title).
     func summary(_ recording: Recording?) -> String {
         var parts = [date.map(Self.timeFormat.string) ?? id]
-        if let duration {
-            parts.append(duration)
-        } else if recording != nil {
-            parts.append("not stopped properly")
-        }
+        if recording != nil, !stoppedProperly { parts.append("not stopped properly") }
         if let recording, !isSample {  // nothing when it isn't on the phone
             parts.append(ByteCountFormatter.string(fromByteCount: recording.bytes, countStyle: .file))
         }
@@ -348,7 +338,7 @@ extension Ride {
         return StopsCard(stopLog: log, confidence: stationConfidence ?? 0,
                          second: ended.map(second) ?? log.last?.stood ?? 0,
                          trip: inferredTrip ?? .missing, schedule: (schedule ?? []).map { ($0.station, $0.time) },
-                         start: start, tripOverride: train?.trip, onSetTrip: nil)
+                         start: start, tripOverride: train?.trip, onSetTrip: nil, observedOnly: true)
     }
 }
 
@@ -408,14 +398,10 @@ struct RideDetail: View {
         }
     }
 
-    /// One line over both tabs: time · duration · the car (the date is in the title).
+    /// One line over both tabs: time · the car (the date is in the title).
     private func header(_ ride: Ride) -> some View {
         var parts = [ride.date.map(Ride.timeFormat.string) ?? ride.id]
-        if let duration = ride.duration {
-            parts.append(duration)
-        } else if store.recordings[id] != nil {
-            parts.append("not stopped properly")
-        }
+        if store.recordings[id] != nil, !ride.stoppedProperly { parts.append("not stopped properly") }
         if let train = ride.trainText { parts.append("Car " + train) }
         return Text(parts.joined(separator: " · "))
             .font(.subheadline.monospacedDigit())
@@ -456,29 +442,29 @@ struct RideDetail: View {
     /// Deleting and sharing.
     private func settings(_ ride: Ride) -> some View {
         List {
-            // freeing space (the ride stays) apart from deleting the ride (at the bottom)
-            if let onDeleteRecording, let recording = store.recordings[id] {
-                Section("Phone Data") {
-                    Button(role: .destructive) { confirmDeleteRecording = true } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Delete Full Recording (\(ByteCountFormatter.string(fromByteCount: recording.bytes, countStyle: .file)))")
-                            Text("Keeps the ride in History").font(.footnote).foregroundStyle(Color(.secondaryLabel))
-                        }
-                    }
-                    .confirmDeleteRecording(ride, isPresented: $confirmDeleteRecording, onDelete: onDeleteRecording)
-                }
-            }
             if !ride.isSample {  // (made up: never shared)
                 Section("Sharing") {
                     sharing(.measurements, status: store.measurementsStatus(ride), onShare: onShareMeasurements)
                     sharing(.recording, status: store.recordingStatus(ride, uploadState), onShare: onShareRecording)
                 }
             }
-            if let onDelete {
-                Section {
-                    Button("Delete Ride", role: .destructive) { confirmDelete = true }
-                        .frame(maxWidth: .infinity)
-                        .confirmDelete(ride, store: store, isPresented: $confirmDelete, onDelete: onDelete)
+            // freeing space (the ride stays), then deleting the whole ride
+            let recording = onDeleteRecording == nil ? nil : store.recordings[id]
+            if recording != nil || onDelete != nil {
+                Section("Phone Data") {
+                    if let onDeleteRecording, let recording {
+                        Button(role: .destructive) { confirmDeleteRecording = true } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Delete Full Recording (\(ByteCountFormatter.string(fromByteCount: recording.bytes, countStyle: .file)))")
+                                Text("Keeps the ride in History").font(.footnote).foregroundStyle(Color(.secondaryLabel))
+                            }
+                        }
+                        .confirmDeleteRecording(ride, isPresented: $confirmDeleteRecording, onDelete: onDeleteRecording)
+                    }
+                    if let onDelete {
+                        Button("Delete Ride", role: .destructive) { confirmDelete = true }
+                            .confirmDelete(ride, store: store, isPresented: $confirmDelete, onDelete: onDelete)
+                    }
                 }
             }
         }
