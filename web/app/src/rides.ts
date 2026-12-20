@@ -11,6 +11,7 @@ import type {
 export type AppRoute =
   | {kind: "rides"}
   | {kind: "admin"}
+  | {kind: "settings"}
   | {kind: "ride"; rideId: string};
 
 const SHORT_STATIONS: Record<string, string> = {
@@ -31,6 +32,7 @@ function safeDecode(segment: string): string {
 export function parseRoute(pathname: string): AppRoute {
   const clean = pathname.replace(/\/+$/, "") || "/";
   if (clean === "/admin") return {kind: "admin"};
+  if (clean === "/settings") return {kind: "settings"};
   const ride = /^\/rides\/([^/]+)$/.exec(clean);
   if (ride) {
     return {kind: "ride", rideId: safeDecode(ride[1])};

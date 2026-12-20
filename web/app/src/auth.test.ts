@@ -46,11 +46,12 @@ describe("sessionHint storage", () => {
       role: "member",
     });
 
-    writeSessionHint({uid: "u1", label: "you@example.com", role: "admin"}, storage);
+    writeSessionHint({uid: "u1", label: "you@example.com", role: "admin", speedUnit: "kmh"}, storage);
     expect(readSessionHint(storage)).toEqual({
       uid: "u1",
       label: "you@example.com",
       role: "admin",
+      speedUnit: "kmh",
     });
 
     clearSessionHint(storage);

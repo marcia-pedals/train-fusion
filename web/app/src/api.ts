@@ -2,10 +2,19 @@
 // by firebase.json in production and proxied by vite.config.ts in local dev).
 
 export type AccountRole = "member" | "admin";
+export type SpeedUnit = "mph" | "kmh";
 
 export interface RegisterResult {
   created: boolean;
   role: AccountRole;
+  speed_unit: SpeedUnit;
+}
+
+export interface AccountProfile {
+  uid: string;
+  email: string | null;
+  role: AccountRole;
+  speed_unit: SpeedUnit;
 }
 
 export interface TrainInfo {
@@ -126,12 +135,37 @@ async function apiFetch<T>(path: string, token: string, init?: RequestInit): Pro
 }
 
 export async function registerAccount(token: string): Promise<RegisterResult> {
-  const data = await apiFetch<{created: boolean; role?: string}>("/v1/account", token, {
-    method: "POST",
-  });
+  const data = await apiFetch<{created: boolean; role?: string; speed_unit?: string}>(
+    "/v1/account",
+    token,
+    {method: "POST"},
+  );
   return {
     created: Boolean(data.created),
     role: data.role === "admin" ? "admin" : "member",
+    speed_unit: data.speed_unit === "kmh" ? "kmh" : "mph",
+  };
+}
+
+export async function updateAccount(
+  token: string,
+  updates: {speed_unit: SpeedUnit},
+): Promise<AccountProfile> {
+  const data = await apiFetch<{
+    uid: string;
+    email: string | null;
+    role?: string;
+    speed_unit?: string;
+  }>("/v1/account", token, {
+    method: "PATCH",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(updates),
+  });
+  return {
+    uid: data.uid,
+    email: data.email ?? null,
+    role: data.role === "admin" ? "admin" : "member",
+    speed_unit: data.speed_unit === "kmh" ? "kmh" : "mph",
   };
 }
 

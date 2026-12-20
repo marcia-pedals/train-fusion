@@ -1,11 +1,13 @@
 import {useEffect, useRef, useState} from "react";
-import type {StopInfo, TrajectoryInfo} from "./api";
+import type {SpeedUnit, StopInfo, TrajectoryInfo} from "./api";
 import {stopLabel} from "./rides";
-
-export type SpeedUnit = "mph" | "km/h";
 
 const MPH_PER_MPS = 2.23693629;
 const KMH_PER_MPS = 3.6;
+
+export function speedUnitLabel(unit: SpeedUnit): string {
+  return unit === "kmh" ? "km/h" : "mph";
+}
 
 export interface StopMarker {
   index: number;
@@ -257,10 +259,16 @@ interface SpeedPlotProps {
   stops: StopInfo[];
   stationConfidence: number | null;
   endedUnixS: number | null;
+  speedUnit: SpeedUnit;
 }
 
-export function SpeedPlot({trajectory, stops, stationConfidence, endedUnixS}: SpeedPlotProps) {
-  const [unit, setUnit] = useState<SpeedUnit>("mph");
+export function SpeedPlot({
+  trajectory,
+  stops,
+  stationConfidence,
+  endedUnixS,
+  speedUnit: unit,
+}: SpeedPlotProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(820);
 
@@ -359,43 +367,28 @@ export function SpeedPlot({trajectory, stops, stationConfidence, endedUnixS}: Sp
 
   const hasDoorOpen = markers.some((m) => m.doorsOpenedUnixS !== null && m.doorsOpenedUnixS >= tMin - 1e-6);
   const hasDoorClose = markers.some((m) => m.doorsClosedUnixS !== null && m.doorsClosedUnixS >= tMin - 1e-6);
+  const unitLabel = speedUnitLabel(unit);
 
   return (
     <section className="detail-section">
-      <div className="plot-toolbar">
-        <div className="plot-legend" aria-label="Plot legend">
-          {hasDoorOpen && (
-            <span className="legend-item">
-              <span className="legend-swatch legend-swatch-open" aria-hidden="true" />
-              Doors opening
-            </span>
-          )}
-          {hasDoorClose && (
-            <span className="legend-item">
-              <span className="legend-swatch legend-swatch-close" aria-hidden="true" />
-              Doors closing
-            </span>
-          )}
+      {(hasDoorOpen || hasDoorClose) && (
+        <div className="plot-toolbar">
+          <div className="plot-legend" aria-label="Plot legend">
+            {hasDoorOpen && (
+              <span className="legend-item">
+                <span className="legend-swatch legend-swatch-open" aria-hidden="true" />
+                Doors opening
+              </span>
+            )}
+            {hasDoorClose && (
+              <span className="legend-item">
+                <span className="legend-swatch legend-swatch-close" aria-hidden="true" />
+                Doors closing
+              </span>
+            )}
+          </div>
         </div>
-        <div className="unit-toggle" role="group" aria-label="Speed units">
-          <button
-            type="button"
-            className={unit === "mph" ? "unit-btn unit-btn-active" : "unit-btn"}
-            aria-pressed={unit === "mph"}
-            onClick={() => setUnit("mph")}
-          >
-            mph
-          </button>
-          <button
-            type="button"
-            className={unit === "km/h" ? "unit-btn unit-btn-active" : "unit-btn"}
-            aria-pressed={unit === "km/h"}
-            onClick={() => setUnit("km/h")}
-          >
-            km/h
-          </button>
-        </div>
-      </div>
+      )}
 
       <div className="plot-wrap" ref={wrapRef}>
         <svg
@@ -404,7 +397,7 @@ export function SpeedPlot({trajectory, stops, stationConfidence, endedUnixS}: Sp
           height={svgHeight}
           viewBox={`0 0 ${svgWidth} ${svgHeight}`}
           role="img"
-          aria-label={`Speed versus time in ${unit}, peak ${Math.round(maxSpeed)} ${unit}, with ${markers.length} stop markers`}
+          aria-label={`Speed versus time in ${unitLabel}, peak ${Math.round(maxSpeed)} ${unitLabel}, with ${markers.length} stop markers`}
         >
           {/* Horizontal Y-axis gridlines & labels */}
           {yTicks.map((v) => {
@@ -437,7 +430,7 @@ export function SpeedPlot({trajectory, stops, stationConfidence, endedUnixS}: Sp
             textAnchor="end"
             className="plot-unit-label"
           >
-            {unit}
+            {unitLabel}
           </text>
 
           {/* Stop bands, door-open / door-close vertical lines, and station labels */}

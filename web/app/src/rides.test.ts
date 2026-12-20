@@ -220,10 +220,12 @@ describe("formatting", () => {
 });
 
 describe("routing", () => {
-  it("parses rides, admin, and opaque ride detail routes", () => {
+  it("parses rides, admin, settings, and opaque ride detail routes", () => {
     expect(parseRoute("/")).toEqual({kind: "rides"});
     expect(parseRoute("/admin")).toEqual({kind: "admin"});
     expect(parseRoute("/admin/")).toEqual({kind: "admin"});
+    expect(parseRoute("/settings")).toEqual({kind: "settings"});
+    expect(parseRoute("/settings/")).toEqual({kind: "settings"});
     expect(parseRoute("/rides/opaque-ride-id")).toEqual({
       kind: "ride",
       rideId: "opaque-ride-id",

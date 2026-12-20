@@ -1,4 +1,5 @@
 import type {MouseEvent} from "react";
+import type {SpeedUnit} from "./api";
 import {SpeedPlot} from "./SpeedPlot";
 import {
   type RideDetail,
@@ -13,6 +14,7 @@ interface RideDetailViewProps {
   loading: boolean;
   error: string | null;
   notFound: boolean;
+  speedUnit: SpeedUnit;
   backHref: string;
   backLabel: string;
   onNavigateBack: (e: MouseEvent<HTMLAnchorElement>) => void;
@@ -23,6 +25,7 @@ export function RideDetailView({
   loading,
   error,
   notFound,
+  speedUnit,
   backHref,
   backLabel,
   onNavigateBack,
@@ -70,6 +73,7 @@ export function RideDetailView({
                 stops={ride.stops}
                 stationConfidence={ride.stationConfidence}
                 endedUnixS={ride.endedUnixS}
+                speedUnit={speedUnit}
               />
 
               <TripTable ride={ride} />

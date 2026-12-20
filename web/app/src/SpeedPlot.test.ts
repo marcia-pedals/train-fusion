@@ -7,12 +7,15 @@ import {
   niceSpeedAxis,
   niceTimeTicks,
   sliceTrajectoryFrom,
+  speedUnitLabel,
 } from "./SpeedPlot";
 
 describe("SpeedPlot helpers", () => {
   it("converts speed to mph and km/h", () => {
-    expect(convertSpeed(10, "km/h")).toBeCloseTo(36, 5);
+    expect(convertSpeed(10, "kmh")).toBeCloseTo(36, 5);
     expect(convertSpeed(10, "mph")).toBeCloseTo(22.3694, 3);
+    expect(speedUnitLabel("mph")).toBe("mph");
+    expect(speedUnitLabel("kmh")).toBe("km/h");
   });
 
   it("finds the earliest detected door chime across stops", () => {
@@ -44,14 +47,14 @@ describe("SpeedPlot helpers", () => {
     };
 
     // tMin between sample 1 (t=1010, v=10 m/s) and sample 2 (t=1020, v=20 m/s) -> 15 m/s = 54 km/h
-    const sliced = sliceTrajectoryFrom(trajectory, "km/h", 1015);
+    const sliced = sliceTrajectoryFrom(trajectory, "kmh", 1015);
     expect(sliced.map((p) => p.t)).toEqual([1015, 1020, 1030, 1040]);
     expect(sliced[0].speed).toBeCloseTo(54, 5);
     expect(sliced[1].speed).toBeCloseTo(72, 5);
     expect(sliced[3].speed).toBeCloseTo(0, 5);
 
     // tMin before trajectory start keeps all samples
-    const all = sliceTrajectoryFrom(trajectory, "km/h", 950);
+    const all = sliceTrajectoryFrom(trajectory, "kmh", 950);
     expect(all).toHaveLength(5);
     expect(all[0].t).toBe(1000);
   });

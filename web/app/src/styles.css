@@ -332,12 +332,23 @@ body {
   overflow-y: auto;
   border-right: 1px solid var(--border);
   background: var(--chrome);
+  display: flex;
+  flex-direction: column;
 }
 
 .nav-list {
   list-style: none;
   margin: 0;
   padding: 10px 0;
+}
+
+.nav-list-main {
+  flex: 1;
+}
+
+.nav-list-bottom {
+  border-top: 1px solid var(--border);
+  padding: 8px 0;
 }
 
 .nav-item {
@@ -785,6 +796,31 @@ body {
   visibility: hidden;
 }
 
+/* ------------------------------------------------------------------ settings */
+
+.settings-list {
+  max-width: 560px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 12px;
+}
+
+.settings-row + .settings-row {
+  border-top: 1px solid var(--border-light);
+}
+
+.settings-name {
+  font-weight: 600;
+  color: var(--ink);
+}
+
 /* ------------------------------------------------------------------ footer */
 
 .foot {
@@ -830,10 +866,18 @@ body {
     overflow-y: visible;
     border-right: 0;
     border-bottom: 1px solid var(--border);
+    flex-direction: row;
+    align-items: stretch;
   }
 
   .nav-list {
     display: flex;
+    padding: 0;
+  }
+
+  .nav-list-bottom {
+    border-top: 0;
+    margin-left: auto;
     padding: 0;
   }
 
