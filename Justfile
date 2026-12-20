@@ -81,10 +81,10 @@ ios-config:
         > ios/Config.xcconfig
     echo "wrote ios/Config.xcconfig (API at $host, privacy policy at https://$site/privacy)"
 
-# the API on this machine with in-memory fakes and a local bucket (backend/dev.py), for the
+# the API on this machine with in-memory fakes and a local bucket (backend/cmd/dev), for the
 # app in the simulator: launch it with `-TRBackendURL http://127.0.0.1:8090`
 api-dev *args:
-    python backend/dev.py {{args}}
+    cd backend && go run ./cmd/dev {{args}}
 
 # build backend/ with Cloud Build and deploy it to the Cloud Run service `api` (infra/api.tf)
 api-deploy:
@@ -133,18 +133,18 @@ web-deploy: web-config
         npx --yes firebase-tools deploy --only hosting
     fi
 
-# backend/admin.py: what people asked to have deleted, in the bucket and Firestore
+# backend/cmd/admin: what people asked to have deleted, in the bucket and Firestore
 # list pending deletion requests, then delete all of it if you type "delete"
 deletions:
-    python backend/admin.py deletions
+    cd backend && go run ./cmd/admin deletions
 
 # refuse an account: disable it in Identity Platform and mark it blocked in the API
 block-account uid:
-    python backend/admin.py block {{uid}}
+    cd backend && go run ./cmd/admin block {{uid}}
 
 # set an account's role (`member` or `admin`); account may be a uid or email address
 set-role account role:
-    python backend/admin.py set-role {{account}} {{role}}
+    cd backend && go run ./cmd/admin set-role {{account}} {{role}}
 
 # phone recordings: download new ones from the bucket's raw/, sync labels/ both ways, in
 # ~/data/train-fusion/recordings, shared by every worktree (phone-sensor-fusion/common/sync.py);
@@ -191,4 +191,4 @@ psf-view host="":
 test:
     python -m pytest -q tests
     cd phone-sensor-fusion && python -m pytest -q tests
-    python -m pytest -q backend/tests
+    cd backend && go test ./...
