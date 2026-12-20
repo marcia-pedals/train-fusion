@@ -12,8 +12,22 @@ import {
   signInWithPopup,
   signOut as firebaseSignOut,
 } from "firebase/auth";
+import type {AccountRole} from "./api";
 
 const PENDING_EMAIL_KEY = "trainfusion.pendingEmail";
+const SESSION_HINT_KEY = "trainfusion.sessionHint";
+
+export interface SessionHint {
+  uid: string;
+  label: string;
+  role: AccountRole;
+}
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
 
 const apiKey = (import.meta.env.VITE_FIREBASE_API_KEY ?? "").trim();
 const projectId = (import.meta.env.VITE_FIREBASE_PROJECT_ID ?? "train-fusion").trim();
@@ -40,11 +54,15 @@ export function subscribeAuth(callback: (user: User | null) => void): () => void
   return onAuthStateChanged(auth, callback);
 }
 
-export function providerLabel(user: User): string {
+export function providerLabel(user: Pick<User, "providerData">): string {
   const id = user.providerData[0]?.providerId;
   if (id === "apple.com") return "Apple";
   if (id === "google.com") return "Google";
   return "email link";
+}
+
+export function userLabel(user: Pick<User, "email" | "providerData">): string {
+  return user.email ?? `Signed in with ${providerLabel(user)}`;
 }
 
 export async function signInWithApple(): Promise<User | null> {
@@ -109,8 +127,61 @@ export async function completeEmailLink(rawEmail: string, href: string): Promise
 }
 
 export async function signOut(): Promise<void> {
+  clearSessionHint();
   if (!auth) return;
   await firebaseSignOut(auth);
+}
+
+function defaultStorage(): StorageLike | null {
+  try {
+    return typeof window !== "undefined" ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readSessionHint(storage: StorageLike | null = defaultStorage()): SessionHint | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(SESSION_HINT_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const {uid, label, role} = parsed as Record<string, unknown>;
+    if (
+      typeof uid !== "string" ||
+      uid.length === 0 ||
+      typeof label !== "string" ||
+      label.length === 0 ||
+      (role !== "member" && role !== "admin")
+    ) {
+      return null;
+    }
+    return {uid, label, role};
+  } catch {
+    return null;
+  }
+}
+
+export function writeSessionHint(
+  hint: SessionHint,
+  storage: StorageLike | null = defaultStorage(),
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(SESSION_HINT_KEY, JSON.stringify(hint));
+  } catch {
+    // storage may be unavailable (e.g. private browsing restrictions)
+  }
+}
+
+export function clearSessionHint(storage: StorageLike | null = defaultStorage()): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(SESSION_HINT_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 export function readPendingEmail(): string | null {

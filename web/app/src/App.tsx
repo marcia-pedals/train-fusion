@@ -9,16 +9,20 @@ import {
   registerAccount,
 } from "./api";
 import {
+  type SessionHint,
   authConfigured,
+  clearSessionHint,
   completeEmailLink,
   isEmailLinkUrl,
-  providerLabel,
   readPendingEmail,
+  readSessionHint,
   sendEmailLink,
   signInWithApple,
   signInWithGoogle,
   signOut,
   subscribeAuth,
+  userLabel,
+  writeSessionHint,
 } from "./auth";
 import {
   type AdminRideItem,
@@ -62,7 +66,10 @@ async function withFreshToken<T>(user: User, run: (token: string) => Promise<T>)
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
-  const [role, setRole] = useState<AccountRole>("member");
+  const [sessionHint, setSessionHint] = useState<SessionHint | null>(() =>
+    authConfigured ? readSessionHint() : null,
+  );
+  const [confirmedRole, setConfirmedRole] = useState<AccountRole | null>(null);
   const [page, setPage] = useState<SignedInPage>(() => pageFromPath(window.location.pathname));
   const [authReady, setAuthReady] = useState(!authConfigured);
   const [signInOpen, setSignInOpen] = useState(false);
@@ -75,15 +82,16 @@ export function App() {
   const [confirmEmailInput, setConfirmEmailInput] = useState("");
 
   const [rides, setRides] = useState<RideItem[] | null>(null);
-  const [ridesLoading, setRidesLoading] = useState(false);
   const [ridesError, setRidesError] = useState<string | null>(null);
 
   const [adminRides, setAdminRides] = useState<AdminRideItem[] | null>(null);
-  const [adminLoading, setAdminLoading] = useState(false);
   const [adminError, setAdminError] = useState<string | null>(null);
 
   const authBusy = busyProvider !== null;
-  const activePage: SignedInPage = role === "admin" && page === "admin" ? "admin" : "rides";
+  const signedIn = user !== null || (!authReady && sessionHint !== null);
+  const accountLabel = user ? userLabel(user) : (sessionHint?.label ?? "");
+  const displayRole: AccountRole = confirmedRole ?? sessionHint?.role ?? "member";
+  const activePage: SignedInPage = displayRole === "admin" && page === "admin" ? "admin" : "rides";
 
   useEffect(() => {
     function onPopState() {
@@ -99,8 +107,18 @@ export function App() {
       setAuthReady(true);
       if (nextUser) {
         setSignInOpen(false);
+        const prev = readSessionHint();
+        const nextHint: SessionHint = {
+          uid: nextUser.uid,
+          label: userLabel(nextUser),
+          role: prev?.uid === nextUser.uid ? prev.role : "member",
+        };
+        writeSessionHint(nextHint);
+        setSessionHint(nextHint);
       } else {
-        setRole("member");
+        clearSessionHint();
+        setSessionHint(null);
+        setConfirmedRole(null);
         setPage("rides");
         setRides(null);
         setRidesError(null);
@@ -150,22 +168,33 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [signInOpen]);
 
-  const loadAccountAndRides = useCallback(async (currentUser: User) => {
-    setRidesLoading(true);
+  const loadAccountAndRides = useCallback(async (currentUser: User, isCancelled: () => boolean) => {
     setRidesError(null);
+    setAdminError(null);
     try {
       const account = await withFreshToken(currentUser, (token) => registerAccount(token));
-      setRole(account.role);
+      if (isCancelled()) return;
+      setConfirmedRole(account.role);
+      const nextHint: SessionHint = {
+        uid: currentUser.uid,
+        label: userLabel(currentUser),
+        role: account.role,
+      };
+      writeSessionHint(nextHint);
+      setSessionHint(nextHint);
     } catch (err) {
+      if (isCancelled()) return;
       if (err instanceof ApiError && (err.status === 403 || err.status === 429 || err.status === 401)) {
         setAuthError(err.message);
         setSignInOpen(true);
+        setSessionHint(null);
+        setConfirmedRole(null);
         await signOut();
-        setRidesLoading(false);
         return;
       }
-      setRidesError(err instanceof Error ? err.message : "Couldn't reach the server.");
-      setRidesLoading(false);
+      const msg = err instanceof Error ? err.message : "Couldn't reach the server.";
+      setRidesError(msg);
+      setAdminError(msg);
       return;
     }
 
@@ -173,42 +202,51 @@ export function App() {
       const [measurements, uploads] = await withFreshToken(currentUser, (token) =>
         Promise.all([listMeasurements(token), listUploads(token)]),
       );
+      if (isCancelled()) return;
       setRides(mergeRides(measurements, uploads));
     } catch (err) {
+      if (isCancelled()) return;
       if (err instanceof ApiError && (err.status === 403 || err.status === 401)) {
         setAuthError(err.message);
         setSignInOpen(true);
+        setSessionHint(null);
+        setConfirmedRole(null);
         await signOut();
         return;
       }
       setRidesError(err instanceof Error ? err.message : "Couldn't load your rides.");
-    } finally {
-      setRidesLoading(false);
     }
   }, []);
 
   useEffect(() => {
     if (!user) return;
-    void loadAccountAndRides(user);
+    let cancelled = false;
+    void loadAccountAndRides(user, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
   }, [user, loadAccountAndRides]);
 
-  const loadAdminRides = useCallback(async (currentUser: User) => {
-    setAdminLoading(true);
+  const loadAdminRides = useCallback(async (currentUser: User, isCancelled: () => boolean) => {
     setAdminError(null);
     try {
       const data = await withFreshToken(currentUser, (token) => listAdminRides(token));
+      if (isCancelled()) return;
       setAdminRides(mergeAdminRides(data.measurements, data.uploads));
     } catch (err) {
+      if (isCancelled()) return;
       setAdminError(err instanceof Error ? err.message : "Couldn't load all rides.");
-    } finally {
-      setAdminLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (!user || role !== "admin" || activePage !== "admin") return;
-    void loadAdminRides(user);
-  }, [user, role, activePage, loadAdminRides]);
+    if (!user || confirmedRole !== "admin" || activePage !== "admin") return;
+    let cancelled = false;
+    void loadAdminRides(user, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [user, confirmedRole, activePage, loadAdminRides]);
 
   function navigate(next: SignedInPage, e: MouseEvent<HTMLAnchorElement>) {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -276,6 +314,9 @@ export function App() {
   async function handleSignOut() {
     setAuthError(null);
     setAuthNotice(null);
+    clearSessionHint();
+    setSessionHint(null);
+    setConfirmedRole(null);
     if (window.location.pathname !== "/") {
       window.history.replaceState(null, "", "/");
     }
@@ -290,18 +331,16 @@ export function App() {
             className="brand"
             href="/"
             onClick={(e) => {
-              if (user) navigate("rides", e);
+              if (signedIn) navigate("rides", e);
             }}
           >
             <span className="brand-name">TRAIN FUSION</span>
           </a>
 
           <nav className="utility-nav" aria-label="Account">
-            {user ? (
+            {signedIn ? (
               <>
-                <span className="utility-who">
-                  {user.email ?? `Signed in with ${providerLabel(user)}`}
-                </span>
+                <span className="utility-who">{accountLabel}</span>
                 <span className="utility-sep" aria-hidden="true">|</span>
                 <button type="button" className="utility-link" onClick={handleSignOut}>
                   Sign Out
@@ -319,7 +358,7 @@ export function App() {
       <div className="workspace">
         <nav className="rail" aria-label="Navigation">
           <ul className="nav-list">
-            {!user ? (
+            {!signedIn ? (
               <li>
                 <a className="nav-item nav-item-active" href="/" aria-current="page">
                   Introduction
@@ -337,7 +376,7 @@ export function App() {
                     Your Rides
                   </a>
                 </li>
-                {role === "admin" && (
+                {displayRole === "admin" && (
                   <li>
                     <a
                       className={activePage === "admin" ? "nav-item nav-item-active" : "nav-item"}
@@ -356,7 +395,7 @@ export function App() {
 
         <div className="content-scroll">
           <main className="content-main">
-            {!user ? (
+            {!signedIn ? (
               <section className="home">
                 <p className="home-text">Feel the train.</p>
               </section>
@@ -377,7 +416,7 @@ export function App() {
                   <div className="notice notice-error" role="alert">{adminError}</div>
                 )}
 
-                {adminLoading && adminRides === null ? (
+                {adminRides === null && !adminError ? (
                   <p className="status-msg">Loading rides…</p>
                 ) : adminRides !== null && adminRides.length === 0 ? (
                   <div className="empty-box">
@@ -424,7 +463,7 @@ export function App() {
                   <div className="notice notice-error" role="alert">{ridesError}</div>
                 )}
 
-                {ridesLoading && rides === null ? (
+                {rides === null && !ridesError ? (
                   <p className="status-msg">Loading rides…</p>
                 ) : rides !== null && rides.length === 0 ? (
                   <div className="empty-box">
@@ -466,7 +505,7 @@ export function App() {
         </div>
       </div>
 
-      {signInOpen && !user && (
+      {signInOpen && !signedIn && (
         <div
           className="modal-backdrop"
           onClick={(e) => {
