@@ -819,6 +819,9 @@ func (s *server) registeredUser(ctx context.Context, claims map[string]any) (str
 			Message: "This account isn't registered. Sign in again.",
 		}
 	}
+	if user["deleted_at"] != nil {
+		return "", nil, errUnauthenticated("This account has been deleted.")
+	}
 	if asBool(user["blocked"]) {
 		return "", nil, &apiError{
 			Status:  http.StatusForbidden,
@@ -1004,6 +1007,9 @@ func (s *server) registerAccount(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if existing != nil {
+		if existing["deleted_at"] != nil {
+			return errUnauthenticated("This account has been deleted.")
+		}
 		if asBool(existing["blocked"]) {
 			return &apiError{Status: http.StatusForbidden, Code: "blocked", Message: "This account has been blocked."}
 		}
@@ -1015,6 +1021,22 @@ func (s *server) registerAccount(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 
+	// Only allow accounts whose sign-in proved the email belongs to them (email link,
+	// Google, Apple). Password sign-up, which Identity Platform's email provider also
+	// accepts, takes any unverified address; delete that rogue user without consuming
+	// the daily signup quota.
+	email, _ := claims["email"].(string)
+	if email == "" || claims["email_verified"] != true {
+		if delErr := s.deps.Identity.DeleteUser(r.Context(), uid); delErr != nil {
+			log.Printf("couldn't delete the identity user of an unverified signup: %v", delErr)
+		}
+		return &apiError{
+			Status:  http.StatusForbidden,
+			Code:    "email_not_verified",
+			Message: "A verified email address is required. Sign in with Apple, Google, or an emailed sign-in link.",
+		}
+	}
+
 	now := s.deps.now()
 	var outcome, role, speedUnit string
 	err = s.deps.Docs.RunTransaction(r.Context(), func(ctx context.Context, tx Tx) error {
@@ -1023,6 +1045,10 @@ func (s *server) registerAccount(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if user != nil {
+			if user["deleted_at"] != nil {
+				outcome = "deleted"
+				return nil
+			}
 			if asBool(user["blocked"]) {
 				outcome, role, speedUnit = "blocked", RoleOf(user), SpeedUnitOf(user)
 				return nil
@@ -1042,13 +1068,6 @@ func (s *server) registerAccount(w http.ResponseWriter, r *http.Request) error {
 		if int(n) >= s.deps.Settings.SignupsPerDay {
 			outcome, role, speedUnit = "full", "member", "mph"
 			return nil
-		}
-		// Only an email the sign-in proved belongs to the person (email link, Google,
-		// Apple): password sign-up, which the email provider also allows, takes any
-		// address unverified, and the admin views show this one next to what was shared.
-		var email any
-		if e, ok := claims["email"].(string); ok && e != "" && claims["email_verified"] == true {
-			email = e
 		}
 		if err := tx.Set("users/"+uid, map[string]any{
 			"created_at": now,
@@ -1070,6 +1089,8 @@ func (s *server) registerAccount(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	switch outcome {
+	case "deleted":
+		return errUnauthenticated("This account has been deleted.")
 	case "blocked":
 		return &apiError{Status: http.StatusForbidden, Code: "blocked", Message: "This account has been blocked."}
 	case "exists":
@@ -1114,7 +1135,14 @@ func (s *server) deleteAccount(w http.ResponseWriter, r *http.Request) error {
 	if err := s.deps.Identity.DeleteUser(ctx, uid); err != nil {
 		return err
 	}
-	if err := s.deps.Docs.Delete(ctx, "users/"+uid); err != nil {
+	// Replace the user doc with a tombstone (email stripped) rather than deleting it,
+	// so an unexpired ID token cannot resurrect the account or burn the daily signup
+	// quota via POST /v1/account.
+	if err := s.deps.Docs.Set(ctx, "users/"+uid, map[string]any{
+		"deleted_at": s.deps.now(),
+		"email":      nil,
+		"blocked":    false,
+	}); err != nil {
 		return err
 	}
 	log.Printf("deleted an account (%d measurements, %d uploads to delete)", len(mIDs), len(uIDs))

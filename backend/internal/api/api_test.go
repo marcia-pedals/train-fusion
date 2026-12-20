@@ -232,19 +232,34 @@ func TestAccountLifecycleAndLimits(t *testing.T) {
 		t.Fatalf("expected 400, got %d", rr.Code)
 	}
 
-	// only a verified email is stored
+	// verified email is required to register; unverified or missing-email signups are
+	// rejected, deleted from Identity Platform, and do not consume the signup quota
 	if doc, _ := e.docs.Get(context.Background(), "users/u1"); doc["email"] != "u1@example.com" {
 		t.Fatalf("verified email: %v", doc["email"])
 	}
-	req := httptest.NewRequest("POST", "/v1/account", nil)
-	req.Header.Set("Authorization", "Bearer token:u9:victim@example.com:unverified")
-	rr = httptest.NewRecorder()
-	e.handler.ServeHTTP(rr, req)
-	if rr.Code != 201 {
-		t.Fatalf("unverified register: %d %s", rr.Code, rr.Body.String())
+	for _, tc := range []struct {
+		uid   string
+		token string
+	}{
+		{"u9", "token:u9:victim@example.com:unverified"},
+		{"u10", "token:u10"},
+	} {
+		req := httptest.NewRequest("POST", "/v1/account", nil)
+		req.Header.Set("Authorization", "Bearer "+tc.token)
+		rr = httptest.NewRecorder()
+		e.handler.ServeHTTP(rr, req)
+		if rr.Code != 403 || decodeJSON(t, rr)["error"] != "email_not_verified" {
+			t.Fatalf("%s expected 403 email_not_verified, got %d %s", tc.uid, rr.Code, rr.Body.String())
+		}
+		if doc, _ := e.docs.Get(context.Background(), "users/"+tc.uid); doc != nil {
+			t.Fatalf("%s should not be created: %v", tc.uid, doc)
+		}
 	}
-	if doc, _ := e.docs.Get(context.Background(), "users/u9"); doc == nil || doc["email"] != nil {
-		t.Fatalf("unverified email should not be stored: %v", doc)
+	if len(e.identity.Deleted) != 2 || e.identity.Deleted[0] != "u9" || e.identity.Deleted[1] != "u10" {
+		t.Fatalf("expected unverified users deleted from identity, got %v", e.identity.Deleted)
+	}
+	if c, _ := e.docs.Get(context.Background(), "counters/signups-"+dayUTC(e.clock)); c["count"] != int64(1) {
+		t.Fatalf("unverified signups should not increment signup counter: %v", c)
 	}
 
 	// legacy doc without role or speed_unit defaults to member / mph
@@ -515,13 +530,30 @@ func TestUploadsClaimRidesAdminAndDeletions(t *testing.T) {
 		t.Fatalf("expected 403, got %d", rr.Code)
 	}
 
-	// account delete marks measurements and uploads
+	// account delete marks measurements and uploads, tombstones users/u1, and blocks
+	// stale ID tokens from resurrecting the account or burning the signup quota
+	signupsBefore, _ := e.docs.Get(context.Background(), "counters/signups-"+dayUTC(e.clock))
 	rr = e.do("DELETE", "/v1/account", "u1", "", nil)
 	if rr.Code != 200 {
 		t.Fatalf("delete account: %d %s", rr.Code, rr.Body.String())
 	}
 	if m := decodeJSON(t, rr); m["measurements_pending_deletion"] != float64(1) || m["uploads_pending_deletion"] != float64(1) {
 		t.Fatalf("delete counts: %v", m)
+	}
+	if doc, _ := e.docs.Get(context.Background(), "users/u1"); doc == nil || doc["deleted_at"] == nil || doc["email"] != nil {
+		t.Fatalf("expected tombstone with email cleared, got %v", doc)
+	}
+	for _, tc := range [][2]string{
+		{"GET", "/v1/account"},
+		{"POST", "/v1/account"},
+		{"DELETE", "/v1/account"},
+	} {
+		if rr := e.do(tc[0], tc[1], "u1", "", nil); rr.Code != 401 || decodeJSON(t, rr)["error"] != "unauthenticated" {
+			t.Fatalf("stale token %v after delete: expected 401 unauthenticated, got %d %s", tc, rr.Code, rr.Body.String())
+		}
+	}
+	if signupsAfter, _ := e.docs.Get(context.Background(), "counters/signups-"+dayUTC(e.clock)); signupsAfter["count"] != signupsBefore["count"] {
+		t.Fatalf("replaying POST /v1/account on deleted account must not increment signup counter: before=%v after=%v", signupsBefore, signupsAfter)
 	}
 	// undo_deletion re-shares unmarked
 	if rr := e.putMeasurement("", testDevice, testRec, nil); rr.Code != 409 {

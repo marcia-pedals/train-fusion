@@ -277,4 +277,23 @@ func TestSetRoleAndBlock(t *testing.T) {
 	if doc, _ := d.Get(ctx, "users/u1"); doc["blocked"] != true {
 		t.Fatalf("expected blocked=true")
 	}
+
+	// tombstoned account: SetRole refuses it, and BuildPlan displays "(account deleted)"
+	_ = d.Set(ctx, "users/u2", map[string]any{"deleted_at": testNow, "email": nil, "blocked": false})
+	if _, err := SetRole(ctx, d, "u2", "admin"); err == nil {
+		t.Fatalf("SetRole should refuse deleted account")
+	}
+	_ = d.Set(ctx, "deletion_requests/rd", map[string]any{
+		"requested_at":    testNow.Add(-48 * time.Hour),
+		"reason":          "account_deleted",
+		"uid":             "u2",
+		"device_hash":     nil,
+		"upload_ids":      []string{},
+		"measurement_ids": []string{},
+		"done_at":         nil,
+	})
+	plan, err := BuildPlan(ctx, d, testNow)
+	if err != nil || len(plan.Groups) != 1 || plan.Groups[0].Who != "account u2 (account deleted)" {
+		t.Fatalf("tombstone who: err=%v groups=%+v", err, plan.Groups)
+	}
 }
