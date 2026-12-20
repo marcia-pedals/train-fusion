@@ -9,7 +9,7 @@ from __future__ import annotations
 import threading
 import time
 from datetime import timedelta
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, Sequence, TypeVar
 
 from .ports import InvalidToken
 
@@ -63,12 +63,15 @@ class FirestoreDocs:
         _, ref = self.client.collection(collection).add(data)
         return ref.id
 
-    def query(self, collection: str, field: str | None = None, value: Any = None) -> list[tuple[str, dict]]:
+    def query(self, collection: str, field: str | None = None, value: Any = None,
+              select: Sequence[str] | None = None) -> list[tuple[str, dict]]:
         q = self.client.collection(collection)
         if field is not None:
             from google.cloud.firestore_v1.base_query import FieldFilter
 
             q = q.where(filter=FieldFilter(field, "==", value))
+        if select is not None:
+            q = q.select(list(select))
         return [(s.id, s.to_dict()) for s in q.stream()]
 
     def run_transaction(self, fn: Callable[[_FirestoreTx], T]) -> T:

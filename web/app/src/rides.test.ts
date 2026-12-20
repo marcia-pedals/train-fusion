@@ -88,6 +88,27 @@ describe("mergeRides", () => {
     expect(rides[0].recordingStatus).toBe("pending");
   });
 
+  it("handles summary measurements without app_version or stop timestamps", () => {
+    const summary: MeasurementRecord = {
+      id: "20000102T150000Z",
+      started_unix_s: 946825200,
+      ended_unix_s: 946827005,
+      train: {trip_number: 101, car_number: 300, car_position: "upper"},
+      direction: "southbound",
+      station_confidence: 0.98,
+      stops: [
+        {station: "San Francisco 4th & King Street"},
+        {station: "San Jose Diridon"},
+      ],
+      linked: true,
+      shared_at_unix_s: 946827100,
+      deletion_requested: false,
+    };
+    const [ride] = mergeRides([summary], []);
+    expect(rideTitle(ride)).toBe("San Francisco → San Jose");
+    expect(ride.stops).toHaveLength(2);
+  });
+
   it("prefers complete upload over an earlier pending attempt", () => {
     const rides = mergeRides([], [
       makeUpload({upload_id: "20000102T150000Z-11111111", status: "pending"}),

@@ -125,6 +125,11 @@ Auth: device secret and/or account. This device's and the account's:
 `200 {"measurements": [{"id": "...", ...the body as stored..., "linked": bool,
 "shared_at_unix_s": ..., "deletion_requested": bool}]}`, newest first.
 
+Query: `summary=true` projects only the table metadata from Firestore (`started_unix_s`,
+`ended_unix_s`, `train`, `direction`, `station_confidence`, station-only `stops`,
+`linked`, `shared_at_unix_s`, `deletion_requested`), omitting `trajectory`, `app_version`,
+`model_hash`, posterior fields, and stop timestamps.
+
 ### `POST /v1/measurements/deletion-request`
 
 Auth: device secret and/or account. Marks every measurement put from this device or linked
@@ -214,6 +219,9 @@ Auth: account with role `admin` (non-admin: `403 forbidden`). Lists all measurem
 uploads across every account and device, newest first:
 
 `200 {"measurements": [...as GET /v1/measurements, plus "uid", "email", "device_id"...], "uploads": [...as GET /v1/uploads, plus "uid", "email", "device_id"...]}`
+
+Query: `summary=true` projects only measurement summary metadata (as in
+`GET /v1/measurements?summary=true`, plus `"uid"`, `"email"`, `"device_id"`).
 
 `device_id` is the first 16 hex characters of `device_hash` (matching measurement document ids).
 

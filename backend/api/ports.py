@@ -12,7 +12,7 @@ import copy
 import threading
 import uuid
 from datetime import timedelta
-from typing import Any, Callable, Protocol, TypeVar
+from typing import Any, Callable, Protocol, Sequence, TypeVar
 from urllib.parse import quote
 
 T = TypeVar("T")
@@ -31,8 +31,10 @@ class Docs(Protocol):
     def update(self, path: str, fields: dict) -> None: ...  # the document must exist
     def delete(self, path: str) -> None: ...
     def add(self, collection: str, data: dict) -> str: ...  # a new document with an auto id
-    # (id, data) of every document in the collection, or those whose `field` equals `value`
-    def query(self, collection: str, field: str | None = None, value: Any = None) -> list[tuple[str, dict]]: ...
+    # (id, data) of every document in the collection, or those whose `field` equals `value`;
+    # when `select` is given, only those top-level fields are returned (Firestore projection)
+    def query(self, collection: str, field: str | None = None, value: Any = None,
+              select: Sequence[str] | None = None) -> list[tuple[str, dict]]: ...
     # runs fn in a transaction (retried on contention) and returns what it returns
     def run_transaction(self, fn: Callable[[Tx], T]) -> T: ...
 
@@ -84,15 +86,23 @@ class MemoryDocs:
         self.set(f"{collection}/{doc_id}", data)
         return doc_id
 
-    def query(self, collection: str, field: str | None = None, value: Any = None) -> list[tuple[str, dict]]:
+    def query(self, collection: str, field: str | None = None, value: Any = None,
+              select: Sequence[str] | None = None) -> list[tuple[str, dict]]:
         prefix = collection + "/"
+        fields = set(select) if select is not None else None
         with self._lock:
-            return [
-                (path[len(prefix):], copy.deepcopy(d))
-                for path, d in self.data.items()
-                if path.startswith(prefix) and "/" not in path[len(prefix):]
-                and (field is None or d.get(field) == value)
-            ]
+            out: list[tuple[str, dict]] = []
+            for path, d in self.data.items():
+                if not (path.startswith(prefix) and "/" not in path[len(prefix):]):
+                    continue
+                if field is not None and d.get(field) != value:
+                    continue
+                if fields is not None:
+                    projected = {k: copy.deepcopy(v) for k, v in d.items() if k in fields}
+                else:
+                    projected = copy.deepcopy(d)
+                out.append((path[len(prefix):], projected))
+            return out
 
     def run_transaction(self, fn: Callable[[Tx], T]) -> T:
         with self._lock:
