@@ -12,6 +12,7 @@ export interface TrainInfo {
   trip_number: number | null;
   car_number: number | null;
   car_position: "unspecified" | "upper" | "lower" | "vestibule";
+  car_end?: "unspecified" | "north" | "middle" | "south";
 }
 
 export interface StopInfo {
@@ -31,6 +32,7 @@ export interface TrajectoryInfo {
 
 export interface MeasurementRecord {
   id: string;
+  ride_id: string;
   started_unix_s: number;
   ended_unix_s: number | null;
   app_version?: string;
@@ -51,6 +53,7 @@ export interface MeasurementRecord {
 export interface UploadRecord {
   upload_id: string;
   recording_id: string;
+  ride_id: string;
   status: "pending" | "complete";
   linked: boolean;
   created_unix_s: number;
@@ -65,6 +68,11 @@ export interface OwnerFields {
 
 export type AdminMeasurementRecord = MeasurementRecord & OwnerFields;
 export type AdminUploadRecord = UploadRecord & OwnerFields;
+
+export interface RideDetailResponse {
+  measurements: (MeasurementRecord | AdminMeasurementRecord)[];
+  uploads: (UploadRecord | AdminUploadRecord)[];
+}
 
 export interface AdminRidesResponse {
   measurements: AdminMeasurementRecord[];
@@ -139,6 +147,10 @@ export async function listMeasurements(
 export async function listUploads(token: string): Promise<UploadRecord[]> {
   const data = await apiFetch<{uploads: UploadRecord[]}>("/v1/uploads", token);
   return data.uploads;
+}
+
+export function getRide(token: string, rideId: string): Promise<RideDetailResponse> {
+  return apiFetch<RideDetailResponse>(`/v1/rides/${encodeURIComponent(rideId)}`, token);
 }
 
 export function listAdminRides(
