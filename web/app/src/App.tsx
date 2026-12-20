@@ -34,7 +34,6 @@ import {
   type RideItem,
   buildRideDetail,
   formatDate,
-  formatDirection,
   formatDuration,
   formatOwner,
   formatTime,
@@ -661,7 +660,6 @@ export function App() {
                         <tr>
                           <th scope="col">Date</th>
                           <th scope="col">Time</th>
-                          <th scope="col">Dir</th>
                           <th scope="col">Route</th>
                           <th scope="col" className="num">Duration</th>
                           <th scope="col">Train</th>
@@ -715,7 +713,6 @@ export function App() {
                         <tr>
                           <th scope="col">Date</th>
                           <th scope="col">Time</th>
-                          <th scope="col">Dir</th>
                           <th scope="col">Route</th>
                           <th scope="col" className="num">Duration</th>
                           <th scope="col">Train</th>
@@ -867,7 +864,6 @@ function RideRow({ride, onNavigate}: {ride: RideItem; onNavigate: RowNavigate}) 
   const href = rideHref(ride.rideId);
   const duration = formatDuration(ride.startedUnixS, ride.endedUnixS);
   const train = formatTrain(ride.train);
-  const dir = formatDirection(ride.direction);
   const onClick = (e: MouseEvent<HTMLAnchorElement>) => onNavigate(href, e, "rides");
 
   return (
@@ -880,11 +876,6 @@ function RideRow({ride, onNavigate}: {ride: RideItem; onNavigate: RowNavigate}) 
       <td className="nowrap mono">
         <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
           {formatTime(ride.startedUnixS)}
-        </a>
-      </td>
-      <td className="nowrap mono dir-cell">
-        <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
-          {dir}
         </a>
       </td>
       <td className="route-cell">
@@ -910,7 +901,6 @@ function AdminRideRow({ride, onNavigate}: {ride: AdminRideItem; onNavigate: RowN
   const href = rideHref(ride.rideId);
   const duration = formatDuration(ride.startedUnixS, ride.endedUnixS);
   const train = formatTrain(ride.train);
-  const dir = formatDirection(ride.direction);
   const owner = formatOwner(ride);
   const onClick = (e: MouseEvent<HTMLAnchorElement>) => onNavigate(href, e, "admin");
 
@@ -924,11 +914,6 @@ function AdminRideRow({ride, onNavigate}: {ride: AdminRideItem; onNavigate: RowN
       <td className="nowrap mono">
         <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
           {formatTime(ride.startedUnixS)}
-        </a>
-      </td>
-      <td className="nowrap mono dir-cell">
-        <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
-          {dir}
         </a>
       </td>
       <td className="route-cell">

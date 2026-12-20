@@ -12,16 +12,88 @@ export interface StopMarker {
   label: string;
   notAStation: boolean;
   muted: boolean;
-  atUnixS: number;
-  bandStartUnixS: number;
-  bandEndUnixS: number;
+  doorsOpenedUnixS: number | null;
+  doorsClosedUnixS: number | null;
+  /** Fallback line time when neither door chime was detected on this stop. */
+  fallbackUnixS: number | null;
+  labelAnchorUnixS: number;
+  bandStartUnixS: number | null;
+  bandEndUnixS: number | null;
+}
+
+export interface SpeedPoint {
+  t: number;
+  speed: number;
 }
 
 export function convertSpeed(mps: number, unit: SpeedUnit): number {
   return mps * (unit === "mph" ? MPH_PER_MPS : KMH_PER_MPS);
 }
 
-/** Converts stops into vertical-line markers on the speed-vs-time axis. */
+/** Earliest detected door-opening or door-closing chime across all stops, or null if none. */
+export function firstDoorChimeUnixS(stops: StopInfo[]): number | null {
+  let first: number | null = null;
+  for (const s of stops) {
+    for (const t of [s.doors_opened_unix_s, s.doors_closed_unix_s]) {
+      if (t != null && Number.isFinite(t) && (first === null || t < first)) {
+        first = t;
+      }
+    }
+  }
+  return first;
+}
+
+/**
+ * Extracts speed samples from `tMin` onward, linearly interpolating the starting value
+ * when `tMin` falls between two trajectory samples.
+ */
+export function sliceTrajectoryFrom(
+  trajectory: TrajectoryInfo,
+  unit: SpeedUnit,
+  tMin: number,
+): SpeedPoint[] {
+  const speeds = trajectory.speed_mps;
+  if (speeds.length === 0) return [];
+  const step = trajectory.step_s;
+  const start = trajectory.started_unix_s;
+  const speedAt = (idx: number) => {
+    const v = speeds[idx];
+    return Number.isFinite(v) ? Math.max(0, convertSpeed(v, unit)) : 0;
+  };
+
+  const points: SpeedPoint[] = [];
+  if (tMin <= start) {
+    for (let i = 0; i < speeds.length; i++) {
+      points.push({t: start + i * step, speed: speedAt(i)});
+    }
+    return points;
+  }
+
+  const lastT = start + (speeds.length - 1) * step;
+  if (tMin > lastT) return [];
+
+  const exactIdx = (tMin - start) / step;
+  const lo = Math.floor(exactIdx);
+  const frac = exactIdx - lo;
+  if (frac > 1e-6 && lo + 1 < speeds.length) {
+    const v0 = speedAt(lo);
+    const v1 = speedAt(lo + 1);
+    points.push({t: tMin, speed: v0 + (v1 - v0) * frac});
+    for (let i = lo + 1; i < speeds.length; i++) {
+      points.push({t: start + i * step, speed: speedAt(i)});
+    }
+  } else {
+    for (let i = Math.min(lo, speeds.length - 1); i < speeds.length; i++) {
+      points.push({t: start + i * step, speed: speedAt(i)});
+    }
+  }
+  return points;
+}
+
+/**
+ * Converts stops into plot markers with vertical lines at doors-opening and doors-closing
+ * chimes (falling back to stationary times when no door chimes were heard on a stop).
+ */
 export function buildStopMarkers(
   stops: StopInfo[],
   stationConfidence: number | null,
@@ -30,32 +102,56 @@ export function buildStopMarkers(
   const markers: StopMarker[] = [];
   for (let i = 0; i < stops.length; i++) {
     const s = stops[i];
-    const start =
-      s.first_stationary_unix_s ??
-      s.doors_opened_unix_s ??
-      s.doors_closed_unix_s ??
-      s.last_stationary_unix_s ??
-      null;
+    const opened = s.doors_opened_unix_s ?? null;
+    const closed = s.doors_closed_unix_s ?? null;
+    const {label, muted, notAStation} = stopLabel(s, i + 1, stationConfidence);
+
+    if (opened !== null || closed !== null) {
+      let labelAnchorUnixS: number;
+      let bandStartUnixS: number | null = null;
+      let bandEndUnixS: number | null = null;
+      if (opened !== null && closed !== null) {
+        bandStartUnixS = Math.min(opened, closed);
+        bandEndUnixS = Math.max(opened, closed);
+        labelAnchorUnixS = (bandStartUnixS + bandEndUnixS) / 2;
+      } else {
+        labelAnchorUnixS = (opened ?? closed)!;
+      }
+      markers.push({
+        index: i + 1,
+        label,
+        notAStation,
+        muted,
+        doorsOpenedUnixS: opened,
+        doorsClosedUnixS: closed,
+        fallbackUnixS: null,
+        labelAnchorUnixS,
+        bandStartUnixS,
+        bandEndUnixS,
+      });
+      continue;
+    }
+
+    const start = s.first_stationary_unix_s ?? s.last_stationary_unix_s ?? null;
     if (start === null) continue;
-    const end =
-      s.last_stationary_unix_s ??
-      s.doors_closed_unix_s ??
-      (i === stops.length - 1 ? endedUnixS : null) ??
-      start;
+    const end = s.last_stationary_unix_s ?? (i === stops.length - 1 ? endedUnixS : null) ?? start;
     const bandStartUnixS = Math.min(start, end ?? start);
     const bandEndUnixS = Math.max(start, end ?? start);
-    const {label, muted, notAStation} = stopLabel(s, i + 1, stationConfidence);
+    const mid = (bandStartUnixS + bandEndUnixS) / 2;
     markers.push({
       index: i + 1,
       label,
       notAStation,
       muted,
-      atUnixS: (bandStartUnixS + bandEndUnixS) / 2,
+      doorsOpenedUnixS: null,
+      doorsClosedUnixS: null,
+      fallbackUnixS: mid,
+      labelAnchorUnixS: mid,
       bandStartUnixS,
       bandEndUnixS,
     });
   }
-  markers.sort((a, b) => a.atUnixS - b.atUnixS || a.index - b.index);
+  markers.sort((a, b) => a.labelAnchorUnixS - b.labelAnchorUnixS || a.index - b.index);
   return markers;
 }
 
@@ -186,38 +282,51 @@ export function SpeedPlot({trajectory, stops, stationConfidence, endedUnixS}: Sp
   if (!hasTrajectory) {
     return (
       <section className="detail-section">
-        <div className="section-bar">
-          <h2>SPEED</h2>
-        </div>
-        <div className="empty-box">
-          <p className="muted">No speed trajectory was recorded for this ride.</p>
-        </div>
+        <p className="muted">No speed trajectory was recorded for this ride.</p>
       </section>
     );
   }
 
-  const speeds = trajectory.speed_mps.map((v) =>
-    Number.isFinite(v) ? Math.max(0, convertSpeed(v, unit)) : 0,
-  );
   const trStart = trajectory.started_unix_s;
-  const trEnd = trStart + Math.max(speeds.length - 1, 0) * trajectory.step_s;
-  const markers = buildStopMarkers(stops, stationConfidence, endedUnixS);
+  const trEnd = trStart + Math.max(trajectory.speed_mps.length - 1, 0) * trajectory.step_s;
+  const allMarkers = buildStopMarkers(stops, stationConfidence, endedUnixS);
+  const firstChime = firstDoorChimeUnixS(stops);
 
-  let tMin = trStart;
+  let tMin = firstChime ?? trStart;
   let tMax = trEnd;
-  for (const m of markers) {
-    if (m.bandStartUnixS < tMin) tMin = m.bandStartUnixS;
-    if (m.bandEndUnixS > tMax) tMax = m.bandEndUnixS;
+  for (const m of allMarkers) {
+    const times = [
+      m.doorsOpenedUnixS,
+      m.doorsClosedUnixS,
+      m.fallbackUnixS,
+      m.bandStartUnixS,
+      m.bandEndUnixS,
+    ].filter((t): t is number => t !== null);
+    for (const t of times) {
+      if (firstChime === null && t < tMin) tMin = t;
+      if (t > tMax) tMax = t;
+    }
   }
   if (tMax <= tMin) tMax = tMin + 60;
 
-  const maxSpeed = speeds.reduce((a, b) => (b > a ? b : a), 0);
+  const markers = allMarkers.filter((m) => {
+    const latest = Math.max(
+      m.doorsOpenedUnixS ?? -Infinity,
+      m.doorsClosedUnixS ?? -Infinity,
+      m.fallbackUnixS ?? -Infinity,
+      m.bandEndUnixS ?? -Infinity,
+    );
+    return latest >= tMin - 1e-6;
+  });
+
+  const points = sliceTrajectoryFrom(trajectory, unit, tMin);
+  const maxSpeed = points.reduce((a, p) => (p.speed > a ? p.speed : a), 0);
   const {yMax, ticks: yTicks} = niceSpeedAxis(maxSpeed, unit);
 
-  const marginLeft = 46;
-  const marginRight = markers.length > 0 ? 92 : 18;
-  const marginTop = markers.length > 0 ? 106 : 16;
-  const marginBottom = 32;
+  const marginLeft = 40;
+  const marginRight = markers.length > 0 ? 92 : 14;
+  const marginTop = markers.length > 0 ? 104 : 18;
+  const marginBottom = 28;
   const plotHeight = 220;
   const svgWidth = Math.max(320, width);
   const plotWidth = Math.max(120, svgWidth - marginLeft - marginRight);
@@ -233,27 +342,41 @@ export function SpeedPlot({trajectory, stops, stationConfidence, endedUnixS}: Sp
   );
 
   const linePoints: string[] = [];
-  for (let i = 0; i < speeds.length; i++) {
-    const x = xOf(trStart + i * trajectory.step_s);
-    const y = yOf(speeds[i]);
+  for (let i = 0; i < points.length; i++) {
+    const x = xOf(points[i].t);
+    const y = yOf(points[i].speed);
     linePoints.push(`${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`);
   }
   const linePath = linePoints.join(" ");
   const baselineY = marginTop + plotHeight;
-  const firstX = xOf(trStart);
-  const lastX = xOf(trEnd);
   const areaPath =
-    speeds.length > 1
-      ? `${linePath} L${lastX.toFixed(1)},${baselineY.toFixed(1)} L${firstX.toFixed(1)},${baselineY.toFixed(1)} Z`
+    points.length > 1
+      ? `${linePath} L${xOf(points[points.length - 1].t).toFixed(1)},${baselineY.toFixed(1)} L${xOf(points[0].t).toFixed(1)},${baselineY.toFixed(1)} Z`
       : "";
 
-  const markerXs = markers.map((m) => xOf(m.atUnixS));
-  const labelXs = layoutStopLabels(markerXs, marginLeft, marginLeft + plotWidth, 16);
+  const markerAnchorXs = markers.map((m) => xOf(Math.max(m.labelAnchorUnixS, tMin)));
+  const labelXs = layoutStopLabels(markerAnchorXs, marginLeft, marginLeft + plotWidth, 16);
+
+  const hasDoorOpen = markers.some((m) => m.doorsOpenedUnixS !== null && m.doorsOpenedUnixS >= tMin - 1e-6);
+  const hasDoorClose = markers.some((m) => m.doorsClosedUnixS !== null && m.doorsClosedUnixS >= tMin - 1e-6);
 
   return (
     <section className="detail-section">
-      <div className="section-bar">
-        <h2>SPEED</h2>
+      <div className="plot-toolbar">
+        <div className="plot-legend" aria-label="Plot legend">
+          {hasDoorOpen && (
+            <span className="legend-item">
+              <span className="legend-swatch legend-swatch-open" aria-hidden="true" />
+              Doors opening
+            </span>
+          )}
+          {hasDoorClose && (
+            <span className="legend-item">
+              <span className="legend-swatch legend-swatch-close" aria-hidden="true" />
+              Doors closing
+            </span>
+          )}
+        </div>
         <div className="unit-toggle" role="group" aria-label="Speed units">
           <button
             type="button"
@@ -274,7 +397,7 @@ export function SpeedPlot({trajectory, stops, stationConfidence, endedUnixS}: Sp
         </div>
       </div>
 
-      <div className="plot-box" ref={wrapRef}>
+      <div className="plot-wrap" ref={wrapRef}>
         <svg
           className="speed-svg"
           width={svgWidth}
@@ -283,15 +406,6 @@ export function SpeedPlot({trajectory, stops, stationConfidence, endedUnixS}: Sp
           role="img"
           aria-label={`Speed versus time in ${unit}, peak ${Math.round(maxSpeed)} ${unit}, with ${markers.length} stop markers`}
         >
-          {/* Plot area frame background */}
-          <rect
-            x={marginLeft}
-            y={marginTop}
-            width={plotWidth}
-            height={plotHeight}
-            className="plot-bg"
-          />
-
           {/* Horizontal Y-axis gridlines & labels */}
           {yTicks.map((v) => {
             const y = yOf(v);
@@ -326,37 +440,78 @@ export function SpeedPlot({trajectory, stops, stationConfidence, endedUnixS}: Sp
             {unit}
           </text>
 
-          {/* Stop dwell bands & vertical lines */}
+          {/* Stop bands, door-open / door-close vertical lines, and station labels */}
           {markers.map((m, idx) => {
-            const x = markerXs[idx];
-            const bx0 = xOf(m.bandStartUnixS);
-            const bx1 = xOf(m.bandEndUnixS);
-            const bandW = Math.max(0, bx1 - bx0);
+            const anchorX = markerAnchorXs[idx];
             const lx = labelXs[idx];
+            const bx0 = m.bandStartUnixS !== null ? xOf(Math.max(m.bandStartUnixS, tMin)) : null;
+            const bx1 = m.bandEndUnixS !== null ? xOf(Math.max(m.bandEndUnixS, tMin)) : null;
+            const bandW = bx0 !== null && bx1 !== null ? Math.max(0, bx1 - bx0) : 0;
+            const openX =
+              m.doorsOpenedUnixS !== null && m.doorsOpenedUnixS >= tMin - 1e-6
+                ? xOf(m.doorsOpenedUnixS)
+                : null;
+            const closeX =
+              m.doorsClosedUnixS !== null && m.doorsClosedUnixS >= tMin - 1e-6
+                ? xOf(m.doorsClosedUnixS)
+                : null;
+            const fallbackX =
+              m.fallbackUnixS !== null && m.fallbackUnixS >= tMin - 1e-6
+                ? xOf(m.fallbackUnixS)
+                : null;
+            const leaderClass =
+              openX !== null && closeX === null
+                ? "plot-stop-leader-open"
+                : closeX !== null && openX === null
+                  ? "plot-stop-leader-close"
+                  : m.notAStation || m.muted
+                    ? "plot-stop-leader-other"
+                    : "plot-stop-leader";
+
             return (
               <g key={m.index}>
-                {bandW >= 1 && (
+                {bx0 !== null && bandW >= 1 && (
                   <rect
                     x={bx0}
                     y={marginTop}
                     width={bandW}
                     height={plotHeight}
-                    className={m.notAStation ? "plot-stop-band-other" : "plot-stop-band"}
+                    className={m.notAStation || m.muted ? "plot-stop-band-other" : "plot-stop-band"}
+                  />
+                )}
+                {openX !== null && (
+                  <line
+                    x1={openX}
+                    x2={openX}
+                    y1={marginTop}
+                    y2={baselineY}
+                    className="plot-door-open-line"
+                  />
+                )}
+                {closeX !== null && (
+                  <line
+                    x1={closeX}
+                    x2={closeX}
+                    y1={marginTop}
+                    y2={baselineY}
+                    className="plot-door-close-line"
+                  />
+                )}
+                {fallbackX !== null && (
+                  <line
+                    x1={fallbackX}
+                    x2={fallbackX}
+                    y1={marginTop}
+                    y2={baselineY}
+                    className="plot-stop-line-other"
                   />
                 )}
                 <line
-                  x1={x}
-                  x2={x}
-                  y1={marginTop}
-                  y2={baselineY}
-                  className={m.notAStation ? "plot-stop-line-other" : "plot-stop-line"}
-                />
-                <line
-                  x1={x}
+                  x1={anchorX}
                   x2={lx}
                   y1={marginTop}
                   y2={marginTop - 7}
-                  className={m.notAStation ? "plot-stop-leader-other" : "plot-stop-leader"}
+                  className={leaderClass}
                 />
                 <text
                   x={lx}
@@ -377,20 +532,11 @@ export function SpeedPlot({trajectory, stops, stationConfidence, endedUnixS}: Sp
 
           {/* Speed area and curve */}
           {areaPath && <path d={areaPath} className="plot-area" />}
-          {speeds.length > 1 ? (
+          {points.length > 1 ? (
             <path d={linePath} className="plot-line" />
-          ) : (
-            <circle cx={firstX} cy={yOf(speeds[0])} r={3} className="plot-dot" />
-          )}
-
-          {/* Plot border */}
-          <rect
-            x={marginLeft}
-            y={marginTop}
-            width={plotWidth}
-            height={plotHeight}
-            className="plot-frame"
-          />
+          ) : points.length === 1 ? (
+            <circle cx={xOf(points[0].t)} cy={yOf(points[0].speed)} r={3} className="plot-dot" />
+          ) : null}
 
           {/* X-axis ticks & time labels */}
           {xTicks.map((t) => {

@@ -433,6 +433,16 @@ export function rideTitle(ride: RideItem): string {
   return "Unknown ride";
 }
 
+/** Detail page heading: "date · time · route". */
+export function rideDetailTitle(ride: RideItem): string {
+  const parts: string[] = [formatDate(ride.startedUnixS, ride.id)];
+  if (ride.startedUnixS !== null) {
+    parts.push(formatTime(ride.startedUnixS));
+  }
+  parts.push(rideTitle(ride));
+  return parts.join(" · ");
+}
+
 export function formatDuration(startedUnixS: number | null, endedUnixS: number | null): string | null {
   if (startedUnixS === null || endedUnixS === null || endedUnixS < startedUnixS) return null;
   const total = Math.round(endedUnixS - startedUnixS);

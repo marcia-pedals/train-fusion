@@ -503,12 +503,6 @@ body {
   white-space: nowrap;
 }
 
-.dir-cell {
-  font-weight: 700;
-  color: var(--ink-muted);
-  font-size: 11.5px;
-}
-
 .route-cell {
   font-weight: 700;
   color: var(--cobalt);
@@ -562,56 +556,50 @@ body {
   text-decoration: underline;
 }
 
-.spec-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 20px;
-  margin: 0 0 16px;
-  padding: 8px 12px;
-  background: var(--chrome);
-  border: 1px solid var(--border);
-}
-
-.spec-item {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-}
-
-.spec-item dt {
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-}
-
-.spec-item dd {
-  margin: 0;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ink);
+.ride-detail .catalog-heading h1 {
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
 }
 
 .detail-section {
-  margin-top: 16px;
+  margin-top: 14px;
 }
 
-.section-bar {
+.plot-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
 }
 
-.section-bar h2 {
-  margin: 0;
+.plot-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
   font-size: 11.5px;
-  font-weight: 800;
-  letter-spacing: 0.07em;
-  color: var(--navy);
+  color: var(--ink-muted);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legend-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 0;
+  border-top: 1.5px solid currentColor;
+}
+
+.legend-swatch-open {
+  color: var(--teal);
+}
+
+.legend-swatch-close {
+  color: #d97706;
 }
 
 .unit-toggle {
@@ -647,25 +635,13 @@ body {
 
 /* ------------------------------------------------------------------ speed plot */
 
-.plot-box {
+.plot-wrap {
   width: 100%;
-  border: 1px solid var(--border);
-  background: var(--bg);
   overflow-x: auto;
 }
 
 .speed-svg {
   display: block;
-}
-
-.plot-bg {
-  fill: var(--bg);
-}
-
-.plot-frame {
-  fill: none;
-  stroke: var(--border);
-  stroke-width: 1;
 }
 
 .plot-grid-line {
@@ -707,17 +683,21 @@ body {
 }
 
 .plot-stop-band {
-  fill: rgba(13, 148, 136, 0.14);
+  fill: rgba(13, 148, 136, 0.1);
 }
 
 .plot-stop-band-other {
-  fill: rgba(75, 90, 115, 0.1);
+  fill: rgba(75, 90, 115, 0.08);
 }
 
-.plot-stop-line {
+.plot-door-open-line {
   stroke: var(--teal);
-  stroke-width: 1;
-  stroke-dasharray: 3 3;
+  stroke-width: 1.25;
+}
+
+.plot-door-close-line {
+  stroke: #d97706;
+  stroke-width: 1.25;
 }
 
 .plot-stop-line-other {
@@ -728,7 +708,17 @@ body {
 }
 
 .plot-stop-leader {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.plot-stop-leader-open {
   stroke: var(--teal);
+  stroke-width: 1;
+}
+
+.plot-stop-leader-close {
+  stroke: #d97706;
   stroke-width: 1;
 }
 

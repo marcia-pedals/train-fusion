@@ -4,14 +4,8 @@ import {
   type RideDetail,
   buildTripRows,
   formatClockSeconds,
-  formatDate,
-  formatDirection,
-  formatDuration,
   formatDwell,
-  formatOwner,
-  formatTime,
-  formatTrain,
-  rideTitle,
+  rideDetailTitle,
 } from "./rides";
 
 interface RideDetailViewProps {
@@ -58,46 +52,9 @@ export function RideDetailView({
         <>
           <div className="catalog-bar">
             <div className="catalog-heading">
-              <h1>{rideTitle(ride)}</h1>
+              <h1>{rideDetailTitle(ride)}</h1>
             </div>
           </div>
-
-          <dl className="spec-strip">
-            <div className="spec-item">
-              <dt>Date</dt>
-              <dd className="mono">{formatDate(ride.startedUnixS, ride.id)}</dd>
-            </div>
-            <div className="spec-item">
-              <dt>Start</dt>
-              <dd className="mono">{formatTime(ride.startedUnixS)}</dd>
-            </div>
-            {formatDuration(ride.startedUnixS, ride.endedUnixS) && (
-              <div className="spec-item">
-                <dt>Duration</dt>
-                <dd className="mono">{formatDuration(ride.startedUnixS, ride.endedUnixS)}</dd>
-              </div>
-            )}
-            {ride.direction && (
-              <div className="spec-item">
-                <dt>Dir</dt>
-                <dd className="mono">{formatDirection(ride.direction)}</dd>
-              </div>
-            )}
-            {formatTrain(ride.train) && (
-              <div className="spec-item">
-                <dt>Train</dt>
-                <dd className="mono">{formatTrain(ride.train)}</dd>
-              </div>
-            )}
-            {ride.hasOwnerInfo && (
-              <div className="spec-item">
-                <dt>ID</dt>
-                <dd>
-                  <OwnerBadge ride={ride} />
-                </dd>
-              </div>
-            )}
-          </dl>
 
           {!ride.hasMeasurements ? (
             <div className="empty-box">
@@ -124,16 +81,6 @@ export function RideDetailView({
   );
 }
 
-function OwnerBadge({ride}: {ride: RideDetail}) {
-  const owner = formatOwner(ride);
-  return (
-    <span className="id-wrap">
-      <span className="id-code">{owner.id}</span>
-      {owner.detail && <span className="id-detail">{owner.detail}</span>}
-    </span>
-  );
-}
-
 function TripTable({ride}: {ride: RideDetail}) {
   const rows = buildTripRows(ride.stops, ride.stationConfidence, ride.endedUnixS);
   const tripHeader =
@@ -141,10 +88,6 @@ function TripTable({ride}: {ride: RideDetail}) {
 
   return (
     <section className="detail-section">
-      <div className="section-bar">
-        <h2>TRIP</h2>
-      </div>
-
       {rows.length === 0 ? (
         <div className="empty-box">
           <p className="muted">No stops recorded for this ride.</p>
