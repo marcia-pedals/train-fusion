@@ -12,7 +12,7 @@ import {
   signInWithPopup,
   signOut as firebaseSignOut,
 } from "firebase/auth";
-import type {AccountRole} from "./api";
+import type {AccountRole, SpeedUnit} from "./api";
 
 const PENDING_EMAIL_KEY = "trainfusion.pendingEmail";
 const SESSION_HINT_KEY = "trainfusion.sessionHint";
@@ -21,6 +21,7 @@ export interface SessionHint {
   uid: string;
   label: string;
   role: AccountRole;
+  speedUnit?: SpeedUnit;
 }
 
 export interface StorageLike {
@@ -147,7 +148,7 @@ export function readSessionHint(storage: StorageLike | null = defaultStorage()):
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return null;
-    const {uid, label, role} = parsed as Record<string, unknown>;
+    const {uid, label, role, speedUnit} = parsed as Record<string, unknown>;
     if (
       typeof uid !== "string" ||
       uid.length === 0 ||
@@ -157,7 +158,11 @@ export function readSessionHint(storage: StorageLike | null = defaultStorage()):
     ) {
       return null;
     }
-    return {uid, label, role};
+    const hint: SessionHint = {uid, label, role};
+    if (speedUnit === "mph" || speedUnit === "kmh") {
+      hint.speedUnit = speedUnit;
+    }
+    return hint;
   } catch {
     return null;
   }

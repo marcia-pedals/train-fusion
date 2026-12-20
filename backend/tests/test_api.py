@@ -107,27 +107,51 @@ def test_neither_device_nor_account_is_401(env):
 
 def test_register_is_idempotent(env):
     r = env.client.post("/v1/account", headers=env.headers("u1"))
-    assert r.status_code == 201 and r.json() == {"created": True, "role": "member"}
+    assert r.status_code == 201 and r.json() == {"created": True, "role": "member", "speed_unit": "mph"}
     r = env.client.post("/v1/account", headers=env.headers("u1"))
-    assert r.status_code == 200 and r.json() == {"created": False, "role": "member"}
+    assert r.status_code == 200 and r.json() == {"created": False, "role": "member", "speed_unit": "mph"}
     user = env.docs.get("users/u1")
     assert user["email"] == "u1@example.com" and user["blocked"] is False and user["role"] == "member"
+    assert user["speed_unit"] == "mph"
     assert env.docs.get("counters/signups-2030-01-02") == {"count": 1}
 
 
 def test_account_roles(env):
     env.register("u1")
     r = env.client.get("/v1/account", headers=env.headers("u1"))
-    assert r.status_code == 200 and r.json() == {"uid": "u1", "email": "u1@example.com", "role": "member"}
+    assert r.status_code == 200 and r.json() == {
+        "uid": "u1", "email": "u1@example.com", "role": "member", "speed_unit": "mph",
+    }
 
     env.docs.update("users/u1", {"role": "admin"})
-    assert env.client.post("/v1/account", headers=env.headers("u1")).json() == {"created": False, "role": "admin"}
+    assert env.client.post("/v1/account", headers=env.headers("u1")).json() == {
+        "created": False, "role": "admin", "speed_unit": "mph",
+    }
     assert env.client.get("/v1/account", headers=env.headers("u1")).json()["role"] == "admin"
 
-    # legacy user document without a role field defaults to member
+    # legacy user document without role or speed_unit defaults to member / mph
     env.docs.set("users/u2", {"created_at": env.clock(), "email": "u2@example.com", "blocked": False})
-    assert env.client.post("/v1/account", headers=env.headers("u2")).json() == {"created": False, "role": "member"}
+    assert env.client.post("/v1/account", headers=env.headers("u2")).json() == {
+        "created": False, "role": "member", "speed_unit": "mph",
+    }
     assert env.client.get("/v1/account", headers=env.headers("u2")).json()["role"] == "member"
+    assert env.client.get("/v1/account", headers=env.headers("u2")).json()["speed_unit"] == "mph"
+
+
+def test_update_account_profile(env):
+    env.register("u1")
+    assert env.client.patch("/v1/account", json={"speed_unit": "kmh"}).status_code == 401
+    assert env.client.patch("/v1/account", headers=env.headers("u1"), json={"speed_unit": "knots"}).status_code == 400
+    assert env.client.patch("/v1/account", headers=env.headers("u1"), json={"unknown": 1}).status_code == 400
+
+    r = env.client.patch("/v1/account", headers=env.headers("u1"), json={"speed_unit": "kmh"})
+    assert r.status_code == 200
+    assert r.json() == {"uid": "u1", "email": "u1@example.com", "role": "member", "speed_unit": "kmh"}
+    assert env.client.get("/v1/account", headers=env.headers("u1")).json()["speed_unit"] == "kmh"
+    assert env.client.post("/v1/account", headers=env.headers("u1")).json()["speed_unit"] == "kmh"
+
+    r = env.client.patch("/v1/account", headers=env.headers("u1"), json={"speed_unit": "mph"})
+    assert r.status_code == 200 and r.json()["speed_unit"] == "mph"
 
 
 def test_admin_rides(env):
@@ -398,7 +422,9 @@ def test_signup_limit(small_env):
     assert env.deps.identity.deleted == ["u3"]
     assert env.docs.get("users/u3") is None
     # existing accounts still register fine
-    assert env.client.post("/v1/account", headers=env.headers("u1")).json() == {"created": False, "role": "member"}
+    assert env.client.post("/v1/account", headers=env.headers("u1")).json() == {
+        "created": False, "role": "member", "speed_unit": "mph",
+    }
     # the next UTC day
     env.clock.t += timedelta(hours=2)
     assert env.client.post("/v1/account", headers=env.headers("u3")).status_code == 201

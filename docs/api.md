@@ -28,14 +28,25 @@ the next one.
 
 ### `GET /v1/account`
 
-Auth: account. Returns `200 {"uid": "...", "email": "..." | null, "role": "member" | "admin"}`.
+Auth: account. Returns `200 {"uid": "...", "email": "..." | null, "role": "member" | "admin", "speed_unit": "mph" | "kmh"}`.
+
+### `PATCH /v1/account`
+
+Auth: account. Updates profile preferences on the account. Body (JSON):
+
+```json
+{"speed_unit": "kmh"}
+```
+
+`speed_unit`: `"mph"` or `"kmh"` (defaults to `"mph"`). Unknown fields or invalid values
+are refused (`400 bad_request`). Returns the updated profile as `GET /v1/account`.
 
 ### `POST /v1/account`: register
 
 Auth: account token (registration not needed, obviously). Idempotent.
 
-- already registered: `200 {"created": false, "role": "member" | "admin"}`;
-- new, under today's signup limit (24): stores the user with role `member`, `201 {"created": true, "role": "member"}`;
+- already registered: `200 {"created": false, "role": "member" | "admin", "speed_unit": "mph" | "kmh"}`;
+- new, under today's signup limit (24): stores the user with role `member` and `speed_unit` `"mph"`, `201 {"created": true, "role": "member", "speed_unit": "mph"}`;
 - new, over the limit: deletes the Identity Platform user that the sign-in just created,
   and `429 signups_full` with `retry_after_s`.
 
@@ -257,7 +268,7 @@ Query: `summary=true` projects only measurement summary metadata (as in
 
 | Collection | Document | Fields |
 |---|---|---|
-| `users` | `<uid>` | `created_at`, `email`, `blocked`, `role` (`member` / `admin`) |
+| `users` | `<uid>` | `created_at`, `email`, `blocked`, `role` (`member` / `admin`), `speed_unit` (`mph` / `kmh`) |
 | `measurements` | `<ride_id>-<first 16 of device_hash>` | the body (incl. `model_hash`, `stops`, `trajectory`), `ride_id`, `device_hash`, `uid` (or null), `shared_at`, `deletion_requested_at`, `posterior_blob`, `posterior_bytes` |
 | `uploads` | `<upload_id>` | `recording_id`, `uid` (or null), `device_hash`, `files` [{name, size, content_type}], `total_bytes`, `status`, `created_at`, `completed_at`, `deletion_requested_at` |
 | `deletion_requests` | auto id | `requested_at`, `reason` (`requested` / `account_deleted`), `uid`, `device_hash`, `upload_ids`, `measurement_ids`, `done_at` |
