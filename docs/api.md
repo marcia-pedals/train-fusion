@@ -124,13 +124,15 @@ or `409 incomplete` if missing/wrong size).
 ### `GET /v1/measurements`
 
 Auth: device secret and/or account. This device's and the account's:
-`200 {"measurements": [{"id": "...", ...the body as stored..., "linked": bool,
+`200 {"measurements": [{"id": "...", "ride_id": "...", ...the body as stored..., "linked": bool,
 "shared_at_unix_s": ..., "deletion_requested": bool}]}`, newest first.
 
-Query: `summary=true` projects only the table metadata from Firestore (`started_unix_s`,
-`ended_unix_s`, `train`, `direction`, `station_confidence`, station-only `stops`,
-`linked`, `shared_at_unix_s`, `deletion_requested`), omitting `trajectory`, `app_version`,
-`model_hash`, posterior fields, and stop timestamps.
+`ride_id` is an opaque identifier for this ride (pass it to `GET /v1/rides/{ride_id}`).
+
+Query: `summary=true` projects only the table metadata from Firestore (`id`, `ride_id`,
+`started_unix_s`, `ended_unix_s`, `train`, `direction`, `station_confidence`, `route`
+computed from `stops`, `linked`, `shared_at_unix_s`, `deletion_requested`), omitting
+`stops`, `trajectory`, `app_version`, `model_hash`, and posterior fields.
 
 ### `POST /v1/measurements/deletion-request`
 
@@ -203,7 +205,7 @@ declared file is in the bucket at its declared size.
 Auth: device secret and/or account (at least one). Lists uploads made by this device or
 linked to this account:
 
-`200 {"uploads": [{"upload_id", "recording_id", "status": "pending"|"complete",
+`200 {"uploads": [{"upload_id", "recording_id", "ride_id", "status": "pending"|"complete",
 "linked": bool, "created_unix_s", "deletion_requested": bool}]}`
 
 ### `POST /v1/uploads/deletion-request`
@@ -212,6 +214,20 @@ Auth: device secret and/or account. Marks every upload made by this device or li
 the account, not already marked, for deletion, and records a deletion request for the
 developer (`just deletions`). Query `recording_id=<id>`: only that recording's uploads.
 `200 {"requested": n}` (0 if there was nothing).
+
+### `GET /v1/rides/{ride_id}`
+
+Auth: device secret and/or account. `ride_id` is the opaque ride identifier returned by the
+listing endpoints (`GET /v1/measurements`, `GET /v1/uploads`, `GET /v1/admin/rides`).
+Returns the full measurement (with `stops` and `trajectory`) and upload metadata for that
+ride:
+
+`200 {"measurements": [...as GET /v1/measurements...], "uploads": [...as GET /v1/uploads...]}`
+
+Regular accounts and devices can only read their own rides; accounts with role `admin` can
+read any ride and also receive `"uid"`, `"email"`, and `"device_id"` on each item (as in
+`GET /v1/admin/rides`). Returns `404 not_found` if the ride does not exist or is not
+accessible to the caller.
 
 ## Admin
 
@@ -225,7 +241,7 @@ uploads across every account and device, newest first:
 Query: `summary=true` projects only measurement summary metadata (as in
 `GET /v1/measurements?summary=true`, plus `"uid"`, `"email"`, `"device_id"`).
 
-`device_id` is the first 16 hex characters of `device_hash` (matching measurement document ids).
+`device_id` is the first 16 hex characters of `device_hash`.
 
 ## Pages
 

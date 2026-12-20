@@ -4,11 +4,13 @@ import {
   type AccountRole,
   type RegisterResult,
   ApiError,
+  getRide,
   listAdminRides,
   listMeasurements,
   listUploads,
   registerAccount,
 } from "./api";
+import {RideDetailView} from "./RideDetailView";
 import {
   type SessionHint,
   authConfigured,
@@ -27,7 +29,10 @@ import {
 } from "./auth";
 import {
   type AdminRideItem,
+  type AppRoute,
+  type RideDetail,
   type RideItem,
+  buildRideDetail,
   formatDate,
   formatDirection,
   formatDuration,
@@ -36,15 +41,32 @@ import {
   formatTrain,
   mergeAdminRides,
   mergeRides,
+  parseRoute,
+  rideHref,
   rideTitle,
 } from "./rides";
 
 type BusyProvider = "google" | "apple" | "email" | "confirm-email" | null;
-type SignedInPage = "rides" | "admin";
+type ListSection = "rides" | "admin";
 
-function pageFromPath(pathname: string): SignedInPage {
-  return pathname === "/admin" ? "admin" : "rides";
+function sectionFromHistoryState(): ListSection {
+  const state = window.history.state as {from?: unknown} | null;
+  return state?.from === "admin" ? "admin" : "rides";
 }
+
+interface DetailState {
+  ride: RideDetail | null;
+  loading: boolean;
+  error: string | null;
+  notFound: boolean;
+}
+
+const EMPTY_DETAIL: DetailState = {
+  ride: null,
+  loading: false,
+  error: null,
+  notFound: false,
+};
 
 function clearUrlQuery(): void {
   if (window.location.pathname !== "/" || window.location.search || window.location.hash) {
@@ -71,7 +93,8 @@ export function App() {
     authConfigured ? readSessionHint() : null,
   );
   const [confirmedRole, setConfirmedRole] = useState<AccountRole | null>(null);
-  const [page, setPage] = useState<SignedInPage>(() => pageFromPath(window.location.pathname));
+  const [route, setRoute] = useState<AppRoute>(() => parseRoute(window.location.pathname));
+  const [rideOrigin, setRideOrigin] = useState<ListSection>(() => sectionFromHistoryState());
   const [authReady, setAuthReady] = useState(!authConfigured);
   const [signInOpen, setSignInOpen] = useState(false);
   const [busyProvider, setBusyProvider] = useState<BusyProvider>(null);
@@ -88,17 +111,27 @@ export function App() {
   const [adminRides, setAdminRides] = useState<AdminRideItem[] | null>(null);
   const [adminError, setAdminError] = useState<string | null>(null);
 
+  const [detailState, setDetailState] = useState<DetailState>(EMPTY_DETAIL);
+
   const accountPromiseRef = useRef<{uid: string; promise: Promise<RegisterResult>} | null>(null);
+  const contentScrollRef = useRef<HTMLDivElement | null>(null);
 
   const authBusy = busyProvider !== null;
   const signedIn = user !== null || (!authReady && sessionHint !== null);
   const accountLabel = user ? userLabel(user) : (sessionHint?.label ?? "");
   const displayRole: AccountRole = confirmedRole ?? sessionHint?.role ?? "member";
-  const activePage: SignedInPage = displayRole === "admin" && page === "admin" ? "admin" : "rides";
+  const activeRoute: AppRoute =
+    route.kind === "admin" && displayRole !== "admin" ? {kind: "rides"} : route;
+  const fromAdmin = displayRole === "admin" && rideOrigin === "admin";
+  const activeSection: ListSection =
+    activeRoute.kind === "admin" || (activeRoute.kind === "ride" && fromAdmin)
+      ? "admin"
+      : "rides";
 
   useEffect(() => {
     function onPopState() {
-      setPage(pageFromPath(window.location.pathname));
+      setRoute(parseRoute(window.location.pathname));
+      setRideOrigin(sectionFromHistoryState());
     }
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -123,11 +156,11 @@ export function App() {
         clearSessionHint();
         setSessionHint(null);
         setConfirmedRole(null);
-        setPage("rides");
         setRides(null);
         setRidesError(null);
         setAdminRides(null);
         setAdminError(null);
+        setDetailState(EMPTY_DETAIL);
       }
     });
   }, []);
@@ -266,13 +299,13 @@ export function App() {
   }, [rejectSession]);
 
   useEffect(() => {
-    if (!user || activePage !== "rides") return;
+    if (!user || activeRoute.kind !== "rides") return;
     let cancelled = false;
     void loadRides(user, () => cancelled);
     return () => {
       cancelled = true;
     };
-  }, [user, activePage, loadRides]);
+  }, [user, activeRoute.kind, loadRides]);
 
   const loadAdminRides = useCallback(async (currentUser: User, isCancelled: () => boolean) => {
     setAdminError(null);
@@ -331,22 +364,119 @@ export function App() {
   }, [rejectSession]);
 
   useEffect(() => {
-    if (!user || activePage !== "admin") return;
+    if (!user || activeRoute.kind !== "admin") return;
     let cancelled = false;
     void loadAdminRides(user, () => cancelled);
     return () => {
       cancelled = true;
     };
-  }, [user, activePage, loadAdminRides]);
+  }, [user, activeRoute.kind, loadAdminRides]);
 
-  function navigate(next: SignedInPage, e: MouseEvent<HTMLAnchorElement>) {
+  const loadRideDetail = useCallback(
+    async (currentUser: User, rideId: string, isCancelled: () => boolean) => {
+      setDetailState({ride: null, loading: true, error: null, notFound: false});
+      const fetchDetail = () => withFreshToken(currentUser, (token) => getRide(token, rideId));
+
+      let data;
+      try {
+        data = await fetchDetail();
+      } catch (err) {
+        if (isCancelled()) return;
+        if (err instanceof ApiError && err.status === 404) {
+          setDetailState({ride: null, loading: false, error: null, notFound: true});
+          return;
+        }
+        if (
+          err instanceof ApiError &&
+          err.status === 403 &&
+          err.code === "not_registered" &&
+          accountPromiseRef.current?.uid === currentUser.uid
+        ) {
+          try {
+            await accountPromiseRef.current.promise;
+          } catch (accountErr) {
+            if (isCancelled()) return;
+            if (
+              accountErr instanceof ApiError &&
+              (accountErr.status === 403 || accountErr.status === 429 || accountErr.status === 401)
+            ) {
+              return;
+            }
+            setDetailState({
+              ride: null,
+              loading: false,
+              error: accountErr instanceof Error ? accountErr.message : "Couldn't reach the server.",
+              notFound: false,
+            });
+            return;
+          }
+          if (isCancelled()) return;
+          try {
+            data = await fetchDetail();
+          } catch (retryErr) {
+            if (isCancelled()) return;
+            if (retryErr instanceof ApiError && retryErr.status === 404) {
+              setDetailState({ride: null, loading: false, error: null, notFound: true});
+              return;
+            }
+            if (retryErr instanceof ApiError && (retryErr.status === 403 || retryErr.status === 401)) {
+              await rejectSession(retryErr.message);
+              return;
+            }
+            setDetailState({
+              ride: null,
+              loading: false,
+              error: retryErr instanceof Error ? retryErr.message : "Couldn't load ride.",
+              notFound: false,
+            });
+            return;
+          }
+        } else if (err instanceof ApiError && (err.status === 403 || err.status === 401)) {
+          await rejectSession(err.message);
+          return;
+        } else {
+          setDetailState({
+            ride: null,
+            loading: false,
+            error: err instanceof Error ? err.message : "Couldn't load ride.",
+            notFound: false,
+          });
+          return;
+        }
+      }
+
+      if (isCancelled()) return;
+      const detail = buildRideDetail(rideId, data.measurements, data.uploads);
+      if (!detail) {
+        setDetailState({ride: null, loading: false, error: null, notFound: true});
+        return;
+      }
+      setDetailState({ride: detail, loading: false, error: null, notFound: false});
+    },
+    [rejectSession],
+  );
+
+  const detailRideId = activeRoute.kind === "ride" ? activeRoute.rideId : null;
+
+  useEffect(() => {
+    if (!user || !detailRideId) return;
+    let cancelled = false;
+    void loadRideDetail(user, detailRideId, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [user, detailRideId, loadRideDetail]);
+
+  function navigateToPath(path: string, e: MouseEvent<HTMLAnchorElement>, from?: ListSection) {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     e.preventDefault();
-    const targetPath = next === "admin" ? "/admin" : "/";
-    if (window.location.pathname !== targetPath) {
-      window.history.pushState(null, "", targetPath);
+    const state = from ? {from} : null;
+    if (window.location.pathname !== path) {
+      window.history.pushState(state, "", path);
     }
-    setPage(next);
+    if (from) setRideOrigin(from);
+    setRoute(parseRoute(path));
+    contentScrollRef.current?.scrollTo({top: 0});
   }
 
   async function runSignIn(provider: Exclude<BusyProvider, null>, action: () => Promise<unknown>) {
@@ -411,6 +541,7 @@ export function App() {
     if (window.location.pathname !== "/") {
       window.history.replaceState(null, "", "/");
     }
+    setRoute({kind: "rides"});
     await signOut();
   }
 
@@ -422,7 +553,7 @@ export function App() {
             className="brand"
             href="/"
             onClick={(e) => {
-              if (signedIn) navigate("rides", e);
+              if (signedIn) navigateToPath("/", e);
             }}
           >
             <span className="brand-name">TRAIN FUSION</span>
@@ -459,10 +590,10 @@ export function App() {
               <>
                 <li>
                   <a
-                    className={activePage === "rides" ? "nav-item nav-item-active" : "nav-item"}
+                    className={activeSection === "rides" ? "nav-item nav-item-active" : "nav-item"}
                     href="/"
-                    aria-current={activePage === "rides" ? "page" : undefined}
-                    onClick={(e) => navigate("rides", e)}
+                    aria-current={activeRoute.kind === "rides" ? "page" : undefined}
+                    onClick={(e) => navigateToPath("/", e)}
                   >
                     Your Rides
                   </a>
@@ -470,10 +601,10 @@ export function App() {
                 {displayRole === "admin" && (
                   <li>
                     <a
-                      className={activePage === "admin" ? "nav-item nav-item-active" : "nav-item"}
+                      className={activeSection === "admin" ? "nav-item nav-item-active" : "nav-item"}
                       href="/admin"
-                      aria-current={activePage === "admin" ? "page" : undefined}
-                      onClick={(e) => navigate("admin", e)}
+                      aria-current={activeRoute.kind === "admin" ? "page" : undefined}
+                      onClick={(e) => navigateToPath("/admin", e)}
                     >
                       Admin
                     </a>
@@ -484,13 +615,23 @@ export function App() {
           </ul>
         </nav>
 
-        <div className="content-scroll">
+        <div className="content-scroll" ref={contentScrollRef}>
           <main className="content-main">
             {!signedIn ? (
               <section className="home">
                 <p className="home-text">Feel the train.</p>
               </section>
-            ) : activePage === "admin" ? (
+            ) : activeRoute.kind === "ride" ? (
+              <RideDetailView
+                ride={detailState.ride}
+                loading={detailState.loading}
+                error={detailState.error}
+                notFound={detailState.notFound}
+                backHref={fromAdmin ? "/admin" : "/"}
+                backLabel={fromAdmin ? "All Rides" : "Your Rides"}
+                onNavigateBack={(e) => navigateToPath(fromAdmin ? "/admin" : "/", e)}
+              />
+            ) : activeRoute.kind === "admin" ? (
               <section className="catalog">
                 <div className="catalog-bar">
                   <div className="catalog-heading">
@@ -515,7 +656,7 @@ export function App() {
                   </div>
                 ) : adminRides !== null ? (
                   <div className="table-wrap">
-                    <table className="spec-table">
+                    <table className="spec-table spec-table-links">
                       <thead>
                         <tr>
                           <th scope="col">Date</th>
@@ -523,14 +664,17 @@ export function App() {
                           <th scope="col">Dir</th>
                           <th scope="col">Route</th>
                           <th scope="col" className="num">Duration</th>
-                          <th scope="col" className="num">Stops</th>
                           <th scope="col">Train</th>
                           <th scope="col">ID</th>
                         </tr>
                       </thead>
                       <tbody>
                         {adminRides.map((ride) => (
-                          <AdminRideRow key={ride.key} ride={ride} />
+                          <AdminRideRow
+                            key={ride.rideId}
+                            ride={ride}
+                            onNavigate={navigateToPath}
+                          />
                         ))}
                       </tbody>
                     </table>
@@ -566,7 +710,7 @@ export function App() {
                   </div>
                 ) : rides !== null ? (
                   <div className="table-wrap">
-                    <table className="spec-table">
+                    <table className="spec-table spec-table-links">
                       <thead>
                         <tr>
                           <th scope="col">Date</th>
@@ -574,13 +718,16 @@ export function App() {
                           <th scope="col">Dir</th>
                           <th scope="col">Route</th>
                           <th scope="col" className="num">Duration</th>
-                          <th scope="col" className="num">Stops</th>
                           <th scope="col">Train</th>
                         </tr>
                       </thead>
                       <tbody>
                         {rides.map((ride) => (
-                          <RideRow key={ride.id} ride={ride} />
+                          <RideRow
+                            key={ride.rideId}
+                            ride={ride}
+                            onNavigate={navigateToPath}
+                          />
                         ))}
                       </tbody>
                     </table>
@@ -710,46 +857,102 @@ export function App() {
   );
 }
 
-function RideRow({ride}: {ride: RideItem}) {
+type RowNavigate = (
+  path: string,
+  e: MouseEvent<HTMLAnchorElement>,
+  from?: ListSection,
+) => void;
+
+function RideRow({ride, onNavigate}: {ride: RideItem; onNavigate: RowNavigate}) {
+  const href = rideHref(ride.rideId);
   const duration = formatDuration(ride.startedUnixS, ride.endedUnixS);
   const train = formatTrain(ride.train);
-  const stops = ride.hasMeasurements ? String(ride.stops.length) : "—";
   const dir = formatDirection(ride.direction);
+  const onClick = (e: MouseEvent<HTMLAnchorElement>) => onNavigate(href, e, "rides");
 
   return (
     <tr>
-      <td className="nowrap mono">{formatDate(ride.startedUnixS, ride.id)}</td>
-      <td className="nowrap mono">{formatTime(ride.startedUnixS)}</td>
-      <td className="nowrap mono dir-cell">{dir}</td>
-      <td className="route-cell">{rideTitle(ride)}</td>
-      <td className="num mono">{duration ?? "—"}</td>
-      <td className="num mono">{stops}</td>
-      <td className="nowrap train-cell">{train ?? "—"}</td>
+      <td className="nowrap mono">
+        <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
+          {formatDate(ride.startedUnixS, ride.id)}
+        </a>
+      </td>
+      <td className="nowrap mono">
+        <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
+          {formatTime(ride.startedUnixS)}
+        </a>
+      </td>
+      <td className="nowrap mono dir-cell">
+        <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
+          {dir}
+        </a>
+      </td>
+      <td className="route-cell">
+        <a className="row-link row-link-primary" href={href} onClick={onClick}>
+          {rideTitle(ride)}
+        </a>
+      </td>
+      <td className="num mono">
+        <a className="row-link row-link-num" href={href} onClick={onClick} tabIndex={-1}>
+          {duration ?? "—"}
+        </a>
+      </td>
+      <td className="nowrap train-cell">
+        <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
+          {train ?? "—"}
+        </a>
+      </td>
     </tr>
   );
 }
 
-function AdminRideRow({ride}: {ride: AdminRideItem}) {
+function AdminRideRow({ride, onNavigate}: {ride: AdminRideItem; onNavigate: RowNavigate}) {
+  const href = rideHref(ride.rideId);
   const duration = formatDuration(ride.startedUnixS, ride.endedUnixS);
   const train = formatTrain(ride.train);
-  const stops = ride.hasMeasurements ? String(ride.stops.length) : "—";
   const dir = formatDirection(ride.direction);
   const owner = formatOwner(ride);
+  const onClick = (e: MouseEvent<HTMLAnchorElement>) => onNavigate(href, e, "admin");
 
   return (
     <tr>
-      <td className="nowrap mono">{formatDate(ride.startedUnixS, ride.id)}</td>
-      <td className="nowrap mono">{formatTime(ride.startedUnixS)}</td>
-      <td className="nowrap mono dir-cell">{dir}</td>
-      <td className="route-cell">{rideTitle(ride)}</td>
-      <td className="num mono">{duration ?? "—"}</td>
-      <td className="num mono">{stops}</td>
-      <td className="nowrap train-cell">{train ?? "—"}</td>
+      <td className="nowrap mono">
+        <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
+          {formatDate(ride.startedUnixS, ride.id)}
+        </a>
+      </td>
+      <td className="nowrap mono">
+        <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
+          {formatTime(ride.startedUnixS)}
+        </a>
+      </td>
+      <td className="nowrap mono dir-cell">
+        <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
+          {dir}
+        </a>
+      </td>
+      <td className="route-cell">
+        <a className="row-link row-link-primary" href={href} onClick={onClick}>
+          {rideTitle(ride)}
+        </a>
+      </td>
+      <td className="num mono">
+        <a className="row-link row-link-num" href={href} onClick={onClick} tabIndex={-1}>
+          {duration ?? "—"}
+        </a>
+      </td>
+      <td className="nowrap train-cell">
+        <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
+          {train ?? "—"}
+        </a>
+      </td>
       <td className="nowrap">
-        <span className="id-wrap">
-          <span className="id-code">{owner.id}</span>
-          {owner.detail && <span className="id-detail">{owner.detail}</span>}
-        </span>
+        <a className="row-link" href={href} onClick={onClick} tabIndex={-1}>
+          <span className="id-wrap">
+            <span className="id-code">{owner.id}</span>
+            {owner.detail && <span className="id-detail">{owner.detail}</span>}
+          </span>
+        </a>
       </td>
     </tr>
   );

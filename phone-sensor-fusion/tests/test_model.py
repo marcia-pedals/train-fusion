@@ -247,6 +247,92 @@ def test_stops_start_at_a_chime_then_are_stands_after_a_leg():
     assert stops(res, {k: np.zeros(T) for k in f}, False).tolist() == []
 
 
+def test_current_belief_and_pending_smoothing_match_wheel_delayed_filter():
+    """res.alpha_now[t1] and smooth_upto_cached(..., pending=res.pending_at(t1)) must match
+    exact settled inference where wheel lines are absent on the last WHEEL_LAG seconds."""
+    from model import infer
+
+    rng = np.random.default_rng(31)
+    T = 24
+    f_acc = np.arange(0, 50.0, 0.25)
+    f_tone = np.arange(0, 200.0, 2.0)
+    # Plant a strong wheel partial so settled vs current visibly differ
+    wheel_table = [[round(-1.0 + 0.3 * z, 3) for z in range(len(comb.Z_EDGES) + 1)]
+                   for _ in range(len(comb.V_EDGES) + 1)]
+    p = {
+        "dynamics": _dynamics(),
+        "dwell": {"1": 2.0, "2": 6.0, "3": 20.0, "4": 8.0, "5": 5.0},
+        "chime": {
+            "open": {"in": [0.1, 0.3, 0.6], "out": [0.98, 0.015, 0.005]},
+            "close": {"in": [0.1, 0.3, 0.6], "out": [0.98, 0.015, 0.005]},
+        },
+        "tone": None,
+        "wheel": {"resting": {"ratios": [0.5], "llr": [wheel_table]}, "held": None},
+        "level": {
+            "rumble": {
+                "knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
+                "mean": [0.0, -1.0, 1.0, 3.0, 5.0, 7.0, 8.5, 9.5, 10.0],
+                "stopped_mean": [-3.0, -1.5, 0.0, -0.5, -3.5],
+                "sd": 2.5, "weight": 0.1, "ar_phi": 0.7, "ar_sd": 1.5, "ar_weight": 0.3,
+            },
+            "vib": None,
+        },
+    }
+    acc_spec = rng.uniform(0.0, 18.0, (T, len(f_acc))).astype(np.float32)
+    q_id = np.tile([0.0, 0.0, 0.0, 1.0], (T, 1)).astype(np.float32)
+    acc = np.tile([0.0, 0.0, -1.0], (T, 1)).astype(np.float32)
+    acc[5:15, 0] = -0.05
+    f = {
+        "open_chime": np.zeros(T, np.float32),
+        "close_chime": np.zeros(T, np.float32),
+        "tone_spec": np.zeros((T, len(f_tone)), np.float32),
+        "tone_f": f_tone,
+        "accel_spec": acc_spec,
+        "accel_f": f_acc,
+        "_steady_tone_spec": np.zeros((T, len(f_tone)), np.float32),
+        "_steady_accel_spec": acc_spec.copy(),
+        "rumble_db": (-50.0 + rng.normal(0.0, 2.0, T)).astype(np.float32),
+        "vib_db": np.full(T, -30.0, np.float32),
+        "gyro_rms": np.full(T, -2.0, np.float32),
+        "acc_frame": acc,
+        "frame_q": q_id,
+        "acc_live": acc,
+        "live_q": q_id,
+        "live_ok": np.ones(T, bool),
+    }
+    f["open_chime"][3:5] = 0.8
+
+    for use in (("chime", "wheel", "rumble", "accel"), ("chime", "wheel", "rumble"), ("chime", "wheel")):
+        res = infer.infer(p, f, use=use)
+        assert res.alpha_now is not None
+        assert not np.allclose(res.alpha_now[10], res.alpha[10])  # wheel actually moves the belief
+        prev_g = prev_b = None
+        for t1 in (0, 2, 3, 8, 15, 22):
+            s_end = t1 - infer.WHEEL_LAG if t1 >= infer.WHEEL_LAG else -1
+            # Reference: settled inference with wheel_ll zeroed out on frames s_end + 1 .. t1
+            orig_wheel_ll = emissions.wheel_ll
+            def _masked_wheel_ll(pm, fm, ph, _s_end=s_end, _orig=orig_wheel_ll):
+                wl = _orig(pm, fm, ph).copy()
+                wl[_s_end + 1:] = 0.0
+                return wl
+            emissions.wheel_ll = _masked_wheel_ll
+            try:
+                ref = infer.infer(p, f, use=use)
+            finally:
+                emissions.wheel_ll = orig_wheel_ll
+            assert np.allclose(res.alpha_now[t1], ref.alpha[t1], atol=1e-11), (use, t1)
+            pend = res.pending_at(t1)
+            g_uncached, _, _ = hmm.smooth_upto_cached(res.msgs, res.log_b, res.trans, t1, pending=pend)
+            g_ref = hmm.smooth_upto(ref.msgs, ref.log_b, ref.trans, t1)
+            assert np.allclose(g_uncached, g_ref, atol=1e-10), (use, t1)
+            g_cached, b_msg, _ = hmm.smooth_upto_cached(res.msgs, res.log_b, res.trans, t1, prev_g, prev_b, pending=pend)
+            assert np.allclose(g_cached, g_ref, atol=1e-7), (use, t1)
+            if pend.s_end >= 0:
+                prev_g, prev_b = g_cached[:pend.s_end + 1], b_msg[:pend.s_end + 1]
+            else:
+                prev_g = prev_b = None
+
+
 def test_fit_level_per_ride_offset_is_shift_invariant():
     """fit_level(..., per_ride_offset=True) removes per-ride mic gain offsets, anchors
     standing (v = 0) at 0 dB, and is invariant to arbitrary per-ride constant shifts."""

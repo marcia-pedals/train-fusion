@@ -62,6 +62,10 @@ def compare_beliefs(rows, settled, counted, mine, scale):
     ks = np.array(sorted(settled))
     show("filtered speed (m/s)", [settled[k]["v"] - mine["v"][k] for k in ks], 0.1 * scale)
     show("filtered P(moving)", [settled[k]["moving"] - mine["mode"][k][0] for k in ks], 0.01 * scale)
+    if "v_now" in mine:
+        T_now = min(len(rows), len(mine["v_now"]))
+        show("current speed (m/s)", [rows[k]["v"] - mine["v_now"][k] for k in range(T_now)], 0.1 * scale)
+        show("current P(moving)", [rows[k]["mode"][0] - mine["mode_now"][k][0] for k in range(T_now)], 0.01 * scale)
     if "u" in mine:  # the acceleration's tracker after each step: its direction, whether known, the yaw rate it gave
         tracked = {r["tracked"]["n"]: r["tracked"] for r in rows if "tracked" in r and r["tracked"]["n"] < len(mine["u"])}
         kt = np.array(sorted(tracked))
@@ -76,7 +80,9 @@ def compare_beliefs(rows, settled, counted, mine, scale):
             show("yaw from sideways (mrad/s)", [1e3 * (tracked[k]["yaw_cross"] - mine["yaw_cross"][k]) for k in both], 0.5 * scale)
     log = rows[-1]["stop_log"]
     at = [s["at"] for s in log]
-    theirs = [t for t in mine["stops"] if t <= ks.max()]  # (the app never settles its last 3 s)
+    # the live app does not know when the recording ends, so ignore a trailing end-of-recording stand
+    last_n = rows[-1]["n"]
+    theirs = [t for t in mine["stops"] if t <= last_n and (t < len(mine["v"]) - 1 or t in at)]
     same = len(at) == len(theirs) and all(abs(a - b) <= (1 if scale <= 1 else 5) for a, b in zip(at, theirs))
     print(f"   stops: app {len(at)}, pipeline {len(theirs)}: {'the same' if same else 'DIFFERENT'}{'' if scale <= 1 else ' (within 5 s)'}"
           + ("" if same else f"\n     app      {at}\n     pipeline {theirs}"))

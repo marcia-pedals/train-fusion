@@ -38,13 +38,30 @@ from labels.frames import CLOSE_CHIME, OPEN, OPEN_CHIME
 from model.fit import CHIME_EDGES
 
 N_REFINE = 2
+# Accelerometer line spectrum (`accel_spec`) uses a 5.12 s window centred on each frame's
+# middle (features/frames.py: ACC_NWIN = 512, pad = 206 -> last sample at n + 3.05 s), so
+# frame n's wheel-rotation lines arrive at the end of second n + 3.
+WHEEL_LAG = 3
+
+
+@dataclass
+class PendingWindow:
+    """The unsettled tail `s_end + 1 .. t1` at live second `t1`, stepped forward from the
+    settled belief at `s_end` without wheel-rotation lines."""
+    s_end: int  # last settled frame (-1 if t1 < WHEEL_LAG)
+    alpha: np.ndarray  # [L, N] filtered posteriors for frames s_end + 1 .. t1
+    b: np.ndarray  # [L, N] scaled prompt emissions for frames s_end + 1 .. t1
+    bwd: object  # callable(y, k) -> [N] backward step for transition into pending frame k
+    u_frame: np.ndarray | None = None  # [M, 3] travel heading in live gyro frame for steps step_start..t1-1
+    yaw_cross: np.ndarray | None = None  # [M] sideways-accel yaw rate for steps step_start..t1-1
+    step_start: int = 0
 
 
 @dataclass
 class Result:
     v: np.ndarray  # [T] posterior mean speed (smoothed), m/s
     v_sd: np.ndarray  # [T] posterior sd of speed
-    v_filt: np.ndarray  # [T] filtered (causal) mean speed
+    v_filt: np.ndarray  # [T] filtered (settled, with wheel) mean speed
     mode_p: np.ndarray  # [T, 6] smoothed mode probabilities (labels.frames order)
     path_mode: np.ndarray  # [T] Viterbi mode
     path_v: np.ndarray  # [T] Viterbi speed
@@ -52,7 +69,8 @@ class Result:
     phone: np.ndarray  # [T] phone state (RESTING / HELD / HANDLED)
     loglik: float
     gamma: np.ndarray = None  # [T, N] smoothed state posteriors (states.py order)
-    alpha: np.ndarray = None  # [T, N] filtered state posteriors
+    alpha: np.ndarray = None  # [T, N] filtered (settled) state posteriors
+    alpha_now: np.ndarray = None  # [T, N] current (live) state posteriors without wheel on last WHEEL_LAG s
     along: along.Along = None  # the along-track acceleration as the last pass used it (None: not used)
     live: along.LiveTrace = None  # ... and as the online filter had it (None: not used)
     # [T] the train's yaw rate (rad/s, positive = turning left) as its sideways acceleration
@@ -67,11 +85,26 @@ class Result:
     wheel_ll: np.ndarray = None  # [T, N_V] from emissions.log_emissions (reused by ride_view)
     rumble_offset: float | None = None  # whole-recording rumble gain offset (dB), None if unused
     rumble_offset_live: np.ndarray = None  # [T] causal rumble gain offset (dB), nan before lock
+    _pending_fn: object = None  # callable(t1) -> PendingWindow | None
 
     @property
     def mode_p_filt(self) -> np.ndarray:
-        """[T, 6] filtered mode probabilities."""
+        """[T, 6] filtered (settled) mode probabilities."""
         return states.mode_probs(self.alpha)
+
+    @property
+    def mode_p_now(self) -> np.ndarray:
+        """[T, 6] current (live) mode probabilities (without wheel on the last WHEEL_LAG s)."""
+        return states.mode_probs(self.alpha_now) if self.alpha_now is not None else self.mode_p_filt
+
+    @property
+    def v_now(self) -> np.ndarray:
+        """[T] current (live) posterior mean speed (m/s)."""
+        return self.alpha_now @ states.V if self.alpha_now is not None else self.v_filt
+
+    def pending_at(self, t1: int) -> PendingWindow | None:
+        """The unsettled tail at live second `t1` (None when wheel lines weren't delayed)."""
+        return self._pending_fn(t1) if self._pending_fn is not None else None
 
     def gamma_upto(self, t1: int) -> np.ndarray:
         """[t1 + 1, N] state posteriors of each frame up to t1, given the measurements up to
@@ -279,6 +312,46 @@ def _prep_transitions(p: dict) -> dict:
     }
 
 
+def _bwd_one(base: dict, heard_t: bool, f_all: np.ndarray | None,
+             ar_u_dmu: np.ndarray | None, ar_inv: np.ndarray | None,
+             ar_obs: tuple[float, float] | None, ar_w: float,
+             y: np.ndarray) -> np.ndarray:
+    """Single-step backward matvec matching `_Trans.bwd` (for pending live frames)."""
+    N = states.N
+    chime_st = states.idx(OPEN_CHIME)
+    out = np.zeros(N)
+    af = None
+    if ar_obs is not None and ar_u_dmu is not None:
+        af = emissions.ar1_rumble_factor(ar_obs[0], ar_u_dmu, ar_obs[1], ar_w)[ar_inv]
+    if af is not None:
+        d = base["Aq_csc"].data * af
+        if f_all is not None:
+            d = d * f_all[base["Aq_dv_at"]]
+        M = base["Aq_plain_bwd"]
+        _sparsetools.csr_matvec(N, N, M.indptr, M.indices, d[base["Aq_T_perm"]], y, out)
+        if heard_t:
+            out *= 1.0 - emissions.P_REANCHOR
+            if f_all is not None:
+                out += (emissions.P_REANCHOR * float(y[chime_st])) * f_all[base["re_to_u"]]
+            else:
+                out += emissions.P_REANCHOR * float(y[chime_st])
+        return out
+    if f_all is None:
+        M = base["Aq_plain_bwd"]
+        _sparsetools.csr_matvec(N, N, M.indptr, M.indices, M.data, y, out)
+        if heard_t:
+            out *= 1.0 - emissions.P_REANCHOR
+            out += emissions.P_REANCHOR * float(y[chime_st])
+        return out
+    fy = (f_all[base["q_to_u"]][:, None] * y[None, :]).ravel()
+    M = base["Aq_bwd"]
+    _sparsetools.csr_matvec(N, base["K"] * N, M.indptr, M.indices, M.data, fy, out)
+    if heard_t:
+        out *= 1.0 - emissions.P_REANCHOR
+        out += (emissions.P_REANCHOR * float(y[chime_st])) * f_all[base["re_to_u"]]
+    return out
+
+
 def _first_chime_only(heard: np.ndarray, window_s: int = 20) -> np.ndarray:
     """Keep only the first door-open chime cluster (within `window_s` of the first heard open
     chime). In hindsight smoothing and `smooth_upto`, P_REANCHOR is only needed to override
@@ -370,12 +443,24 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
     live = None
     rumble_offset_live = None
     log_b_out = log_b
+    alpha_now = None
+    pending_fn = None
+    has_wheel = "wheel" in use and "wheel" in parts
+    if has_wheel:
+        log_b_prompt = log_b_base.copy()
+        log_b_prompt[:, states.N_STOPPED:] -= states.over_regimes(parts["wheel"])
+        b_prompt = np.exp(log_b_prompt - log_b_prompt.max(axis=1, keepdims=True))
     if al is not None:
         # the online filter: the same model, with the direction and the zero as known at
         # each second (along.Live) in place of the whole recording's, and (when rumble is
         # used) a causal per-recording rumble gain offset (emissions.RumbleLive) updated
         # directly from `alpha` (gated on door chimes and fast cruises).
         b_base = np.exp(log_b_base - log_b_base.max(axis=1, keepdims=True))
+        ar_u_dmu = ar_inv = None
+        ar_w = float(q_rmb["ar_weight"]) if use_ar_rumble else 0.0
+        Aq_csc, Aq_dv_at = base["Aq_csc"], base["Aq_dv_at"]
+        Aq_rows, Aq_cols = base["Aq_rows"], base["Aq_cols"]
+        is_st_tr = (Aq_rows < states.N_STOPPED) & (Aq_cols < states.N_STOPPED)
         if use_rumble:
             log_b_live = log_b_base.copy()
             b = b_base.copy()
@@ -385,9 +470,6 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
                 ar_u_dmu, ar_inv = np.unique(np.round(ar_dmu, 5), return_inverse=True)
                 ar_y_live = np.full(max(T - 1, 0), np.nan)
                 ar_sd_live = np.full(max(T - 1, 0), float(q_rmb["ar_sd"]))
-                Aq_csc, Aq_dv_at = base["Aq_csc"], base["Aq_dv_at"]
-                Aq_rows, Aq_cols = base["Aq_rows"], base["Aq_cols"]
-                is_st_tr = (Aq_rows < states.N_STOPPED) & (Aq_cols < states.N_STOPPED)
         else:
             log_b_live = log_b
             b = msgs.b
@@ -413,72 +495,73 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
         open_chime_st, close_chime_st, open_st = states.idx(OPEN_CHIME), states.idx(CLOSE_CHIME), states.idx(OPEN)
         P_R = emissions.P_REANCHOR
         u_buf, v_buf, plain_buf = np.empty(K * N), np.empty(K * N), np.empty(N)
-        a = prior * b[0]
-        c[0] = a.sum()
-        alpha[0] = a / c[0]
-        blind = alpha[0]
-        if r_tracker is not None:
-            gate_chime = "chime" in use
-            seen_chime = (not gate_chime) or bool(any_chime[0])
-            if seen_chime:
-                r_tracker.update(rumble_x[0], alpha[0])
-        for t in range(T - 1):
+        gate_chime = "chime" in use
+
+        def _step_accel(t: int, al_t: np.ndarray, blind_t: np.ndarray, trk, r_trk, seen_ch: bool,
+                        lb_next_base: np.ndarray, b_next_in: np.ndarray):
             h_t = bool(heard[t])
             ar_f = None
-            if r_tracker is not None:
-                if gate_chime and any_chime[t + 1] and not seen_chime:
-                    seen_chime = True
-                    r_tracker.forget(1.0)
-                if seen_chime and r_tracker.delta is not None:
-                    rumble_offset_live[t + 1] = r_tracker.delta
+            ar_obs = None
+            r_off = np.nan
+            lb_next = lb_next_base
+            b_next = b_next_in
+            if r_trk is not None:
+                if gate_chime and any_chime[t + 1] and not seen_ch:
+                    seen_ch = True
+                    r_trk.forget(1.0)
+                if seen_ch and r_trk.delta is not None:
+                    r_off = r_trk.delta
                     if use_ar_rumble:
-                        obs = r_tracker.ar_obs(rumble_x[t], rumble_x[t + 1])
+                        obs = r_trk.ar_obs(rumble_x[t], rumble_x[t + 1])
                         if obs is not None:
-                            ar_y_live[t], ar_sd_live[t] = obs
+                            ar_obs = obs
                             ar_f = emissions.ar1_rumble_factor(
-                                obs[0], ar_u_dmu, obs[1], r_tracker.ar_weight)[ar_inv]
+                                obs[0], ar_u_dmu, obs[1], r_trk.ar_weight)[ar_inv]
                     else:
-                        r_ll = r_tracker.emit(rumble_x[t + 1])
+                        r_ll = r_trk.emit(rumble_x[t + 1])
                         if isinstance(r_ll, np.ndarray):
-                            log_b_live[t + 1] = log_b_base[t + 1] + r_ll
-                            b[t + 1] = np.exp(log_b_live[t + 1] - log_b_live[t + 1].max())
-            b_next = b[t + 1]
-            al_t = alpha[t]
+                            lb_next = lb_next_base + r_ll
+                            b_next = np.exp(lb_next - lb_next.max())
             if not ok[t]:
                 d_ar = Aq_csc.data * ar_f if ar_f is not None else None
-                for cur, is_blind in ((blind, True), (al_t, False)):
+                blind_next = blind_t
+                al_next = al_t
+                c_next = 1.0
+                for cur, is_blind in ((blind_t, True), (al_t, False)):
                     plain_buf.fill(0.0)
                     if d_ar is not None:
                         _sparsetools.csr_matvec(N, N, Aq_csc.indptr, Aq_csc.indices, d_ar, cur, plain_buf)
                     else:
                         _sparsetools.csr_matvec(N, N, M_plain.indptr, M_plain.indices, M_plain.data, cur, plain_buf)
                     if h_t:
-                        plain_buf *= 1.0 - P_R
+                        plain_buf[:] *= 1.0 - P_R
                         plain_buf[open_chime_st] += P_R * float(cur.sum())
                     nxt = plain_buf * b_next
                     if is_blind:
-                        blind = nxt / nxt.sum()
+                        blind_next = nxt / nxt.sum()
                     else:
-                        c[t + 1] = nxt.sum()
-                        alpha[t + 1] = nxt / c[t + 1]
-                if r_tracker is not None:
+                        c_next = float(nxt.sum())
+                        al_next = nxt / c_next
+                if r_trk is not None:
                     if h_t:
-                        r_tracker.forget(P_R * float(al_t[jump_states].sum()) * float(b_next[open_chime_st]) / c[t + 1])
-                    if seen_chime:
-                        r_tracker.update(rumble_x[t + 1], alpha[t + 1])
-                continue
-            if tracker is None:
-                tracker = along.Live(dv_u / states.DT, acc[t], emissions.ACCEL_OUTLIER)
+                        r_trk.forget(P_R * float(al_t[jump_states].sum()) * float(b_next[open_chime_st]) / c_next)
+                    if seen_ch:
+                        r_trk.update(rumble_x[t + 1], al_next)
+                return al_next, c_next, blind_next, trk, seen_ch, lb_next, b_next, None, ar_obs, r_off, None, None, None, None, np.nan
+            if trk is None:
+                trk = along.Live(dv_u / states.DT, acc[t], emissions.ACCEL_OUTLIER)
+            before_u, before_known = trk.u
+            v_t = float(al_t @ states.V)
             if ar_f is None:
                 u_buf.fill(0.0)
                 _sparsetools.csr_matvec(K * N, N, M_move.indptr, M_move.indices, M_move.data, al_t, u_buf)
                 u_m = u_buf.reshape(K, N)
                 v_buf.fill(0.0)
-                _sparsetools.csr_matvec(K * N, N, M_move.indptr, M_move.indices, M_move.data, blind, v_buf)
+                _sparsetools.csr_matvec(K * N, N, M_move.indptr, M_move.indices, M_move.data, blind_t, v_buf)
                 v_m = v_buf.reshape(K, N)
                 b_st = b_next[:N_ST]
                 u_st = al_t[:N_ST] @ S_stand
-                v_st = blind[:N_ST] @ S_stand
+                v_st = blind_t[:N_ST] @ S_stand
                 wm_st = u_st * b_st
                 wb_st = v_st * b_st
                 if not h_t:
@@ -486,7 +569,7 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
                     s_b = float(wb_dv13.sum()) + float(wb_st.sum())
                     blind_pre = v_m.sum(axis=0)
                     blind_pre[:N_ST] += v_st
-                    blind = (blind_pre * b_next) / s_b
+                    blind_next = (blind_pre * b_next) / s_b
                     wm_dv13 = u_m @ b_next
                     s_m = float(wm_dv13.sum()) + float(wm_st.sum())
                     w_agree = np.zeros(D)
@@ -497,14 +580,14 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
                     b_chime = float(b_next[open_chime_st])
                     wb_dv = np.zeros(D)
                     wb_dv[q_to_u] = (1.0 - P_R) * (v_m @ b_next)
-                    wb_dv += (P_R * b_chime) * np.bincount(re_move_dv, blind[N_ST:], minlength=D)
+                    wb_dv += (P_R * b_chime) * np.bincount(re_move_dv, blind_t[N_ST:], minlength=D)
                     wb_st_h = (1.0 - P_R) * wb_st
-                    wb_st_h[open_chime_st] += P_R * float(blind[:N_ST].sum()) * b_chime
+                    wb_st_h[open_chime_st] += P_R * float(blind_t[:N_ST].sum()) * b_chime
                     s_b = float(wb_dv.sum()) + float(wb_st_h.sum())
                     blind_pre = (1.0 - P_R) * v_m.sum(axis=0)
                     blind_pre[:N_ST] += (1.0 - P_R) * v_st
-                    blind_pre[open_chime_st] += P_R * float(blind.sum())
-                    blind = (blind_pre * b_next) / s_b
+                    blind_pre[open_chime_st] += P_R * float(blind_t.sum())
+                    blind_next = (blind_pre * b_next) / s_b
                     wm_dv = np.zeros(D)
                     wm_dv[q_to_u] = (1.0 - P_R) * (u_m @ b_next)
                     wm_dv += (P_R * b_chime) * np.bincount(re_move_dv, al_t[N_ST:], minlength=D)
@@ -514,14 +597,12 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
                     w_agree = (wm_dv / s_m) * (wb_dv / s_b)
                     w_still = (float(wb_st_h[open_chime_st] + wb_st_h[close_chime_st])
                                + float(wb_st_h[open_st]) * (float(wm_st_h.sum()) / s_m)) / s_b
-                live.factor[t] = tracker.step((acc[t] + acc[t + 1]) * 0.5, turning[t], turn[t], float(al_t @ states.V),
-                                              w_agree, w_still, max(1.0 - float(w_agree.sum()) - w_still, 0.0),
-                                              dq[t] if rests[t] and rests[t + 1] else None, all_dv=h_t)
-                u_in[t], known_in[t] = (live.u[t - 1], live.known[t - 1]) if t else (0.0, False)
-                live.y[t] = tracker.y
-                live.u[t], live.known[t] = tracker.u
-                live.u_frame[t] = tracker.u_frame
-                f_all = live.factor[t]
+                f_all = trk.step((acc[t] + acc[t + 1]) * 0.5, turning[t], turn[t], v_t,
+                                 w_agree, w_still, max(1.0 - float(w_agree.sum()) - w_still, 0.0),
+                                 dq[t] if rests[t] and rests[t + 1] else None, all_dv=h_t)
+                y_step = trk.y
+                u_after, known_after = trk.u
+                u_frame_after = trk.u_frame
                 f13 = f_all[q_to_u]
                 a_pre = f13 @ u_m
                 a_pre[:N_ST] += f13[d0_13] * u_st
@@ -530,14 +611,14 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
                     a_pre *= 1.0 - P_R
                     a_pre[open_chime_st] += P_R * float(al_t @ f_re)
                 a = a_pre * b_next
-                c[t + 1] = a.sum()
-                alpha[t + 1] = a / c[t + 1]
+                c_next = float(a.sum())
+                al_next = a / c_next
                 if h_t:
                     jump_mass = P_R * float(al_t[jump_states] @ f_re[jump_states]) * float(b_next[open_chime_st])
-                    tracker.forget(jump_mass / c[t + 1])
+                    trk.forget(jump_mass / c_next)
             else:
                 d_ar = Aq_csc.data * ar_f
-                vb = blind[Aq_rows] * d_ar * b_next[Aq_cols]
+                vb = blind_t[Aq_rows] * d_ar * b_next[Aq_cols]
                 vm = al_t[Aq_rows] * d_ar * b_next[Aq_cols]
                 wb_dv = np.bincount(Aq_dv_at[~is_st_tr], vb[~is_st_tr], minlength=D)
                 wm_dv = np.bincount(Aq_dv_at[~is_st_tr], vm[~is_st_tr], minlength=D)
@@ -545,10 +626,10 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
                 wm_st = np.bincount(Aq_cols[is_st_tr], vm[is_st_tr], minlength=N_ST)
                 if h_t:
                     b_chime = float(b_next[open_chime_st])
-                    wb_dv = (1.0 - P_R) * wb_dv + (P_R * b_chime) * np.bincount(re_move_dv, blind[N_ST:], minlength=D)
+                    wb_dv = (1.0 - P_R) * wb_dv + (P_R * b_chime) * np.bincount(re_move_dv, blind_t[N_ST:], minlength=D)
                     wm_dv = (1.0 - P_R) * wm_dv + (P_R * b_chime) * np.bincount(re_move_dv, al_t[N_ST:], minlength=D)
                     wb_st = (1.0 - P_R) * wb_st
-                    wb_st[open_chime_st] += P_R * float(blind[:N_ST].sum()) * b_chime
+                    wb_st[open_chime_st] += P_R * float(blind_t[:N_ST].sum()) * b_chime
                     wm_st = (1.0 - P_R) * wm_st
                     wm_st[open_chime_st] += P_R * float(al_t[:N_ST].sum()) * b_chime
                 s_b = float(wb_dv.sum()) + float(wb_st.sum())
@@ -557,46 +638,135 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
                 w_still = (float(wb_st[open_chime_st] + wb_st[close_chime_st])
                            + float(wb_st[open_st]) * (float(wm_st.sum()) / s_m)) / s_b
                 plain_buf.fill(0.0)
-                _sparsetools.csr_matvec(N, N, Aq_csc.indptr, Aq_csc.indices, d_ar, blind, plain_buf)
+                _sparsetools.csr_matvec(N, N, Aq_csc.indptr, Aq_csc.indices, d_ar, blind_t, plain_buf)
                 if h_t:
-                    plain_buf *= 1.0 - P_R
-                    plain_buf[open_chime_st] += P_R * float(blind.sum())
-                blind = (plain_buf * b_next) / s_b
-                live.factor[t] = tracker.step((acc[t] + acc[t + 1]) * 0.5, turning[t], turn[t], float(al_t @ states.V),
-                                              w_agree, w_still, max(1.0 - float(w_agree.sum()) - w_still, 0.0),
-                                              dq[t] if rests[t] and rests[t + 1] else None, all_dv=h_t)
-                u_in[t], known_in[t] = (live.u[t - 1], live.known[t - 1]) if t else (0.0, False)
-                live.y[t] = tracker.y
-                live.u[t], live.known[t] = tracker.u
-                live.u_frame[t] = tracker.u_frame
-                f_all = live.factor[t]
+                    plain_buf[:] *= 1.0 - P_R
+                    plain_buf[open_chime_st] += P_R * float(blind_t.sum())
+                blind_next = (plain_buf * b_next) / s_b
+                f_all = trk.step((acc[t] + acc[t + 1]) * 0.5, turning[t], turn[t], v_t,
+                                 w_agree, w_still, max(1.0 - float(w_agree.sum()) - w_still, 0.0),
+                                 dq[t] if rests[t] and rests[t + 1] else None, all_dv=h_t)
+                y_step = trk.y
+                u_after, known_after = trk.u
+                u_frame_after = trk.u_frame
                 d_full = d_ar * f_all[Aq_dv_at]
                 plain_buf.fill(0.0)
                 _sparsetools.csr_matvec(N, N, Aq_csc.indptr, Aq_csc.indices, d_full, al_t, plain_buf)
                 if h_t:
                     f_re = f_all[re_to_u]
-                    plain_buf *= 1.0 - P_R
+                    plain_buf[:] *= 1.0 - P_R
                     plain_buf[open_chime_st] += P_R * float(al_t @ f_re)
                 a = plain_buf * b_next
-                c[t + 1] = a.sum()
-                alpha[t + 1] = a / c[t + 1]
+                c_next = float(a.sum())
+                al_next = a / c_next
                 if h_t:
                     jump_mass = P_R * float(al_t[jump_states] @ f_re[jump_states]) * float(b_next[open_chime_st])
-                    tracker.forget(jump_mass / c[t + 1])
-            if r_tracker is not None:
+                    trk.forget(jump_mass / c_next)
+            if r_trk is not None:
                 if h_t:
-                    r_tracker.forget(P_R * float(al_t[jump_states] @ f_all[re_to_u][jump_states])
-                                     * float(b_next[open_chime_st]) / c[t + 1])
-                if seen_chime:
-                    r_tracker.update(rumble_x[t + 1], alpha[t + 1])
+                    r_trk.forget(P_R * float(al_t[jump_states] @ f_all[re_to_u][jump_states])
+                                 * float(b_next[open_chime_st]) / c_next)
+                if seen_ch:
+                    r_trk.update(rumble_x[t + 1], al_next)
+            yaw_c = -(float(y_step[0]) * float(before_u[1]) - float(y_step[1]) * float(before_u[0])) / v_t if (before_known and v_t > along.CROSS_MIN_V) else np.nan
+            return al_next, c_next, blind_next, trk, seen_ch, lb_next, b_next, f_all, ar_obs, r_off, y_step, u_after, known_after, u_frame_after, yaw_c
+
+        a = prior * b[0]
+        c[0] = a.sum()
+        alpha[0] = a / c[0]
+        blind = alpha[0]
+        seen_chime = False
+        if r_tracker is not None:
+            seen_chime = (not gate_chime) or bool(any_chime[0])
+            if seen_chime:
+                r_tracker.update(rumble_x[0], alpha[0])
+        snaps = [None] * T if has_wheel else None
+        if has_wheel:
+            snaps[0] = (blind.copy(), None, None if r_tracker is None else r_tracker.copy(), seen_chime)
+        for t in range(T - 1):
+            (al_n, c_n, blind, tracker, seen_chime, lb_n, b_n, f_all, ar_obs, r_off,
+             y_step, u_after, known_after, u_frame_after, _) = _step_accel(
+                t, alpha[t], blind, tracker, r_tracker, seen_chime, log_b_base[t + 1], b[t + 1])
+            alpha[t + 1], c[t + 1] = al_n, c_n
+            if use_rumble:
+                if np.isfinite(r_off):
+                    rumble_offset_live[t + 1] = r_off
+                if ar_obs is not None:
+                    ar_y_live[t], ar_sd_live[t] = ar_obs
+                elif not use_ar_rumble:
+                    log_b_live[t + 1], b[t + 1] = lb_n, b_n
+            if f_all is not None:
+                live.factor[t] = f_all
+                u_in[t], known_in[t] = (live.u[t - 1], live.known[t - 1]) if t else (0.0, False)
+                live.y[t] = y_step
+                live.u[t], live.known[t] = u_after, known_after
+                live.u_frame[t] = u_frame_after
+            if has_wheel:
+                snaps[t + 1] = (blind.copy(), None if tracker is None else tracker.copy(),
+                                None if r_tracker is None else r_tracker.copy(), seen_chime)
         msgs = hmm.Messages(None, alpha, c, float(np.log(c).sum() + log_b_live.max(axis=1).sum()), b=b)
         log_b_out = log_b_live
         ar_live_arg = (ar_dmu, ar_y_live, ar_sd_live, float(q_rmb["ar_weight"])) if use_ar_rumble else None
         trans = _Trans(base, heard_smooth, live.factor, ar=ar_live_arg)
 
         v_filt = alpha @ states.V
-        ok = known_in & (v_filt > along.CROSS_MIN_V)
-        yaw_cross_filt[ok] = -_across(live.y, u_in)[ok] / v_filt[ok]
+        ok_yc = known_in & (v_filt > along.CROSS_MIN_V)
+        yaw_cross_filt[ok_yc] = -_across(live.y, u_in)[ok_yc] / v_filt[ok_yc]
+
+        if has_wheel:
+            def _run_pending_accel(t1: int) -> PendingWindow:
+                s_end = t1 - WHEEL_LAG if t1 >= WHEEL_LAG else -1
+                t_start = s_end + 1
+                L = t1 - s_end
+                al_p = np.empty((L, N))
+                b_p = np.empty((L, N))
+                f_p: list[np.ndarray | None] = [None] * L
+                ar_p: list[tuple[float, float] | None] = [None] * L
+                step_start = max(0, s_end)
+                M_steps = t1 - step_start
+                uf_p = np.full((M_steps, 3), np.nan)
+                yc_p = np.full(M_steps, np.nan)
+                if s_end < 0:
+                    a0 = prior * b_prompt[0]
+                    al_cur = a0 / a0.sum()
+                    bl_cur = al_cur
+                    trk_cur = None
+                    r_cur = emissions.RumbleLive(q_rmb) if use_rumble else None
+                    sc_cur = (not gate_chime) or bool(any_chime[0]) if r_cur is not None else False
+                    if r_cur is not None and sc_cur:
+                        r_cur.update(rumble_x[0], al_cur)
+                    al_p[0] = al_cur
+                    b_p[0] = b_prompt[0]
+                    k0 = 1
+                else:
+                    al_cur = alpha[s_end]
+                    bl_s, trk_s, r_s, sc_cur = snaps[s_end]
+                    bl_cur = bl_s.copy()
+                    trk_cur = None if trk_s is None else trk_s.copy()
+                    r_cur = None if r_s is None else r_s.copy()
+                    k0 = 0
+                for k in range(k0, L):
+                    st = t_start + k - 1
+                    (al_cur, _, bl_cur, trk_cur, sc_cur, _, b_n, f_all, ar_obs, _,
+                     _, _, _, uf_after, yc) = _step_accel(
+                        st, al_cur, bl_cur, trk_cur, r_cur, sc_cur, log_b_prompt[st + 1], b_prompt[st + 1])
+                    al_p[k] = al_cur
+                    b_p[k] = b_n
+                    f_p[k] = f_all
+                    ar_p[k] = ar_obs
+                    if uf_after is not None:
+                        uf_p[st - step_start] = uf_after
+                    yc_p[st - step_start] = yc
+                def _bwd(y, k):
+                    st = t_start + k - 1
+                    return _bwd_one(base, bool(heard_smooth[st]), f_p[k], ar_u_dmu, ar_inv, ar_p[k], ar_w, y)
+                return PendingWindow(s_end=s_end, alpha=al_p, b=b_p, bwd=_bwd,
+                                     u_frame=uf_p, yaw_cross=yc_p, step_start=step_start)
+
+            alpha_now = np.empty_like(alpha)
+            for t in range(T):
+                alpha_now[t] = _run_pending_accel(t).alpha[-1]
+            pending_fn = _run_pending_accel
     elif use_rumble:
         # without accel, still run rumble's causal tracker so v_filt and gamma_upto stay causal
         N = states.N
@@ -609,63 +779,169 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
         b = b_base.copy()
         r_tracker = emissions.RumbleLive(q_rmb)
         rumble_offset_live = np.full(T, np.nan)
+        ar_u_dmu = ar_inv = None
+        ar_w = float(q_rmb["ar_weight"]) if use_ar_rumble else 0.0
+        Aq_csc = base["Aq_csc"]
         if use_ar_rumble:
             ar_u_dmu, ar_inv = np.unique(np.round(ar_dmu, 5), return_inverse=True)
             ar_y_live = np.full(max(T - 1, 0), np.nan)
             ar_sd_live = np.full(max(T - 1, 0), float(q_rmb["ar_sd"]))
-            Aq_csc = base["Aq_csc"]
         alpha, c = np.zeros_like(msgs.alpha), np.zeros(T)
         plain_buf = np.empty(N)
+        door_only = not has_speed_base
+        gate_chime = "chime" in use
+
+        def _step_rumble(t: int, al_t: np.ndarray, r_trk, seen_ch: bool,
+                         lb_next_base: np.ndarray, b_next_in: np.ndarray):
+            h_t = bool(heard[t])
+            if gate_chime and any_chime[t + 1] and not seen_ch:
+                seen_ch = True
+                r_trk.forget(1.0)
+            ar_f = None
+            ar_obs = None
+            r_off = np.nan
+            lb_next = lb_next_base
+            b_next = b_next_in
+            if seen_ch and r_trk.delta is not None:
+                r_off = r_trk.delta
+                if use_ar_rumble:
+                    obs = r_trk.ar_obs(rumble_x[t], rumble_x[t + 1])
+                    if obs is not None:
+                        ar_obs = obs
+                        ar_f = emissions.ar1_rumble_factor(
+                            obs[0], ar_u_dmu, obs[1], r_trk.ar_weight)[ar_inv]
+                else:
+                    r_ll = r_trk.emit(rumble_x[t + 1])
+                    if isinstance(r_ll, np.ndarray):
+                        lb_next = lb_next_base + r_ll
+                        b_next = np.exp(lb_next - lb_next.max())
+            plain_buf.fill(0.0)
+            if ar_f is not None:
+                _sparsetools.csr_matvec(N, N, Aq_csc.indptr, Aq_csc.indices, Aq_csc.data * ar_f, al_t, plain_buf)
+            else:
+                _sparsetools.csr_matvec(N, N, M_plain.indptr, M_plain.indices, M_plain.data, al_t, plain_buf)
+            if h_t:
+                plain_buf[:] *= 1.0 - P_R
+                plain_buf[open_chime_st] += P_R * float(al_t.sum())
+            a_n = plain_buf * b_next
+            c_n = float(a_n.sum())
+            al_n = a_n / c_n
+            if h_t:
+                r_trk.forget(P_R * float(al_t[jump_states].sum()) * float(b_next[open_chime_st]) / c_n)
+            if seen_ch:
+                r_trk.update(rumble_x[t + 1], al_n, door_only=door_only)
+            return al_n, c_n, seen_ch, lb_next, b_next, ar_obs, r_off
+
         a = prior * b[0]
         c[0] = a.sum()
         alpha[0] = a / c[0]
-        door_only = not has_speed_base
-        gate_chime = "chime" in use
         seen_chime = (not gate_chime) or bool(any_chime[0])
         if seen_chime:
             r_tracker.update(rumble_x[0], alpha[0], door_only=door_only)
+        snaps = [None] * T if has_wheel else None
+        if has_wheel:
+            snaps[0] = (r_tracker.copy(), seen_chime)
         for t in range(T - 1):
-            h_t = bool(heard[t])
-            if gate_chime and any_chime[t + 1] and not seen_chime:
-                seen_chime = True
-                r_tracker.forget(1.0)
-            ar_f = None
-            if seen_chime and r_tracker.delta is not None:
-                rumble_offset_live[t + 1] = r_tracker.delta
-                if use_ar_rumble:
-                    obs = r_tracker.ar_obs(rumble_x[t], rumble_x[t + 1])
-                    if obs is not None:
-                        ar_y_live[t], ar_sd_live[t] = obs
-                        ar_f = emissions.ar1_rumble_factor(
-                            obs[0], ar_u_dmu, obs[1], r_tracker.ar_weight)[ar_inv]
-                else:
-                    r_ll = r_tracker.emit(rumble_x[t + 1])
-                    if isinstance(r_ll, np.ndarray):
-                        log_b_live[t + 1] = log_b_base[t + 1] + r_ll
-                        b[t + 1] = np.exp(log_b_live[t + 1] - log_b_live[t + 1].max())
-            plain_buf.fill(0.0)
-            if ar_f is not None:
-                _sparsetools.csr_matvec(N, N, Aq_csc.indptr, Aq_csc.indices, Aq_csc.data * ar_f, alpha[t], plain_buf)
-            else:
-                _sparsetools.csr_matvec(N, N, M_plain.indptr, M_plain.indices, M_plain.data, alpha[t], plain_buf)
-            if h_t:
-                plain_buf *= 1.0 - P_R
-                plain_buf[open_chime_st] += P_R * float(alpha[t].sum())
-            a = plain_buf * b[t + 1]
-            c[t + 1] = a.sum()
-            alpha[t + 1] = a / c[t + 1]
-            if h_t:
-                r_tracker.forget(P_R * float(alpha[t][jump_states].sum()) * float(b[t + 1, open_chime_st]) / c[t + 1])
-            if seen_chime:
-                r_tracker.update(rumble_x[t + 1], alpha[t + 1], door_only=door_only)
+            al_n, c_n, seen_chime, lb_n, b_n, ar_obs, r_off = _step_rumble(
+                t, alpha[t], r_tracker, seen_chime, log_b_base[t + 1], b[t + 1])
+            alpha[t + 1], c[t + 1] = al_n, c_n
+            if np.isfinite(r_off):
+                rumble_offset_live[t + 1] = r_off
+            if ar_obs is not None:
+                ar_y_live[t], ar_sd_live[t] = ar_obs
+            elif not use_ar_rumble:
+                log_b_live[t + 1], b[t + 1] = lb_n, b_n
+            if has_wheel:
+                snaps[t + 1] = (r_tracker.copy(), seen_chime)
         msgs = hmm.Messages(None, alpha, c, float(np.log(c).sum() + log_b_live.max(axis=1).sum()), b=b)
         log_b_out = log_b_live
         ar_live_arg = (ar_dmu, ar_y_live, ar_sd_live, float(q_rmb["ar_weight"])) if use_ar_rumble else None
         trans = _Trans(base, heard_smooth, ar=ar_live_arg)
+
+        if has_wheel:
+            def _run_pending_rumble(t1: int) -> PendingWindow:
+                s_end = t1 - WHEEL_LAG if t1 >= WHEEL_LAG else -1
+                t_start = s_end + 1
+                L = t1 - s_end
+                al_p = np.empty((L, N))
+                b_p = np.empty((L, N))
+                ar_p: list[tuple[float, float] | None] = [None] * L
+                if s_end < 0:
+                    a0 = prior * b_prompt[0]
+                    al_cur = a0 / a0.sum()
+                    r_cur = emissions.RumbleLive(q_rmb)
+                    sc_cur = (not gate_chime) or bool(any_chime[0])
+                    if sc_cur:
+                        r_cur.update(rumble_x[0], al_cur, door_only=door_only)
+                    al_p[0] = al_cur
+                    b_p[0] = b_prompt[0]
+                    k0 = 1
+                else:
+                    al_cur = alpha[s_end]
+                    r_s, sc_cur = snaps[s_end]
+                    r_cur = r_s.copy()
+                    k0 = 0
+                for k in range(k0, L):
+                    st = t_start + k - 1
+                    al_cur, _, sc_cur, _, b_n, ar_obs, _ = _step_rumble(
+                        st, al_cur, r_cur, sc_cur, log_b_prompt[st + 1], b_prompt[st + 1])
+                    al_p[k] = al_cur
+                    b_p[k] = b_n
+                    ar_p[k] = ar_obs
+                def _bwd(y, k):
+                    st = t_start + k - 1
+                    return _bwd_one(base, bool(heard_smooth[st]), None, ar_u_dmu, ar_inv, ar_p[k], ar_w, y)
+                return PendingWindow(s_end=s_end, alpha=al_p, b=b_p, bwd=_bwd)
+
+            alpha_now = np.empty_like(alpha)
+            for t in range(T):
+                alpha_now[t] = _run_pending_rumble(t).alpha[-1]
+            pending_fn = _run_pending_rumble
+    elif has_wheel:
+        N = states.N
+        M_plain = base["Aq_plain_fwd"]
+        open_chime_st = states.idx(OPEN_CHIME)
+        P_R = emissions.P_REANCHOR
+        plain_buf = np.empty(N)
+        al_base = msgs.alpha
+
+        def _run_pending_plain(t1: int) -> PendingWindow:
+            s_end = t1 - WHEEL_LAG if t1 >= WHEEL_LAG else -1
+            t_start = s_end + 1
+            L = t1 - s_end
+            al_p = np.empty((L, N))
+            b_p = b_prompt[t_start:t1 + 1]
+            if s_end < 0:
+                a0 = prior * b_prompt[0]
+                al_cur = a0 / a0.sum()
+                al_p[0] = al_cur
+                k0 = 1
+            else:
+                al_cur = al_base[s_end]
+                k0 = 0
+            for k in range(k0, L):
+                st = t_start + k - 1
+                plain_buf.fill(0.0)
+                _sparsetools.csr_matvec(N, N, M_plain.indptr, M_plain.indices, M_plain.data, al_cur, plain_buf)
+                if heard[st]:
+                    plain_buf[:] *= 1.0 - P_R
+                    plain_buf[open_chime_st] += P_R * float(al_cur.sum())
+                a_n = plain_buf * b_prompt[st + 1]
+                al_cur = a_n / a_n.sum()
+                al_p[k] = al_cur
+            def _bwd(y, k):
+                st = t_start + k - 1
+                return _bwd_one(base, bool(heard_smooth[st]), None, None, None, None, 0.0, y)
+            return PendingWindow(s_end=s_end, alpha=al_p, b=b_p, bwd=_bwd)
+
+        alpha_now = np.empty_like(al_base)
+        for t in range(T):
+            alpha_now[t] = _run_pending_plain(t).alpha[-1]
+        pending_fn = _run_pending_plain
     alpha = msgs.alpha
     return Result(v=v, v_sd=np.sqrt(np.maximum(gamma @ states.V**2 - v**2, 0)), v_filt=alpha @ states.V,
                   mode_p=states.mode_probs(gamma), path_mode=states.MODE[path], path_v=states.V[path], path_regime=states.REGIME[path],
-                  phone=phone, loglik=loglik, gamma=gamma, alpha=alpha, along=al, live=live,
+                  phone=phone, loglik=loglik, gamma=gamma, alpha=alpha, alpha_now=alpha_now, along=al, live=live,
                   yaw_cross=yaw_cross, yaw_cross_filt=yaw_cross_filt,
                   msgs=msgs, log_b=log_b_out, trans=trans, tone_ll=parts.get("tone"), wheel_ll=parts.get("wheel"),
-                  rumble_offset=rumble_offset, rumble_offset_live=rumble_offset_live)
+                  rumble_offset=rumble_offset, rumble_offset_live=rumble_offset_live, _pending_fn=pending_fn)

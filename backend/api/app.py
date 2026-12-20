@@ -30,6 +30,7 @@ from .ports import Blobs, Docs, Identity, InvalidToken
 log = logging.getLogger("api")
 
 RECORDING_ID = r"^[0-9]{8}T[0-9]{6}Z$"
+OPAQUE_RIDE_ID = re.compile(r"^([0-9]{8}T[0-9]{6}Z)-([0-9a-f]{16})$")
 UPLOAD_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}")
 FILE_NAME = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
 CONTENT_TYPE = r"^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,63}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,63}$"
@@ -39,8 +40,15 @@ MAX_MEASUREMENT_BODY = 256 * 1024
 MAX_UPLOAD_BODY = 64 * 1024
 MAX_POSTERIOR_META_BODY = 4 * 1024
 ROLES = ("member", "admin")
+SHORT_STATIONS = {
+    "San Francisco 4th & King Street": "San Francisco",
+    "South San Francisco": "South SF",
+    "California Avenue": "California Ave",
+    "San Jose Diridon": "San Jose",
+}
 
 # Firestore field projections for list/summary views (skips large blobs like trajectory and upload files).
+# `stops` is projected only to compute `route` in summary responses and is omitted from the response.
 MEASUREMENT_SUMMARY_FIELDS = (
     "ride_id",
     "started_unix_s",
@@ -50,17 +58,31 @@ MEASUREMENT_SUMMARY_FIELDS = (
     "station_confidence",
     "stops",
     "uid",
+    "device_hash",
     "shared_at",
     "deletion_requested_at",
 )
-ADMIN_MEASUREMENT_SUMMARY_FIELDS = MEASUREMENT_SUMMARY_FIELDS + ("device_hash",)
-UPLOAD_LIST_FIELDS = ("recording_id", "status", "uid", "created_at", "deletion_requested_at")
-ADMIN_UPLOAD_LIST_FIELDS = UPLOAD_LIST_FIELDS + ("device_hash",)
+UPLOAD_LIST_FIELDS = ("recording_id", "status", "uid", "device_hash", "created_at", "deletion_requested_at")
 
 
 def role_of(user: dict | None) -> Literal["member", "admin"]:
     role = (user or {}).get("role")
     return role if role in ROLES else "member"
+
+
+def station_short_name(name: str) -> str:
+    return SHORT_STATIONS.get(name, name)
+
+
+def compute_route(stops: Sequence[dict] | None) -> str | None:
+    """Short origin → destination string from a measurement's stops, or None if none are named."""
+    named = [s["station"] for s in (stops or []) if isinstance(s.get("station"), str) and s["station"]]
+    if not named:
+        return None
+    origin = station_short_name(named[0])
+    if len(named) == 1:
+        return origin
+    return f"{origin} → {station_short_name(named[-1])}"
 
 
 @dataclass
@@ -101,6 +123,10 @@ def bad_request(message: str) -> ApiError:
 
 def not_found() -> ApiError:
     return ApiError(404, "not_found", "There's no such upload.")
+
+
+def ride_not_found() -> ApiError:
+    return ApiError(404, "not_found", "There's no such ride.")
 
 
 def error_response(status: int, error: str, message: str, **extra: Any) -> JSONResponse:
@@ -300,9 +326,14 @@ def create_app(deps: Deps | None = None) -> FastAPI:
             raise ApiError(403, "forbidden", "Admin access is required.")
         return uid
 
-    def optional_account(request: Request) -> str | None:
+    def optional_account_user(request: Request) -> tuple[str | None, dict | None]:
         claims = claims_of(request)
-        return registered(claims) if claims is not None else None
+        if claims is None:
+            return None, None
+        return registered_user(claims)
+
+    def optional_account(request: Request) -> str | None:
+        return optional_account_user(request)[0]
 
     def optional_device(request: Request) -> str | None:
         secret = request.headers.get("x-device-secret")
@@ -523,17 +554,22 @@ def create_app(deps: Deps | None = None) -> FastAPI:
             found.update(docs.query("measurements", "uid", uid, select=select))
         return found
 
+    def opaque_ride_id(recording_id: str, device_hash: str | None) -> str:
+        return f"{recording_id}-{device_hash[:16]}" if device_hash else recording_id
+
     def format_measurement(raw_doc: dict, *, summary: bool) -> dict:
+        recording_id = raw_doc["ride_id"]
+        ride_id = opaque_ride_id(recording_id, raw_doc.get("device_hash"))
         if summary:
-            stops = [{"station": s.get("station")} for s in (raw_doc.get("stops") or [])]
             return {
-                "id": raw_doc["ride_id"],
+                "id": recording_id,
+                "ride_id": ride_id,
                 "started_unix_s": raw_doc.get("started_unix_s"),
                 "ended_unix_s": raw_doc.get("ended_unix_s"),
                 "train": raw_doc.get("train"),
                 "direction": raw_doc.get("direction"),
                 "station_confidence": raw_doc.get("station_confidence"),
-                "stops": stops,
+                "route": compute_route(raw_doc.get("stops")),
                 "linked": raw_doc.get("uid") is not None,
                 "shared_at_unix_s": unix(raw_doc.get("shared_at")),
                 "deletion_requested": raw_doc.get("deletion_requested_at") is not None,
@@ -545,8 +581,9 @@ def create_app(deps: Deps | None = None) -> FastAPI:
         linked = d.pop("uid", None) is not None
         shared = d.pop("shared_at", None)
         deletion_requested = d.pop("deletion_requested_at", None) is not None
-        return {"id": d.pop("ride_id"), **d, "linked": linked, "shared_at_unix_s": unix(shared),
-                "deletion_requested": deletion_requested}
+        d.pop("ride_id", None)
+        return {"id": recording_id, "ride_id": ride_id, **d, "linked": linked,
+                "shared_at_unix_s": unix(shared), "deletion_requested": deletion_requested}
 
     @app.get("/v1/measurements")
     def list_measurements(who: tuple = Depends(device_or_account), summary: bool = False):
@@ -657,19 +694,73 @@ def create_app(deps: Deps | None = None) -> FastAPI:
         docs.update(f"uploads/{upload_id}", {"status": "complete", "completed_at": deps.now()})
         return {"status": "complete"}
 
-    @app.get("/v1/uploads")
-    def list_uploads(who: tuple = Depends(device_or_account)):
-        found = mine(*who, select=UPLOAD_LIST_FIELDS)
-        out = [{
-            "upload_id": i,
-            "recording_id": u["recording_id"],
+    def format_upload(upload_id: str, u: dict) -> dict:
+        recording_id = u["recording_id"]
+        return {
+            "upload_id": upload_id,
+            "recording_id": recording_id,
+            "ride_id": opaque_ride_id(recording_id, u.get("device_hash")),
             "status": u["status"],
             "linked": u.get("uid") is not None,
             "created_unix_s": unix(u["created_at"]),
             "deletion_requested": u.get("deletion_requested_at") is not None,
-        } for i, u in found.items()]
+        }
+
+    def owns_doc(doc: dict, device_hash: str | None, uid: str | None) -> bool:
+        return ((device_hash is not None and doc.get("device_hash") == device_hash)
+                or (uid is not None and doc.get("uid") == uid))
+
+    @app.get("/v1/uploads")
+    def list_uploads(who: tuple = Depends(device_or_account)):
+        found = mine(*who, select=UPLOAD_LIST_FIELDS)
+        out = [format_upload(i, u) for i, u in found.items()]
         out.sort(key=lambda r: (r["created_unix_s"], r["upload_id"]), reverse=True)
         return {"uploads": out}
+
+    @app.get("/v1/rides/{ride_id}")
+    def get_ride(ride_id: str,
+                 device_hash: str | None = Depends(optional_device),
+                 acct: tuple[str | None, dict | None] = Depends(optional_account_user)):
+        uid, user = acct
+        if device_hash is None and uid is None:
+            raise unauthenticated("Send a device secret or sign in.")
+        m = OPAQUE_RIDE_ID.fullmatch(ride_id)
+        if not m:
+            raise ride_not_found()
+        recording_id, device_id = m.group(1), m.group(2)
+        is_admin = role_of(user) == "admin"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_measurement = pool.submit(docs.get, f"measurements/{recording_id}-{device_id}")
+            f_uploads = pool.submit(docs.query, "uploads", "recording_id", recording_id, select=UPLOAD_LIST_FIELDS)
+            doc = f_measurement.result()
+            raw_uploads = [
+                (i, u) for i, u in f_uploads.result()
+                if (u.get("device_hash") or "")[:16] == device_id
+            ]
+
+        raw_measurements = [(f"{recording_id}-{device_id}", doc)] if doc is not None else []
+        if not is_admin:
+            raw_measurements = [(i, d) for i, d in raw_measurements if owns_doc(d, device_hash, uid)]
+            raw_uploads = [(i, u) for i, u in raw_uploads if owns_doc(u, device_hash, uid)]
+
+        if not raw_measurements and not raw_uploads:
+            raise ride_not_found()
+
+        if is_admin:
+            uids = {d.get("uid") for _, d in raw_measurements if d.get("uid")} | {
+                u.get("uid") for _, u in raw_uploads if u.get("uid")
+            }
+            emails: dict[str, str | None] = {}
+            for owner_uid in uids:
+                owner = docs.get(f"users/{owner_uid}")
+                emails[owner_uid] = owner.get("email") if owner else None
+            return format_admin_rides(raw_measurements, raw_uploads, emails, summary=False)
+
+        measurements = [format_measurement(d, summary=False) for _, d in raw_measurements]
+        uploads = [format_upload(i, u) for i, u in raw_uploads]
+        uploads.sort(key=lambda r: (r["created_unix_s"], r["upload_id"]), reverse=True)
+        return {"measurements": measurements, "uploads": uploads}
 
     def mine(device_hash: str | None, uid: str | None,
              select: Sequence[str] | None = None) -> dict[str, dict]:
@@ -704,19 +795,8 @@ def create_app(deps: Deps | None = None) -> FastAPI:
 
     # -------------------------------------------------------------- admin
 
-    @app.get("/v1/admin/rides")
-    def admin_list_rides(_admin_uid: str = Depends(admin_account), summary: bool = False):
-        measurement_fields = ADMIN_MEASUREMENT_SUMMARY_FIELDS if summary else None
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            f_users = pool.submit(docs.query, "users", select=("email",))
-            f_measurements = pool.submit(docs.query, "measurements", select=measurement_fields)
-            f_uploads = pool.submit(docs.query, "uploads", select=ADMIN_UPLOAD_LIST_FIELDS)
-            raw_users = f_users.result()
-            raw_measurements = f_measurements.result()
-            raw_uploads = f_uploads.result()
-
-        emails = {uid: u.get("email") for uid, u in raw_users}
-
+    def format_admin_rides(raw_measurements: list[tuple[str, dict]], raw_uploads: list[tuple[str, dict]],
+                           emails: dict[str, str | None], *, summary: bool) -> dict:
         measurements = []
         for _, raw_doc in raw_measurements:
             device_hash = raw_doc.get("device_hash")
@@ -734,12 +814,7 @@ def create_app(deps: Deps | None = None) -> FastAPI:
             device_hash = u.get("device_hash")
             uid = u.get("uid")
             uploads.append({
-                "upload_id": upload_id,
-                "recording_id": u["recording_id"],
-                "status": u["status"],
-                "linked": uid is not None,
-                "created_unix_s": unix(u["created_at"]),
-                "deletion_requested": u.get("deletion_requested_at") is not None,
+                **format_upload(upload_id, u),
                 "uid": uid,
                 "email": emails.get(uid) if uid else None,
                 "device_id": device_hash[:16] if device_hash else None,
@@ -747,6 +822,20 @@ def create_app(deps: Deps | None = None) -> FastAPI:
         uploads.sort(key=lambda r: (r["created_unix_s"], r["upload_id"]), reverse=True)
 
         return {"measurements": measurements, "uploads": uploads}
+
+    @app.get("/v1/admin/rides")
+    def admin_list_rides(_admin_uid: str = Depends(admin_account), summary: bool = False):
+        measurement_fields = MEASUREMENT_SUMMARY_FIELDS if summary else None
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_users = pool.submit(docs.query, "users", select=("email",))
+            f_measurements = pool.submit(docs.query, "measurements", select=measurement_fields)
+            f_uploads = pool.submit(docs.query, "uploads", select=UPLOAD_LIST_FIELDS)
+            raw_users = f_users.result()
+            raw_measurements = f_measurements.result()
+            raw_uploads = f_uploads.result()
+
+        emails = {uid: u.get("email") for uid, u in raw_users}
+        return format_admin_rides(raw_measurements, raw_uploads, emails, summary=summary)
 
     # -------------------------------------------------------------- pages
 
