@@ -102,6 +102,7 @@ class Train(Strict):
     trip_number: int | None = None
     car_number: int | None = None
     car_position: Literal["unspecified", "upper", "lower", "vestibule"] = "unspecified"
+    car_end: Literal["unspecified", "north", "middle", "south"] = "unspecified"
 
 
 class Stop(Strict):

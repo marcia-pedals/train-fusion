@@ -26,7 +26,7 @@ MEASUREMENT = {
     "started_unix_s": 1763230502.12,
     "ended_unix_s": 1763233000.5,
     "app_version": "0.2 (3)",
-    "train": {"trip_number": 123, "car_number": 312, "car_position": "upper"},
+    "train": {"trip_number": 123, "car_number": 312, "car_position": "upper", "car_end": "north"},
     "direction": "southbound",
     "station_confidence": 0.97,
     "stops": [{"station": "Example", "doors_opened_unix_s": 1763230600.0, "doors_closed_unix_s": 1763230640.0}],

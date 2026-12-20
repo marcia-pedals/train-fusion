@@ -299,7 +299,7 @@ the start time in UTC, e.g. `20261115T181502Z`.
 | `baro.csv.gz` | `uptime_s,pressure_kpa,relative_altitude_m`: barometer, about 1 Hz. The altitude is iOS's, relative to the start of the recording. Empty if "Motion & Fitness" access was refused |
 | `device_motion.csv.gz` | iOS's own fusion of the motion sensors, 100 Hz (below) |
 | `clock.csv` | `uptime_s,unix_s,ntp_offset_s,ntp_round_trip_s`: how uptime maps to clock time (below) |
-| `meta.json` | device, app version, start/end, audio format and input, sample counts, and `ride`: what the rider typed in about the train (`trip_number`, `car_number`, `car_position`: `unspecified` / `upper` / `lower` / `vestibule`), or null; and `inferred` (below). Uploaded last: if it's in the bucket, everything is |
+| `meta.json` | device, app version, start/end, audio format and input, sample counts, and `ride`: what the rider typed in about the train (`trip_number`: the trip the rider overrode the inferred one with, or null; `car_number`, or null; `car_position`: `unspecified` / `upper` / `lower` / `vestibule`; `car_end`, which end of the car along the line, missing from older recordings: `unspecified` / `north` / `middle` / `south`), or null; and `inferred` (below). Uploaded last: if it's in the bucket, everything is |
 
 `meta.json`'s `inferred` is what the app's model believed when the recording was stopped
 (null if it wasn't stopped properly, or the model never ran): `stops`, one per stop it

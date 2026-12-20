@@ -64,7 +64,7 @@ most 256 KB):
   "ended_unix_s": 1763233000.5,
   "app_version": "0.2 (3)",
   "model_hash": "e3b0c442...",
-  "train": {"trip_number": 123, "car_number": 312, "car_position": "upper"},
+  "train": {"trip_number": 123, "car_number": 312, "car_position": "upper", "car_end": "north"},
   "direction": "southbound",
   "station_confidence": 0.97,
   "stops": [
@@ -91,8 +91,9 @@ linked to the account signed in now, or to none). The deletion request still lis
 `just deletions` skips what's no longer marked.
 
 `ended_unix_s`, `model_hash`, `train`, `direction`, `station_confidence`, `trajectory`,
-`trajectory.position_m`, and every field of a stop may be null. `car_position`:
-`unspecified` / `upper` / `lower` / `vestibule`. At most 200 stops and 5,000 trajectory
+`trajectory.position_m`, every field of `train` but the positions, and every field of a stop
+may be null. `car_position`: `unspecified` / `upper` / `lower` / `vestibule`; `car_end`
+(which end of the car, along the line): `unspecified` / `north` / `middle` / `south`. At most 200 stops and 5,000 trajectory
 samples. Unknown fields are refused.
 
 - new: `201 {"id": "<ride_id>"}`, counted against today's limit: 10,000 without an account

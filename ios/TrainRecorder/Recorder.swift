@@ -3,23 +3,48 @@ import CoreMotion
 import Observation
 import UIKit
 
-/// Which train and where on it, as the rider typed it in. Saved in meta.json; the model
-/// doesn't look at it.
+/// Which car and where in it, and the trip if the rider overrode the one the model infers,
+/// as typed in. Saved in meta.json; the model doesn't look at it (the stops card shows the
+/// trip override in place of the inferred trip).
 struct RideInfo: Equatable {
     enum Position: String, CaseIterable { case unspecified, upper, lower, vestibule }
+    /// Which end of the car, along the line.
+    enum End: String, CaseIterable {
+        case unspecified, north, middle, south
 
-    var trip: Int
-    var car: Int
-    var position: Position
-
-    /// What's wrong with what was typed, or nil. Deliberately loose: the exact sets of
-    /// trip and car numbers change with the timetable and the fleet.
-    static func problem(trip: String, car: String) -> String? {
-        let digits = { (text: String) in !text.isEmpty && text.allSatisfy { $0.isASCII && $0.isNumber } }
-        guard digits(trip), trip.count == 3, "14569".contains(trip.first!) else {
-            return "A trip number has 3 digits and starts with 1, 4, 5, 6 or 9."
+        /// nil for unspecified.
+        var label: String? {
+            switch self {
+            case .unspecified: nil
+            case .north: "Northern side"
+            case .middle: "Middle"
+            case .south: "Southern side"
+            }
         }
-        guard digits(car), car.count == 3 || car.count == 4, car.first == "3" else {
+    }
+
+    var trip: Int?
+    var car: Int?
+    var position: Position = .unspecified
+    var end: End = .unspecified
+
+    /// nil when nothing is set.
+    var orNil: RideInfo? { self == RideInfo() ? nil : self }
+
+    /// What's wrong with a typed trip number, or nil.
+    static func problem(trip: String) -> String? {
+        let digits = !trip.isEmpty && trip.allSatisfy { $0.isASCII && $0.isNumber }
+        guard digits, trip.count == 3, "13569".contains(trip.first!) else {
+            return "A trip number has 3 digits and starts with 1, 3, 5, 6 or 9."
+        }
+        return nil
+    }
+
+    /// What's wrong with a typed car number, or nil. Deliberately loose: the exact set of
+    /// car numbers changes with the fleet.
+    static func problem(car: String) -> String? {
+        let digits = !car.isEmpty && car.allSatisfy { $0.isASCII && $0.isNumber }
+        guard digits, car.count == 3 || car.count == 4, car.first == "3" else {
             return "A car number has 3 or 4 digits and starts with 3."
         }
         return nil
@@ -53,8 +78,8 @@ final class Recorder {
     private(set) var microphoneDenied = false
     /// Motion & Fitness access was refused: recordings work, without the barometer.
     private(set) var motionDenied = false
-    /// Trip and car of the recording in progress (or, typed in before starting, of the
-    /// next one). Set with `setRide`.
+    /// Car (and where in it) of the recording in progress (or, typed in before starting,
+    /// of the next one). Set with `setRide`.
     private(set) var ride: RideInfo?
     /// What the model believes about the recording in progress (Inference/).
     let inference = InferenceStore()
@@ -139,7 +164,7 @@ final class Recorder {
     }
 
     func setRide(_ ride: RideInfo?) {
-        self.ride = ride
+        self.ride = ride?.orNil
         writeMeta(ended: nil)  // nothing happens if no recording is in progress yet
     }
 
@@ -249,7 +274,10 @@ final class Recorder {
             "motion": motion?.meta ?? [:],
             // typed in by the rider; null if they didn't
             "inferred": ended == nil ? NSNull() : inferred(final),
-            "ride": ride.map { ["trip_number": $0.trip, "car_number": $0.car, "car_position": $0.position.rawValue] as [String: Any] } ?? NSNull(),
+            "ride": ride.map {
+                ["trip_number": $0.trip ?? NSNull(), "car_number": $0.car ?? NSNull(), "car_position": $0.position.rawValue,
+                 "car_end": $0.end.rawValue] as [String: Any]
+            } ?? NSNull(),
         ]
         if let data = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: dir.appendingPathComponent("meta.json"), options: .atomic)

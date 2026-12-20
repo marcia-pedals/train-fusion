@@ -325,7 +325,12 @@ extension Ride {
     }
 
     var trainText: String? {
-        train.map { "Trip \(String($0.trip)) · Car \(String($0.car))" + ($0.position == "unspecified" ? "" : " · \($0.position)") }
+        train.map { t in
+            var parts = [t.trip.map { "Trip \(String($0))" }, t.car.map { "Car \(String($0))" }]
+            parts.append(t.end.flatMap(RideInfo.End.init(rawValue:)).flatMap(\.label))
+            parts.append(t.position == "unspecified" ? nil : t.position)
+            return parts.compactMap { $0 }.joined(separator: " · ")
+        }
     }
 }
 

@@ -54,9 +54,18 @@ struct Ride: Codable, Identifiable, Equatable {
     }
 
     struct Train: Codable, Equatable {
-        var trip: Int
-        var car: Int
+        var trip: Int?
+        var car: Int?
         var position: String
+        var end: String?  // optional so that rides.json from before it decodes
+
+        /// From meta.json's `ride` or the API's `train`; nil with neither a trip nor a car.
+        init?(_ json: [String: Any]) {
+            (trip, car) = (json["trip_number"] as? Int, json["car_number"] as? Int)
+            guard trip != nil || car != nil else { return nil }
+            position = json["car_position"] as? String ?? "unspecified"
+            end = json["car_end"] as? String ?? "unspecified"
+        }
     }
 
     /// Whether the recording is to be uploaded. Settled (may be deleted from the phone):
@@ -125,7 +134,10 @@ struct Ride: Codable, Identifiable, Equatable {
             "ended_unix_s": ended ?? NSNull(),
             "app_version": appVersion ?? NSNull(),
             "model_hash": modelHash ?? NSNull(),
-            "train": train.map { ["trip_number": $0.trip, "car_number": $0.car, "car_position": $0.position] as [String: Any] } ?? NSNull(),
+            "train": train.map {
+                ["trip_number": $0.trip ?? NSNull(), "car_number": $0.car ?? NSNull(), "car_position": $0.position,
+                 "car_end": $0.end ?? "unspecified"] as [String: Any]
+            } ?? NSNull(),
             "direction": direction ?? NSNull(),
             "station_confidence": stationConfidence ?? NSNull(),
             "stops": stops.map {
@@ -149,9 +161,7 @@ struct Ride: Codable, Identifiable, Equatable {
         ride.stoppedProperly = ride.ended != nil
         ride.appVersion = m["app_version"] as? String
         ride.modelHash = m["model_hash"] as? String
-        if let train = m["train"] as? [String: Any], let trip = train["trip_number"] as? Int, let car = train["car_number"] as? Int {
-            ride.train = Train(trip: trip, car: car, position: train["car_position"] as? String ?? "unspecified")
-        }
+        if let train = m["train"] as? [String: Any] { ride.train = Train(train) }
         ride.direction = m["direction"] as? String
         ride.stationConfidence = m["station_confidence"] as? Double
         ride.stops = (m["stops"] as? [[String: Any]] ?? []).map { stop in
@@ -189,9 +199,7 @@ struct Ride: Codable, Identifiable, Equatable {
         ride.stoppedProperly = meta["complete"] as? Bool ?? false
         ride.appVersion = meta["app_version"] as? String
         if meta["sample"] as? Bool == true { ride.sample = true }
-        if let train = meta["ride"] as? [String: Any], let trip = train["trip_number"] as? Int, let car = train["car_number"] as? Int {
-            ride.train = Train(trip: trip, car: car, position: train["car_position"] as? String ?? "unspecified")
-        }
+        if let train = meta["ride"] as? [String: Any] { ride.train = Train(train) }
         if let inferred = meta["inferred"] as? [String: Any] {
             ride.modelHash = inferred["model_hash"] as? String
             ride.direction = inferred["direction"] as? String

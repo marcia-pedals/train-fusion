@@ -2,21 +2,31 @@ import SwiftUI
 import simd
 
 /// What the model believes, for someone glancing at their phone on a train: what the
-/// train is doing, and under it three tabs: the trip (where the train is, and where it has
-/// stopped), the sensors (what they measure) and the localiser's belief (where the train
-/// last stopped, and which stop pattern it runs, as probabilities).
+/// train is doing, and under it tabs: the trip (where the train is, and where it has
+/// stopped), the sensors (what they measure), the localiser's belief (where the train
+/// last stopped, and which stop pattern it runs, as probabilities) and, while recording,
+/// the train (the car typed in, with a way to change it).
 struct BeliefView: View {
     let belief: Belief?
     let start: Date?  // when the recording started, to show door times as clock times
     let message: String?
     let waiting: String
     var dial: LiveDial?  // the acceleration dial between beliefs
+    /// The car typed in, and how to change it: the Train tab, shown only with onEditRide.
+    var ride: RideInfo?
+    var onEditRide: (() -> Void)?
+    /// The trip typed in over the inferred one, and how to change it (the trip sheet).
+    var tripOverride: Int?
+    var onSetTrip: ((Int?) -> Void)?
 
-    enum Tab: String, CaseIterable { case trip = "Trip", sensors = "Sensors", belief = "Belief" }
+    enum Tab: String, CaseIterable { case trip = "Trip", sensors = "Sensors", belief = "Belief", train = "Train" }
     @State private var tab: Tab = {  // (the flags: for screenshots)
         let args = ProcessInfo.processInfo.arguments
-        return args.contains("-sensors") ? .sensors : args.contains("-belief") ? .belief : .trip
+        return args.contains("-sensors") ? .sensors : args.contains("-belief") ? .belief
+            : args.contains("-train") ? .train : .trip
     }()
+
+    private var tabs: [Tab] { Tab.allCases.filter { $0 != .train || onEditRide != nil } }
 
     var body: some View {
         let b = belief ?? Belief()
@@ -24,7 +34,7 @@ struct BeliefView: View {
             if let message { Text(message).font(.footnote).foregroundStyle(.red) }
             StatusCard(belief: b, waiting: belief == nil ? waiting : nil)
             Picker("View", selection: $tab) {
-                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(tabs, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
             switch tab {
@@ -33,7 +43,7 @@ struct BeliefView: View {
             case .trip:
                 PlaceCard(belief: b)
                 Divider()
-                StopsCard(belief: b, start: start)
+                StopsCard(belief: b, start: start, tripOverride: tripOverride, onSetTrip: onSetTrip)
             case .sensors:
                 ScrollView { SensorsCard(belief: b, live: dial) }
             case .belief:
@@ -45,9 +55,41 @@ struct BeliefView: View {
                         PatternsCard(belief: b)
                     }
                 }
+            case .train:
+                ScrollView {
+                    VStack(spacing: 8) {
+                        TrainCard(ride: ride, onEdit: onEditRide ?? {})
+                        card {
+                            Text("We can probably measure some interesting stuff about the train and show it here, but I haven't implemented that yet.")
+                                .foregroundStyle(.secondary)
+                                .padding(8)
+                        }
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// The car typed in and where in it, on one line, and Edit (the sheet that asked for it).
+private struct TrainCard: View {
+    let ride: RideInfo?
+    let onEdit: () -> Void
+
+    var body: some View {
+        HStack {
+            if let ride, let car = ride.car {
+                Text(([String(car), ride.position == .unspecified ? nil : ride.position.rawValue.capitalized, ride.end.label]
+                    .compactMap { $0 }).joined(separator: " · "))
+                    .monospacedDigit()
+            } else {
+                Text("No car entered").foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(ride?.car == nil ? "Enter" : "Edit", action: onEdit)
+        }
+        .padding(.horizontal, 4).padding(.vertical, 8)
     }
 }
 
@@ -359,11 +401,25 @@ func stationShortName(_ name: String) -> String {
 /// Columns: when the train left (departure, a clock time as the phone shows them), how far that was off the schedule (delay; only with a
 /// trip) and how long it stood with its doors open (dwell), as `Timing` makes them. A stop
 /// still to come shows only when it is scheduled to leave, in grey. The trip
-/// (Belief.Trip.short) heads the stops' column, with a button to the trip sheet.
+/// (Belief.Trip.short, or the override) heads the stops' column, with a button to the trip
+/// sheet.
+///
+/// A trip override replaces the inferred trip: its schedule is the GTFS trip of that name on
+/// the ride's service day, or, if there is none, no schedule (no delays, no stops to come).
 private struct StopsCard: View {
     let belief: Belief
     let start: Date?
-    @State private var editingTrip = false
+    let tripOverride: Int?
+    let onSetTrip: ((Int?) -> Void)?
+    @State private var editingTrip = ProcessInfo.processInfo.arguments.contains("-edittrip")  // (for screenshots)
+
+    /// The GTFS trip named `trip` on the service day of `start`: its stations and when it is
+    /// scheduled to leave each (Unix s), in travel order; nil if there is none.
+    static func scheduled(_ trip: Int, start: Date?) -> [(station: String, time: Double)]? {
+        guard let start, let schedule = SharedModel.schedule, case .success(let model) = SharedModel.result,
+              let t = schedule.trip(named: String(trip), at: start.timeIntervalSince1970, model: model) else { return nil }
+        return zip(t.stops, t.departures).map { (model.track.stations[$0], $1) }
+    }
     /// From the table's right edge to the screen's: the page's margin and the section's.
     private static let toEdge: CGFloat = 20
 
@@ -470,7 +526,7 @@ private struct StopsCard: View {
     var body: some View {
         let confidence = belief.place?.confidence ?? 0
         let named = confidence > 0.6, mark = confidence > 0.9 ? "" : "?"
-        let schedule = belief.schedule
+        let schedule = tripOverride.map { Self.scheduled($0, start: start) ?? [] } ?? belief.schedule
         let when = Dictionary(schedule.map { ($0.station, $0.time) }, uniquingKeysWith: { a, _ in a })
         var rows: [Row] = belief.stopLog.isEmpty
             ? [.observed(1, nil)]
@@ -486,7 +542,7 @@ private struct StopsCard: View {
                 HStack(spacing: 3) {
                     Button { editingTrip = true } label: {
                         HStack(spacing: 4) {
-                            Text(belief.trip.short).fontWeight(.semibold)
+                            Text(tripOverride.map { "Trip \($0)" } ?? belief.trip.short).fontWeight(.semibold)
                             Image(systemName: "chevron.up.chevron.down")  // iOS's sign for a choice
                                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         }
@@ -543,7 +599,9 @@ private struct StopsCard: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .sheet(isPresented: $editingTrip) { TripSheet(trip: belief.trip) }
+        .sheet(isPresented: $editingTrip) {
+            TripSheet(trip: belief.trip, override: tripOverride, known: { Self.scheduled($0, start: start) != nil }, onSave: onSetTrip)
+        }
     }
 }
 
@@ -570,20 +628,82 @@ extension Belief.Trip {
     }
 }
 
-/// The trip, behind the stops card's edit button: what the engine makes of it. (Entering
-/// the trip comes here later.)
+/// The trip, behind the stops card's edit button: what the engine makes of it, and (with
+/// onSave) an override. Save refuses a malformed trip number, and warns of, but takes, one
+/// that isn't a GTFS trip on the ride's service day (`known`); empty, it clears the override.
 private struct TripSheet: View {
     let trip: Belief.Trip
+    let known: (Int) -> Bool
+    let onSave: ((Int?) -> Void)?
+    @State private var text: String
+    @State private var problem: String?
     @Environment(\.dismiss) private var dismiss
+
+    init(trip: Belief.Trip, override: Int?, known: @escaping (Int) -> Bool, onSave: ((Int?) -> Void)?) {
+        (self.trip, self.known, self.onSave) = (trip, known, onSave)
+        _text = State(initialValue: override.map(String.init) ?? "")
+    }
+
+    private var typed: String { text.trimmingCharacters(in: .whitespaces) }
+
+    /// A well-formed trip number that no GTFS trip that day has.
+    private var unknown: Bool {
+        RideInfo.problem(trip: typed) == nil && Int(typed).map { !known($0) } ?? false
+    }
+
+    private func save() {
+        if typed.isEmpty {
+            onSave?(nil)
+        } else {
+            problem = RideInfo.problem(trip: typed)
+            guard problem == nil, let t = Int(typed) else { return }
+            onSave?(t)
+        }
+        dismiss()
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                LabeledContent("Trip", value: trip.long)
+                LabeledContent("Inferred", value: trip.long)
+                if onSave != nil {
+                    Section {
+                        LabeledContent("Override") {
+                            HStack(spacing: 8) {
+                                TextField("123", text: $text).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                                // iOS's clear button (UITextField's, which SwiftUI's field lacks)
+                                if !text.isEmpty {
+                                    Button { text = "" } label: {
+                                        Image(systemName: "xmark.circle.fill").foregroundStyle(Color(.tertiaryLabel))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Clear")
+                                }
+                            }
+                        }
+                    } footer: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let problem {
+                                Text(problem).foregroundStyle(.red)
+                            } else if unknown {
+                                Text("Trip does not match known GTFS trips.").foregroundStyle(.orange)
+                            }
+                            Text("The app tries to figure out your trip, but please override it if it's wrong.")
+                        }
+                    }
+                }
             }
             .navigationTitle("Trip")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                if onSave != nil {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) { Button("Save", action: save) }
+                } else {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                }
+            }
+            .onChange(of: text) { problem = nil }
         }
         .presentationDetents([.medium])
     }
