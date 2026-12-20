@@ -222,3 +222,49 @@ def test_hidden_recordings_are_not_downloaded(tmp_path):
     assert hide.edit(["r2"], unhide=True, reason=None, path=listed) == ["r2"]
     assert listed.read_text() == "# a comment\n\n"
     assert sync.sync_raw(b, tmp_path / "raw", skip=sync.hidden(listed)) == {"r2": 1}
+
+
+@pytest.mark.parametrize("bad_name", [
+    "labels/../../escape.txt",
+    "labels//tmp/escape.txt",
+    "labels/r1/../../escape.txt",
+    "labels/r1/nested/stops.csv",
+    "labels/r1/.hidden",
+    "labels/r1/bad name.csv",
+    "labels/r1/bad\\name.csv",
+    "labels/..",
+])
+def test_labels_rejects_unsafe_remote_paths(env, bad_name):
+    bucket, local, _ = env
+    bucket.put(bad_name, b"x")
+    with pytest.raises(ValueError, match="unexpected object path"):
+        run(env)
+    assert not local.exists()
+
+
+@pytest.mark.parametrize("bad_name", [
+    "raw/../../escape.txt",
+    "raw//tmp/escape.txt",
+    "raw/r1/../../escape.txt",
+    "raw/r1/nested/meta.json",
+    "raw/top_level.json",
+    "raw/r1/.hidden",
+    "raw/r1/bad name.json",
+])
+def test_raw_rejects_unsafe_remote_paths(tmp_path, bad_name):
+    b = Bucket()
+    b.put(bad_name, b"x")
+    with pytest.raises(ValueError, match="unexpected object path"):
+        sync.sync_raw(b, tmp_path / "raw")
+
+
+def test_labels_rejects_symlink_escape(env, tmp_path):
+    bucket, local, _ = env
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    local.mkdir(parents=True)
+    (local / "r1").symlink_to(outside)
+    bucket.put("labels/r1/stops.csv", b"pwn")
+    with pytest.raises(ValueError, match="escapes destination directory"):
+        run(env)
+    assert not (outside / "stops.csv").exists()

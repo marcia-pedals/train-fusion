@@ -129,9 +129,10 @@ Body: `{"size": 524288, "content_type": "application/gzip"}` (at most `MAX_POSTE
 Asking again with the same size and content type while a blob is pending (started, not yet
 completed) returns the same blob, freshly signed; a PUT of an object that already arrived
 answers `412`, and the client goes on to `/complete`. A new blob (none pending, or another
-size) is counted: at most 2 per measurement per UTC day, then `429 rate_limited` with
-`retry_after_s`. Deleting a measurement (`just deletions`) deletes every blob under
-`measurements/<ride_id>-<device_hash[:16]>-`, not just the one the document names.
+size) is counted against today's limit: 500 without an account (all devices together), 50
+per account; over it, `429 rate_limited` with `retry_after_s`. Deleting a measurement
+(`just deletions`) deletes every blob under `measurements/<ride_id>-<device_hash[:16]>-`,
+not just the one the document names.
 
 ### `POST /v1/measurements/{ride_id}/posterior/complete`
 
@@ -279,6 +280,6 @@ Query: `summary=true` projects only measurement summary metadata (as in
 | `measurements` | `<ride_id>-<first 16 of device_hash>` | the body (incl. `model_hash`, `stops`, `trajectory`), `ride_id`, `device_hash`, `uid` (or null), `shared_at`, `deletion_requested_at`, `posterior_blob`, `posterior_bytes`, `pending_posterior_blob`, `pending_posterior_bytes`, `pending_posterior_content_type` |
 | `uploads` | `<upload_id>` | `recording_id`, `uid` (or null), `device_hash`, `files` [{name, size, content_type}], `total_bytes`, `status`, `created_at`, `completed_at`, `deletion_requested_at` |
 | `deletion_requests` | auto id | `requested_at`, `reason` (`requested` / `account_deleted`), `uid`, `device_hash`, `upload_ids`, `measurement_ids`, `done_at` |
-| `counters` | `signups-<YYYY-MM-DD>`, `anon-uploads-<day>`, `user-uploads-<uid>-<day>`, `anon-measurements-<day>`, `user-measurements-<uid>-<day>` | `count` |
+| `counters` | `signups-<YYYY-MM-DD>`, `anon-uploads-<day>`, `user-uploads-<uid>-<day>`, `anon-measurements-<day>`, `user-measurements-<uid>-<day>`, `anon-posteriors-<day>`, `user-posteriors-<uid>-<day>` | `count` |
 
 Counters are incremented in a transaction with the check.

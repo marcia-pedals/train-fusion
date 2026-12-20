@@ -27,11 +27,6 @@ const (
 	maxUploadBody        = 64 * 1024
 	maxPosteriorMetaBody = 4 * 1024
 	maxAccountBody       = 4 * 1024
-
-	// New sufficient-stats blobs one measurement may start per UTC day. Asking again for
-	// the same size reuses the pending blob and isn't counted, so this only bounds how
-	// much a client can make the bucket hold by asking over and over.
-	PosteriorBlobsPerMeasurementPerDay = 2
 )
 
 var (
@@ -1316,39 +1311,98 @@ func (s *server) startPosteriorUpload(w http.ResponseWriter, r *http.Request) er
 		}
 	}
 	ctx := r.Context()
-	existing, err := s.deps.Docs.Get(ctx, path)
+	now := s.deps.now()
+	var counter string
+	var limit int
+	if uid != "" {
+		counter = fmt.Sprintf("user-posteriors-%s-%s", uid, dayUTC(now))
+		limit = s.deps.Settings.UserPosteriorsPerDay
+	} else {
+		counter = "anon-posteriors-" + dayUTC(now)
+		limit = s.deps.Settings.AnonPosteriorsPerDay
+	}
+
+	var (
+		blob      string
+		notFound  bool
+		delPend   bool
+		rateLimit bool
+	)
+	err = s.deps.Docs.RunTransaction(ctx, func(ctx context.Context, tx Tx) error {
+		blob, notFound, delPend, rateLimit = "", false, false, false
+
+		existing, err := tx.Get(ctx, path)
+		if err != nil {
+			return err
+		}
+		if existing == nil {
+			notFound = true
+			return nil
+		}
+		if existing["deletion_requested_at"] != nil {
+			delPend = true
+			return nil
+		}
+
+		pendingBytes, hasPendingBytes := asInt64(existing["pending_posterior_bytes"])
+		pendingBlob := asString(existing["pending_posterior_blob"])
+		reuse := pendingBlob != "" && hasPendingBytes && pendingBytes == size &&
+			asString(existing["pending_posterior_content_type"]) == contentType
+		if reuse {
+			blob = pendingBlob
+			if uid != "" && existing["uid"] == nil {
+				updated := cloneMap(existing)
+				updated["uid"] = uid
+				return tx.Set(path, updated)
+			}
+			return nil
+		}
+
+		c, err := tx.Get(ctx, "counters/"+counter)
+		if err != nil {
+			return err
+		}
+		var n int64
+		if c != nil {
+			n, _ = asInt64(c["count"])
+		}
+		if int(n) >= limit {
+			rateLimit = true
+			return nil
+		}
+
+		blob = fmt.Sprintf("measurements/%s-%s-%s.psf1.gz", rideID, deviceHash[:16], randomHex(4))
+		updated := cloneMap(existing)
+		updated["pending_posterior_blob"] = blob
+		updated["pending_posterior_bytes"] = size
+		updated["pending_posterior_content_type"] = contentType
+		if uid != "" && updated["uid"] == nil {
+			updated["uid"] = uid
+		}
+		if err := tx.Set(path, updated); err != nil {
+			return err
+		}
+		return tx.Set("counters/"+counter, map[string]any{"count": n + 1})
+	})
 	if err != nil {
 		return err
 	}
-	if existing == nil {
+	if notFound {
 		return errNotFound("Upload the ride's measurements before its sufficient stats.")
 	}
-	if existing["deletion_requested_at"] != nil {
+	if delPend {
 		return &apiError{
 			Status:  http.StatusConflict,
 			Code:    "deletion_pending",
 			Message: "These measurements are waiting to be deleted, so sufficient stats can't be attached.",
 		}
 	}
-	now := s.deps.now()
-	pendingBytes, hasPendingBytes := asInt64(existing["pending_posterior_bytes"])
-	blob := asString(existing["pending_posterior_blob"])
-	reuse := blob != "" && hasPendingBytes && pendingBytes == size &&
-		asString(existing["pending_posterior_content_type"]) == contentType
-	if !reuse {
-		blob = fmt.Sprintf("measurements/%s-%s-%s.psf1.gz", rideID, deviceHash[:16], randomHex(4))
-		counter := fmt.Sprintf("posterior-%s-%s", strings.TrimPrefix(path, "measurements/"), dayUTC(now))
-		ok, err := s.counted(ctx, counter, PosteriorBlobsPerMeasurementPerDay, nil)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return &apiError{
-				Status:  http.StatusTooManyRequests,
-				Code:    "rate_limited",
-				Message: "Too many sufficient-stats uploads for this ride today; it will be retried tomorrow.",
-				Extra:   map[string]any{"retry_after_s": secondsToMidnight(now)},
-			}
+	if rateLimit {
+		return &apiError{
+			Status:  http.StatusTooManyRequests,
+			Code:    "rate_limited",
+			Message: "Too many sufficient-stats uploads today; it will be retried tomorrow.",
+			Extra:   map[string]any{"retry_after_s": secondsToMidnight(now)},
 		}
 	}
 	headers := map[string]string{
@@ -1358,17 +1412,6 @@ func (s *server) startPosteriorUpload(w http.ResponseWriter, r *http.Request) er
 	}
 	signedURL, err := s.deps.Blobs.SignedPutURL(ctx, blob, headers, URLLifetime)
 	if err != nil {
-		return err
-	}
-	updates := map[string]any{
-		"pending_posterior_blob":         blob,
-		"pending_posterior_bytes":        size,
-		"pending_posterior_content_type": contentType,
-	}
-	if uid != "" && existing["uid"] == nil {
-		updates["uid"] = uid
-	}
-	if err := s.deps.Docs.Update(ctx, path, updates); err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

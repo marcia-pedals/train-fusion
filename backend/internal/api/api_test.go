@@ -82,6 +82,8 @@ func smallEnv(t *testing.T) *testEnv {
 	s.SignupsPerDay = 2
 	s.AnonMeasurementsPerDay = 2
 	s.UserMeasurementsPerDay = 2
+	s.AnonPosteriorsPerDay = 2
+	s.UserPosteriorsPerDay = 2
 	return newTestEnv(t, s)
 }
 
@@ -317,7 +319,7 @@ func TestMeasurementsPosteriorSummaryAndLimits(t *testing.T) {
 	}
 	blob := decodeJSON(t, rr)["blob"].(string)
 	// asking again for the same size reuses the pending blob, uncounted
-	for i := 0; i < PosteriorBlobsPerMeasurementPerDay+1; i++ {
+	for i := 0; i < 3; i++ {
 		rr = e.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 1234, "content_type": "application/gzip"})
 		if rr.Code != 200 || decodeJSON(t, rr)["blob"] != blob {
 			t.Fatalf("posterior retry should reuse %s: %d %s", blob, rr.Code, rr.Body.String())
@@ -331,22 +333,9 @@ func TestMeasurementsPosteriorSummaryAndLimits(t *testing.T) {
 	if rr.Code != 200 || decodeJSON(t, rr)["posterior_blob"] != "gs://test-bucket/"+blob {
 		t.Fatalf("posterior complete: %d %s", rr.Code, rr.Body.String())
 	}
-	// new blobs (none pending, or another size) are capped per measurement per day; the
-	// first one above counted
-	for i := 1; i < PosteriorBlobsPerMeasurementPerDay; i++ {
-		rr = e.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 2000 + i})
-		if rr.Code != 200 || decodeJSON(t, rr)["blob"] == blob {
-			t.Fatalf("new posterior blob %d: %d %s", i, rr.Code, rr.Body.String())
-		}
-	}
-	rr = e.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 3000})
-	if rr.Code != 429 || decodeJSON(t, rr)["error"] != "rate_limited" {
-		t.Fatalf("posterior cap: expected 429, got %d %s", rr.Code, rr.Body.String())
-	}
-	e.clock = e.clock.Add(2 * time.Hour)
 	rr = e.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 3000})
 	if rr.Code != 200 {
-		t.Fatalf("posterior next day: %d %s", rr.Code, rr.Body.String())
+		t.Fatalf("new posterior blob: %d %s", rr.Code, rr.Body.String())
 	}
 	pendingBlob := decodeJSON(t, rr)["blob"].(string)
 	e.blobs.Objects[pendingBlob] = 3000
@@ -392,12 +381,14 @@ func TestMeasurementsPosteriorSummaryAndLimits(t *testing.T) {
 		t.Fatalf("10001-sample trajectory expected 400, got %d %s", rr.Code, rr.Body.String())
 	}
 
-	// rate limits
+	// measurement and posterior rate limits (global anon + per-account)
 	se := smallEnv(t)
+	se.register("u1")
+	se.register("u2")
 	if rr := se.putMeasurement("", testDevice, testRec, nil); rr.Code != 201 {
 		t.Fatalf("1st: %d", rr.Code)
 	}
-	if rr := se.putMeasurement("", testDevice, testRec2, nil); rr.Code != 201 {
+	if rr := se.putMeasurement("", testOtherDevice, testRec2, nil); rr.Code != 201 {
 		t.Fatalf("2nd: %d", rr.Code)
 	}
 	if rr := se.putMeasurement("", testDevice, "20300101T140000Z", nil); rr.Code != 429 {
@@ -406,6 +397,55 @@ func TestMeasurementsPosteriorSummaryAndLimits(t *testing.T) {
 	// updating existing is not rate-limited
 	if rr := se.putMeasurement("", testDevice, testRec, nil); rr.Code != 200 {
 		t.Fatalf("update: %d", rr.Code)
+	}
+
+	// global anon posterior cap applies across devices and measurements
+	rr = se.do("POST", "/v1/measurements/"+testRec+"/posterior", "", testDevice, map[string]any{"size": 100})
+	if rr.Code != 200 {
+		t.Fatalf("anon posterior 1: %d %s", rr.Code, rr.Body.String())
+	}
+	anonBlob1 := decodeJSON(t, rr)["blob"].(string)
+	// retrying the same pending blob does not consume another slot
+	rr = se.do("POST", "/v1/measurements/"+testRec+"/posterior", "", testDevice, map[string]any{"size": 100})
+	if rr.Code != 200 || decodeJSON(t, rr)["blob"] != anonBlob1 {
+		t.Fatalf("anon posterior retry should reuse: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = se.do("POST", "/v1/measurements/"+testRec2+"/posterior", "", testOtherDevice, map[string]any{"size": 200})
+	if rr.Code != 200 {
+		t.Fatalf("anon posterior 2: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = se.do("POST", "/v1/measurements/"+testRec+"/posterior", "", testDevice, map[string]any{"size": 300})
+	if rr.Code != 429 || decodeJSON(t, rr)["error"] != "rate_limited" {
+		t.Fatalf("anon posterior 3 expected 429, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// per-account posterior cap applies across measurements for one account, independent of other accounts
+	if rr := se.putMeasurement("u1", testDevice, testRec, nil); rr.Code != 200 {
+		t.Fatalf("u1 put 1: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := se.putMeasurement("u1", testDevice, testRec2, nil); rr.Code != 201 {
+		t.Fatalf("u1 put 2: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := se.putMeasurement("u2", testOtherDevice, testRec, nil); rr.Code != 201 {
+		t.Fatalf("u2 put 1: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := se.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 111}); rr.Code != 200 {
+		t.Fatalf("u1 posterior 1: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := se.do("POST", "/v1/measurements/"+testRec2+"/posterior", "u1", testDevice, map[string]any{"size": 222}); rr.Code != 200 {
+		t.Fatalf("u1 posterior 2: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := se.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 333}); rr.Code != 429 || decodeJSON(t, rr)["error"] != "rate_limited" {
+		t.Fatalf("u1 posterior 3 expected 429, got %d %s", rr.Code, rr.Body.String())
+	}
+	// u2 has its own per-account cap
+	if rr := se.do("POST", "/v1/measurements/"+testRec+"/posterior", "u2", testOtherDevice, map[string]any{"size": 444}); rr.Code != 200 {
+		t.Fatalf("u2 posterior 1: %d %s", rr.Code, rr.Body.String())
+	}
+	// next UTC day resets u1's cap
+	se.clock = se.clock.Add(2 * time.Hour)
+	if rr := se.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 333}); rr.Code != 200 {
+		t.Fatalf("u1 posterior next day: %d %s", rr.Code, rr.Body.String())
 	}
 }
 
