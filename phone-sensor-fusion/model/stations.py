@@ -297,8 +297,7 @@ def _lse(x, axis):
 START_CHIME_S = 1.0  # the localiser starts once a door chime has been heard this long in a row,
 START_CHIME_MIN = 0.15  # counting only seconds with at least this much of it (fit.CHIME_EDGES[0])
 STAND_AFTER_MOVING_S = 20  # after that, a stand counts only after moving this long in a row since the last stop
-STAND_MIN_S = 10  # ... and once it has lasted this long (hindsight)
-STAND_MIN_LIVE_S = 5  # live (causal): mark a stop after this many seconds of stillness
+STAND_MIN_S = 5  # ... and once it has lasted this long
 
 
 def start(f: dict) -> int | None:
@@ -332,8 +331,7 @@ def stops(res: Result, f: dict, causal: bool) -> np.ndarray:
     car, or whose opening chime isn't heard, is a stop all the same, and doors reopening
     during a hold are not another one. (The door-open chime still matters: it re-anchors
     the first layer to standing, model/emissions.py.)"""
-    return stops_from(start(f), standing(res, causal),
-                      stand_min=STAND_MIN_LIVE_S if causal else STAND_MIN_S)
+    return stops_from(start(f), standing(res, causal))
 
 
 def standing(res: Result, causal: bool) -> np.ndarray:
@@ -346,7 +344,7 @@ def standing(res: Result, causal: bool) -> np.ndarray:
     return p[:, MOVING] < 0.5
 
 
-def stops_from(t0: int | None, stand: np.ndarray, stand_min: int = STAND_MIN_S) -> np.ndarray:
+def stops_from(t0: int | None, stand: np.ndarray) -> np.ndarray:
     """stops()' rule, given where it starts (None: never) and whether the train stands in
     each frame ([T] bool). Also applied to the labels (model/ride_view.py)."""
     if t0 is None:
@@ -355,7 +353,7 @@ def stops_from(t0: int | None, stand: np.ndarray, stand_min: int = STAND_MIN_S) 
     for t in range(t0 + 1, len(stand)):
         moving, standing = (0, standing + 1) if stand[t] else (moving + 1, 0)
         leg |= moving >= STAND_AFTER_MOVING_S
-        if leg and standing >= stand_min:
+        if leg and standing >= STAND_MIN_S:
             out.append(t)
             leg = False
     if leg and standing > 0:  # the recording ends during a stand that would have counted

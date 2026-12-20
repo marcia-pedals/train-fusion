@@ -228,7 +228,7 @@ def main():
             "YAW_SD", "YAW_OUTLIER", "YAW_WEIGHT", "MIN_YAW_SPEED", "YAW_CROSS_SD",
             "MIN_MAG_ACCURACY", "HEADING_MAX_DRIFT", "HEADING_DRIFT_WINDOW_S",
             "HEADING_SD", "HEADING_OUTLIER", "HEADING_P_BAD", "HEADING_VS_ANY",
-            "START_CHIME_S", "START_CHIME_MIN", "STAND_AFTER_MOVING_S", "STAND_MIN_S", "STAND_MIN_LIVE_S", "TERMINUS_TOL_M")},
+            "START_CHIME_S", "START_CHIME_MIN", "STAND_AFTER_MOVING_S", "STAND_MIN_S", "TERMINUS_TOL_M")},
         # turning gtfs.json into the station layer's stop patterns (model/patterns.py)
         "patterns": {k: float(getattr(patterns, k)) for k in (
             "BUFFER_S", "P_UNKNOWN", "P_SKIP_KNOWN", "P_SKIP_UNKNOWN", "SERVICE_DAY_CUTOFF_HOURS")},

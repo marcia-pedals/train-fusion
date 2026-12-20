@@ -288,8 +288,7 @@ final class InferenceEngine {
             if stop { (movingRun, standingRun) = (0, 0) }  // (the rule counts from the second after)
         } else {
             leg = leg || movingRun >= Int(model.stations["STAND_AFTER_MOVING_S"]!)
-            let standMin = Int(model.stations["STAND_MIN_LIVE_S"] ?? model.stations["STAND_MIN_S"]!)
-            if leg, standingRun >= standMin {
+            if leg, standingRun >= Int(model.stations["STAND_MIN_S"]!) {
                 stop = true
                 leg = false
             }
