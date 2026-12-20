@@ -456,29 +456,29 @@ struct RideDetail: View {
     /// Deleting and sharing.
     private func settings(_ ride: Ride) -> some View {
         List {
-            // freeing space (the ride stays) apart from deleting the ride (at the bottom)
-            if let onDeleteRecording, let recording = store.recordings[id] {
-                Section("Phone Data") {
-                    Button(role: .destructive) { confirmDeleteRecording = true } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Delete Full Recording (\(ByteCountFormatter.string(fromByteCount: recording.bytes, countStyle: .file)))")
-                            Text("Keeps the ride in History").font(.footnote).foregroundStyle(Color(.secondaryLabel))
-                        }
-                    }
-                    .confirmDeleteRecording(ride, isPresented: $confirmDeleteRecording, onDelete: onDeleteRecording)
-                }
-            }
             if !ride.isSample {  // (made up: never shared)
                 Section("Sharing") {
                     sharing(.measurements, status: store.measurementsStatus(ride), onShare: onShareMeasurements)
                     sharing(.recording, status: store.recordingStatus(ride, uploadState), onShare: onShareRecording)
                 }
             }
-            if let onDelete {
-                Section {
-                    Button("Delete Ride", role: .destructive) { confirmDelete = true }
-                        .frame(maxWidth: .infinity)
-                        .confirmDelete(ride, store: store, isPresented: $confirmDelete, onDelete: onDelete)
+            // freeing space (the ride stays), then deleting the whole ride
+            let recording = onDeleteRecording == nil ? nil : store.recordings[id]
+            if recording != nil || onDelete != nil {
+                Section("Phone Data") {
+                    if let onDeleteRecording, let recording {
+                        Button(role: .destructive) { confirmDeleteRecording = true } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Delete Full Recording (\(ByteCountFormatter.string(fromByteCount: recording.bytes, countStyle: .file)))")
+                                Text("Keeps the ride in History").font(.footnote).foregroundStyle(Color(.secondaryLabel))
+                            }
+                        }
+                        .confirmDeleteRecording(ride, isPresented: $confirmDeleteRecording, onDelete: onDeleteRecording)
+                    }
+                    if let onDelete {
+                        Button("Delete Ride", role: .destructive) { confirmDelete = true }
+                            .confirmDelete(ride, store: store, isPresented: $confirmDelete, onDelete: onDelete)
+                    }
                 }
             }
         }

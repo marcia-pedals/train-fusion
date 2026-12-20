@@ -86,11 +86,11 @@ Three, behind a tab bar:
   the model found (none of the trip's other stops), made from what the
   ride kept of the model's final belief (its stops, station confidence, and the trip and
   schedule from meta.json's `inferred`; the trip typed in, if any, in place of the inferred
-  one; the trip isn't a button here: it can't be changed). **Settings**: **Phone Data**: Delete Full Recording
-  (with its size, and "Keeps the ride in History"); **Sharing**, a row each for
+  one; the trip isn't a button here: it can't be changed). **Settings**: **Sharing**, a row each for
   Train Measurements and Full Recording with its state in words and Share (asking first, as
   in [accounts-and-uploads.md](accounts-and-uploads.md)) or Unshare (confirmed first; asks
-  for that ride's to be deleted); and, on its own at the bottom, Delete Ride. A ride
+  for that ride's to be deleted); then **Phone Data**: Delete Full Recording
+  (with its size, and "Keeps the ride in History") and Delete Ride. A ride
   that's only shared offers just Unshare. Deleting
   from the phone brings what's shared up to date at once, so the ride shows under "Shared,
   not on this phone" if anything of it is shared. Replay plays a finished recording back through the
