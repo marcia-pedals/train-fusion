@@ -22,7 +22,7 @@ set -e
 cd "$(dirname "$0")/.."
 REC=${TRAIN_FUSION_SHARED:-$HOME/data/train-fusion}/recordings
 BID=io.github.marcia-pedals.TrainFusion
-DEV=${IOS_SIM_DEVICE:-"iPhone 17"}
+DEV=${IOS_SIM_DEVICE:-"iPhone 15"}
 MODE=
 case "$1" in --exact|--causal) MODE=$1; shift;; esac
 

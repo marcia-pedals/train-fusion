@@ -17,7 +17,7 @@ cd "$(dirname "$0")/.."
 [ $# -eq 1 ] || { echo "usage: bin/ios-sim-ride <recording id>" >&2; exit 2; }
 REC=${TRAIN_FUSION_SHARED:-$HOME/data/train-fusion}/recordings
 BID=io.github.marcia-pedals.TrainFusion
-DEV=${IOS_SIM_DEVICE:-"iPhone 17"}
+DEV=${IOS_SIM_DEVICE:-"iPhone 15"}
 API=${API:-http://127.0.0.1:8090}
 r=$1
 

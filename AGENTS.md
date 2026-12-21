@@ -112,3 +112,11 @@ When talking to the user (chat, not files), name a ride by its date and end stat
 "the Mar 3 ride, San Francisco → Palo Alto" (made-up example), not by a letter or an id
 alone. `just recordings` lists each labelled ride's date and end stations, and
 `labels.load.describe(rid)` gives the same for one recording.
+
+## One iOS simulator: iPhone 15
+
+Use the **iPhone 15** simulator for anything in the iOS simulator (building and running the
+app, screenshots, `bin/ios-sim-replay`, `bin/ios-sim-ride`), unless asked for another device.
+Each simulator that's been booted keeps gigabytes of data, so booting a different one each
+time fills the disk. The scripts default to it (`IOS_SIM_DEVICE` overrides that); with
+`xcodebuild` or `simctl` directly, name it (`-destination 'platform=iOS Simulator,name=iPhone 15'`).
