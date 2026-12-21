@@ -28,7 +28,8 @@ The app holds no credential that can write to storage. Every upload goes through
 backend, which checks the limits below and hands out short-lived signed URLs, one per file,
 each accepting only that file at its declared size and only creating (never replacing) an
 object. (Before this, the app bundled a service-account key that could create objects in
-the bucket without limit; anyone with a build could extract it.)
+the bucket without limit; anyone with a build could extract it. That service account is
+deleted, so those builds can no longer upload.)
 
 ## Accounts
 
@@ -109,8 +110,8 @@ the bucket without limit; anyone with a build could extract it.)
 - History can share any ride's measurements, whatever the setting: its Share button asks
   "Share Train Measurements?" for that ride (Share / Don't share), and leaves the setting
   as it is.
-- Limits on new measurements (updating one already shared isn't counted): **10,000 a day**
-  without an account, all devices together, and **1,000 a day** per account. Over the limit
+- Limits on new measurements (updating one already shared isn't counted): **500 a day**
+  without an account, all devices together, and **50 a day** per account. Over the limit
   they stay pending and are shared another day.
 - Sharing is idempotent: sharing a ride again replaces the earlier copy.
 

@@ -134,9 +134,7 @@ with `just tf apply`.
 
 ### One-time setup
 
-In this order. Older builds of the app keep uploading as before, with the `recorder`
-service account's key (`infra/recordings.tf`): that account stays until you remove it,
-which cuts those builds off.
+In this order.
 
 1. **Google OAuth clients** (Google Cloud console, project train-fusion):
    - *Google Auth Platform → Branding*: app name "Train Fusion", support email (the
@@ -201,10 +199,14 @@ API's host.
 | | |
 |---|---|
 | `just api-deploy` | build `backend/` (Cloud Build) and deploy it |
+| `just web-config` | write `web/app/.env.local` (web Identity Platform key and dev proxy target) from terraform outputs |
+| `just web-dev` | run the web app locally at `http://localhost:3050` |
+| `just web-deploy` | build `web/app/` and deploy it to Firebase Hosting (`firebase.json`, `https://train-fusion.web.app`) |
 | `just tf apply` | change the service's settings (env vars in `api.tf`), scaling, IAM |
 | `gcloud run services logs tail api --region us-west1` | its logs (never tokens or device secrets) |
 | `just deletions` | pending deletion requests (recordings and Train Measurements); type `delete` to carry them all out |
 | `just block-account <uid>` | refuse an account |
+| `just set-role <uid> <member\|admin>` | set an account's role |
 | `just test` | includes the backend's tests (against in-memory fakes, no GCP) |
 
 **Deletion requests** (someone asked for their recordings or Train Measurements to be
@@ -220,8 +222,8 @@ they're cleared and fetched afresh. It's safe to rerun: what failed is reported 
 request stays pending.
 
 Requests promise deletion within 30 days; the listing says when one is overdue. A request
-made less than 12 hours ago that covers uploads waits (upload URLs handed out before it
-still work until then), so files still arriving are caught. Deleted objects stay
+made less than 12 hours ago waits (upload URLs for recordings and sufficient-stats blobs
+handed out before it still work until then), so files still arriving are caught. Deleted objects stay
 recoverable for the bucket's 7-day soft-delete window.
 
 **Blocking an account** (someone abusing the shared upload limits): find its uid (the

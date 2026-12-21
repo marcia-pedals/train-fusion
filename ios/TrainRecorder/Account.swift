@@ -163,6 +163,10 @@ final class Account {
     @discardableResult
     func handle(url: URL) -> Bool {
         guard url.scheme == "trainfusion", url.host == "auth" else { return false }
+        if user != nil {
+            error = "You're already signed in. Sign out first to use a sign-in link."
+            return true
+        }
         guard let code = Self.oobCode(in: url) else {
             error = "That sign-in link isn't complete. Ask for a new one."
             return true
@@ -175,18 +179,18 @@ final class Account {
             await run {
                 let tokens = try await Identity.post("accounts:signInWithEmailLink", ["email": email, "oobCode": code])
                 try await self.finishSignIn(Identity.Tokens(tokens), provider: "email")
-                UserDefaults.standard.removeObject(forKey: Self.pendingEmailKey)
             }
         }
         return true
     }
 
     /// The link's one-time code: in its own query, or in a link nested in it.
-    private static func oobCode(in url: URL) -> String? {
+    private static func oobCode(in url: URL, depth: Int = 0) -> String? {
+        guard depth < 4 else { return nil }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         if let code = items.first(where: { $0.name == "oobCode" })?.value { return code }
         for nested in items where ["link", "continueUrl", "deep_link_id"].contains(nested.name) {
-            if let value = nested.value, let inner = URL(string: value), let code = oobCode(in: inner) { return code }
+            if let value = nested.value, let inner = URL(string: value), let code = oobCode(in: inner, depth: depth + 1) { return code }
         }
         return nil
     }
@@ -204,6 +208,7 @@ final class Account {
         Keychain.set(Self.refreshKey, tokens.refreshToken)
         let user = User(uid: tokens.uid, email: tokens.email, provider: provider)
         UserDefaults.standard.set(try? JSONEncoder().encode(user), forKey: Self.userKey)
+        UserDefaults.standard.removeObject(forKey: Self.pendingEmailKey)
         self.user = user
         notice = nil
         signIns += 1
@@ -215,6 +220,7 @@ final class Account {
     func signOut() {
         Keychain.set(Self.refreshKey, nil)
         UserDefaults.standard.removeObject(forKey: Self.userKey)
+        UserDefaults.standard.removeObject(forKey: Self.pendingEmailKey)
         idToken = nil
         user = nil
     }

@@ -1,25 +1,49 @@
 import AVFoundation
-import CoreMotion
 import Observation
 import UIKit
 
-/// Which train and where on it, as the rider typed it in. Saved in meta.json; the model
-/// doesn't look at it.
+/// Which car and where in it, and the trip if the rider overrode the one the model infers,
+/// as typed in. Saved in meta.json; the model doesn't look at it (the stops card shows the
+/// trip override in place of the inferred trip).
 struct RideInfo: Equatable {
     enum Position: String, CaseIterable { case unspecified, upper, lower, vestibule }
+    /// Which end of the car, along the line.
+    enum End: String, CaseIterable {
+        case unspecified, north, middle, south
 
-    var trip: Int
-    var car: Int
-    var position: Position
-
-    /// What's wrong with what was typed, or nil. Deliberately loose: the exact sets of
-    /// trip and car numbers change with the timetable and the fleet.
-    static func problem(trip: String, car: String) -> String? {
-        let digits = { (text: String) in !text.isEmpty && text.allSatisfy { $0.isASCII && $0.isNumber } }
-        guard digits(trip), trip.count == 3, "14569".contains(trip.first!) else {
-            return "A trip number has 3 digits and starts with 1, 4, 5, 6 or 9."
+        /// nil for unspecified.
+        var label: String? {
+            switch self {
+            case .unspecified: nil
+            case .north: "Northern side"
+            case .middle: "Middle"
+            case .south: "Southern side"
+            }
         }
-        guard digits(car), car.count == 3 || car.count == 4, car.first == "3" else {
+    }
+
+    var trip: Int?
+    var car: Int?
+    var position: Position = .unspecified
+    var end: End = .unspecified
+
+    /// nil when nothing is set.
+    var orNil: RideInfo? { self == RideInfo() ? nil : self }
+
+    /// What's wrong with a typed trip number, or nil.
+    static func problem(trip: String) -> String? {
+        let digits = !trip.isEmpty && trip.allSatisfy { $0.isASCII && $0.isNumber }
+        guard digits, trip.count == 3, "13569".contains(trip.first!) else {
+            return "A trip number has 3 digits and starts with 1, 3, 5, 6 or 9."
+        }
+        return nil
+    }
+
+    /// What's wrong with a typed car number, or nil. Deliberately loose: the exact set of
+    /// car numbers changes with the fleet.
+    static func problem(car: String) -> String? {
+        let digits = !car.isEmpty && car.allSatisfy { $0.isASCII && $0.isNumber }
+        guard digits, car.count == 3 || car.count == 4, car.first == "3" else {
             return "A car number has 3 or 4 digits and starts with 3."
         }
         return nil
@@ -45,15 +69,14 @@ final class Recorder {
     private(set) var startedAt: Date?
     private(set) var live = Live()
     private(set) var busy = false  // starting or stopping
+    private(set) var stopping = false  // stopped, and saving what it inferred
     private(set) var starting = false  // asking for permissions, starting the sensors
     var error: String?
     /// Microphone access was refused: nothing can be recorded (the Measure screen says so,
     /// with a way to Settings).
     private(set) var microphoneDenied = false
-    /// Motion & Fitness access was refused: recordings work, without the barometer.
-    private(set) var motionDenied = false
-    /// Trip and car of the recording in progress (or, typed in before starting, of the
-    /// next one). Set with `setRide`.
+    /// Car (and where in it) of the recording in progress (or, typed in before starting,
+    /// of the next one). Set with `setRide`.
     private(set) var ride: RideInfo?
     /// What the model believes about the recording in progress (Inference/).
     let inference = InferenceStore()
@@ -85,15 +108,14 @@ final class Recorder {
         error = nil
         microphoneDenied = !(await AVAudioApplication.requestRecordPermission())
         guard !microphoneDenied else { return }
-        // Wait for the Motion & Fitness answer too, so the recording starts only once both
-        // questions are out of the way. Without it there's no barometer, but it records.
-        motionDenied = !(await MotionCapture.requestPermission())
+        // (no Motion & Fitness question: the barometer is opt-in, from Settings)
 
         let now = Clock.now()
         let id = RecordingID.make(Date(timeIntervalSince1970: now.unix))
         let dir = RideStore.root.appendingPathComponent(id)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            RideStore.root.excludeFromBackup()
             let clock = try ClockLog(dir: dir)
             let motion = try MotionCapture(dir: dir)
             let audio = AudioCapture(dir: dir)
@@ -133,23 +155,23 @@ final class Recorder {
     /// the app (perhaps from Settings). What hasn't been asked yet doesn't count as refused.
     func checkPermissions() {
         microphoneDenied = AVAudioApplication.shared.recordPermission == .denied
-        motionDenied = CMAltimeter.isRelativeAltitudeAvailable()
-            && [.denied, .restricted].contains(CMAltimeter.authorizationStatus())
     }
 
     func setRide(_ ride: RideInfo?) {
-        self.ride = ride
+        self.ride = ride?.orNil
         writeMeta(ended: nil)  // nothing happens if no recording is in progress yet
     }
 
     func stop() async {
         guard isRecording, !busy else { return }
-        busy = true
-        defer { busy = false }
+        (busy, stopping) = (true, true)
+        defer { (busy, stopping) = (false, false) }
         audio?.stop()
         motion?.stop()
         await clock?.stop(finalNTP: true)
-        finish()
+        poll?.invalidate()
+        let final = await live_?.finish()
+        finish(final)
     }
 
     private func stopNow() {
@@ -157,14 +179,15 @@ final class Recorder {
         audio?.stop()
         motion?.stop()
         clock?.stopNow()
-        finish()
+        poll?.invalidate()
+        finish(live_?.finishNow())
     }
 
-    private func finish() {
+    private func finish(_ final: LiveInference.FinalSnapshot?) {
         guard isRecording else { return }
-        writeMeta(ended: Clock.now())
-        poll?.invalidate()
-        live_?.stop()
+        if let belief = final?.belief { inference.publish([belief]) }
+        if let id = activeID { Self.saveStats(final, id: id, dir: dir, started: started) }
+        writeMeta(ended: Clock.now(), final: final)
         (poll, audio, motion, clock, dir, live_) = (nil, nil, nil, nil, nil, nil)
         activeID = nil
         startedAt = nil
@@ -178,27 +201,61 @@ final class Recorder {
                     baroSamples: motion.baroCount, fusedSamples: motion.fusedCount, ntp: clock?.latestNTP)
     }
 
+    /// Writes the final snapshot's Layer 1 sufficient statistics where the ride's sharing
+    /// finds them (RideStore.posteriorURL), timed by the recording's NTP offset if it has one.
+    static func saveStats(_ final: LiveInference.FinalSnapshot?, id: String, dir: URL?, started: (uptime: Double, unix: Double)) {
+        guard let stats = final?.stats else { return }
+        let startedUnix = dir.flatMap { Ride.ntpOffset($0) }.map { started.uptime + $0 } ?? started.unix
+        try? SufficientStatsWriter.write(stats, modelHash: SharedModel.hash, startedUnix: startedUnix,
+                                         to: RideStore.posteriorURL(for: id))
+    }
+
     /// What the model believed when the recording was stopped: the stops it found, when
-    /// the train stood and the doors opened and closed at each (the start of each chime),
-    /// and its best guess at the stations. Null if it never ran.
-    private func inferred() -> Any {
-        guard let belief = inference.belief else { return NSNull() }
+    /// the train stood, left, and the doors opened and closed at each (the start of each chime),
+    /// its best guess at the stations and when the trip was scheduled to leave each, the
+    /// 0.5 Hz smoothed trajectory, and the trip. Null if it never ran.
+    private func inferred(_ final: LiveInference.FinalSnapshot?) -> Any {
+        Self.inferred(final?.belief ?? inference.belief, final, started: started, tripOverride: ride?.trip)
+    }
+
+    /// meta.json's `inferred`, for a recording that started at `started`. Each stop's
+    /// scheduled departure is from the trip typed in over the inferred one, if there is one
+    /// (as the stops table shows it), else from the inferred trip.
+    static func inferred(_ belief: Belief?, _ final: LiveInference.FinalSnapshot?,
+                         started: (uptime: Double, unix: Double), tripOverride: Int?) -> Any {
+        guard let belief else { return NSNull() }
+        let startedUptime = started.uptime
+        let schedule = tripOverride.map { SharedModel.departures(trip: $0, startedUnix: started.unix) ?? [] } ?? belief.schedule
+        let scheduled = Dictionary(schedule.map { ($0.station, $0.time) }, uniquingKeysWith: { a, _ in a })
         let best = belief.stations.first
+        let trajectory: Any = final?.trajectory.map { tr in
+            [
+                "started_uptime_s": startedUptime,
+                "step_s": tr.stepS,
+                "speed_mps": tr.speedMps,
+                "position_m": tr.positionM ?? NSNull(),
+            ] as [String: Any]
+        } ?? NSNull()
         return [
+            "model_hash": SharedModel.hash ?? NSNull(),
             "direction": best.map { $0.southbound ? "southbound" : "northbound" } ?? NSNull(),
             "station_confidence": best?.p ?? NSNull(),  // of the last stop's station and the direction
             "stops": belief.stopLog.map { stop in
                 [
                     "station": stop.station ?? NSNull(),
-                    "stopped_uptime_s": started.uptime + Double(stop.stood),
-                    "doors_opened_uptime_s": stop.opened.map { started.uptime + Double($0) } ?? NSNull(),
-                    "doors_closed_uptime_s": stop.closed.map { started.uptime + Double($0) } ?? NSNull(),
+                    "stopped_uptime_s": startedUptime + Double(stop.stood),
+                    "left_uptime_s": stop.left.map { startedUptime + Double($0) } ?? NSNull(),
+                    "doors_opened_uptime_s": stop.opened.map { startedUptime + Double($0) } ?? NSNull(),
+                    "doors_closed_uptime_s": stop.closed.map { startedUptime + Double($0) } ?? NSNull(),
+                    "scheduled_departure_unix_s": stop.station.flatMap { scheduled[$0] } ?? NSNull(),
                 ] as [String: Any]
             },
+            "trajectory": trajectory,
+            "trip": ["status": belief.trip.status, "name": belief.trip.name ?? NSNull()] as [String: Any],
         ] as [String: Any]
     }
 
-    private func writeMeta(ended: (uptime: Double, unix: Double)?) {
+    private func writeMeta(ended: (uptime: Double, unix: Double)?, final: LiveInference.FinalSnapshot? = nil) {
         guard let dir, let id = activeID else { return }
         var system = utsname()
         uname(&system)
@@ -219,8 +276,11 @@ final class Recorder {
             "audio": audio?.meta ?? [:],
             "motion": motion?.meta ?? [:],
             // typed in by the rider; null if they didn't
-            "inferred": ended == nil ? NSNull() : inferred(),
-            "ride": ride.map { ["trip_number": $0.trip, "car_number": $0.car, "car_position": $0.position.rawValue] as [String: Any] } ?? NSNull(),
+            "inferred": ended == nil ? NSNull() : inferred(final),
+            "ride": ride.map {
+                ["trip_number": $0.trip ?? NSNull(), "car_number": $0.car ?? NSNull(), "car_position": $0.position.rawValue,
+                 "car_end": $0.end.rawValue] as [String: Any]
+            } ?? NSNull(),
         ]
         if let data = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: dir.appendingPathComponent("meta.json"), options: .atomic)

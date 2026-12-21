@@ -51,6 +51,7 @@ from model.infer import Result
 from model.patterns import StopPattern
 
 PAD_S = 5.0  # a labelled stop's window reaches this far beyond its labelled times
+PRE_MAX_S = 20.0  # unlabelled t_arrive: look back at most this far before the stop's first labelled time
 FIX_P = 0.9  # the localiser has a fix once it puts this on the true station and direction
 LOST_P = 0.5  # ... and has lost it while that is below this
 
@@ -112,6 +113,24 @@ def legs(res: Result, lab: FrameLabels, stops: list[load.Stop], key: dict) -> li
     return rows
 
 
+def _arrived(stops: list[load.Stop], i: int, lab: FrameLabels) -> float:
+    """When the train may already have arrived at stop i: 0 for the first stop, its labelled
+    arrival if present, else the end of the last labelled moving second before what is
+    labelled there (capped at PRE_MAX_S earlier so an unlabelled leg doesn't reach back to
+    the previous stop)."""
+    if i == 0:
+        return 0.0
+    st = stops[i]
+    if np.isfinite(st.t_arrive):
+        return float(st.t_arrive)
+    start = float(st.times.min())
+    prev_end = float(stops[i - 1].times.max())
+    c = np.arange(len(lab.mode)) + 0.5
+    moving = np.flatnonzero((lab.mode == MOVING) & (c > prev_end) & (c < start))
+    back = float(moving[-1] + 1) if len(moving) else prev_end
+    return max(back, start - PRE_MAX_S)
+
+
 def _left(stops: list[load.Stop], i: int, lab: FrameLabels, T: int) -> float:
     """When the train is known to have left stop i: its labelled departure, else the first
     labelled moving second after what is labelled there, else the next stop's first
@@ -148,11 +167,14 @@ def _p_true(loc: stations.Localisation, stops: list[load.Stop], lab: FrameLabels
     truth."""
     tr = trackmod.load()
     idx, d_true = _truth(tr, stops)
-    # each stop's span: from its first labelled time until the train is known to have left;
-    # the first stop's reaches back to the start of the recording (before boarding, the
-    # phone is at that station), as the last one's reaches on to its end (_left)
-    span = np.array([(st.times.min(), _left(stops, i, lab, T)) for i, st in enumerate(stops)])
-    span[0, 0] = 0.0
+    # each stop's span: from when the train may have arrived (minus PAD_S, matching _window)
+    # until it is known to have left (_left); the first stop's reaches back to the start of
+    # the recording (before boarding, the phone is at that station), and the last one's on to
+    # its end. Clamped against the previous stop's labelled end so spans stay ordered.
+    span = np.empty((len(stops), 2))
+    for i in range(len(stops)):
+        lo = 0.0 if i == 0 else max(span[i - 1, 0], float(stops[i - 1].times.max()), _arrived(stops, i, lab) - PAD_S)
+        span[i] = lo, _left(stops, i, lab, T)
     t = np.arange(T) + 0.5
     k = np.searchsorted(span[:, 0], t, side="right") - 1  # last labelled stop at t (-1: none yet)
     j = np.searchsorted(loc.t_stop, np.arange(T), side="right") - 1  # last stop given by frame t

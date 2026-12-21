@@ -62,6 +62,7 @@ struct ContentView: View {
             refresh()
             recorder.checkPermissions()
             autoReplay()
+            finishRide()
             if ProcessInfo.processInfo.arguments.contains("-history") { tab = .recordings }  // for screenshots
             if ProcessInfo.processInfo.arguments.contains("-settings") { tab = .settings }
             if ProcessInfo.processInfo.arguments.contains("-askupload"), let ride = store.rides.first {
@@ -131,6 +132,38 @@ struct ContentView: View {
         if uploads + measurements > 0 { unlinked = Unlinked(measurements: measurements, uploads: uploads) }
     }
 
+    /// For testing the end of a ride from the command line (the simulator: SimulatorHarness.swift):
+    ///   -finishride <recording id> [-sharemeasurements]
+    /// (sharemeasurements: turns on sharing every ride's measurements first)
+    private func finishRide() {
+        #if targetEnvironment(simulator)
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-finishride"), i + 1 < args.count else { return }
+        let id = args[i + 1]
+        if args.contains("-sharemeasurements") { (AppSettings.shareMeasurements, AppSettings.askedShareMeasurements) = (true, true) }
+        Task {
+            guard let recording = store.recordings[id] else { return FinishRide.log("no recording \(id)") }
+            do {
+                try await FinishRide.run(recording)
+            } catch {
+                return FinishRide.log("failed: \(error.localizedDescription)")
+            }
+            rideEnded(id)
+            FinishRide.log("ride ended")
+            // how sharing went, once it has settled (or after a minute)
+            for _ in 0..<120 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let ride = store.rides.first(where: { $0.id == id }) else { continue }
+                if let failure = store.shareFailures[id] { return FinishRide.log("share failed: \(failure)") }
+                if ride.sharePending != true, ride.posteriorPending != true {
+                    return FinishRide.log("shared: \(ride.sharedAt != nil), stats: \(ride.posteriorBlob ?? "none")")
+                }
+            }
+            FinishRide.log("timed out waiting for sharing")
+        }
+        #endif
+    }
+
     /// For testing from the command line (the simulator):
     ///   -autoreplay <recording id> [-replayspeed <x> | max] [-dump] [-causal | -exact] [-replayskips n,n,p] [-sensors | -belief]
     /// (causal: without the gyro's yaw rate; exact: without acceleration, yaw and heading: Replay.run)
@@ -163,10 +196,10 @@ private struct TrackScreen: View {
     let sample: Recording?
     let onPlay: (Recording) -> Void
     @State private var editingRide = false
+    /// The trip override while replaying (not saved: only a recording in progress keeps one).
+    @State private var replayTrip: Int?
     /// Asking about sharing Train Measurements, once the first recording has started.
     @State private var askingShare = false
-    /// The barometer warning, dismissed for good.
-    @AppStorage(AppSettings.motionWarningDismissedKey) private var motionWarningDismissed = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -184,11 +217,19 @@ private struct TrackScreen: View {
                 VStack(spacing: 12) {
                     if replay.recording != nil {
                         BeliefView(belief: replay.store.belief, start: replay.recording?.started,
-                                   message: replay.store.message, waiting: "Loading the recording…", dial: replay.store.dial)
+                                   message: replay.store.message, waiting: "Loading the recording…", dial: replay.store.dial,
+                                   tripOverride: replayTrip, onSetTrip: { replayTrip = $0 })
+                            .onChange(of: replay.recording?.id) { replayTrip = nil }
                     } else {
-                        trainRow
+                        if recorder.ride?.car == nil { carButton }
                         BeliefView(belief: recorder.inference.belief, start: recorder.startedAt,
-                                   message: recorder.inference.message, waiting: "Listening…", dial: recorder.inference.dial)
+                                   message: recorder.inference.message, waiting: "Listening…", dial: recorder.inference.dial,
+                                   ride: recorder.ride, onEditRide: { editingRide = true },
+                                   tripOverride: recorder.ride?.trip, onSetTrip: { trip in
+                                       var ride = recorder.ride ?? RideInfo()
+                                       ride.trip = trip
+                                       recorder.setRide(ride)
+                                   })
                         if let problem = recorder.live.audio.error {
                             Text(problem).font(.footnote).foregroundStyle(.red)
                         }
@@ -243,42 +284,31 @@ private struct TrackScreen: View {
         }
     }
 
-    /// What was refused, and what it means, with a way to Settings (the app's own page,
-    /// where both switches are). Not in replay, which needs neither.
+    /// Microphone access refused: what that means, with a way to Settings (the app's own
+    /// page). Not in replay, which doesn't need it.
     @ViewBuilder private var permissionBanners: some View {
         if recorder.microphoneDenied {
             PermissionBanner(symbol: "mic.slash",
                              text: "Microphone access is off, so rides can't be recorded.")
-        } else if recorder.motionDenied, !motionWarningDismissed {
-            PermissionBanner(symbol: "barometer",
-                             text: "Motion & Fitness access is off, so recordings have no barometer. Everything else works.",
-                             onDismiss: { motionWarningDismissed = true })
         }
     }
 
-    /// The first row while recording: the train this is (typed in), tap to enter or edit.
-    /// Blue, like a button, until it's filled in; plain text after (still tappable).
-    private var trainRow: some View {
+    /// The first row while recording, until a car is saved: tap to enter it. After that
+    /// the Train tab shows it, with a way back here.
+    private var carButton: some View {
         Button { editingRide = true } label: {
             HStack(spacing: 10) {
-                Image(systemName: "tram").foregroundStyle(recorder.ride == nil ? Color.accentColor : Color(.secondaryLabel))
-                if let ride = recorder.ride {
-                    Text("Trip \(String(ride.trip)) · Car \(String(ride.car))" + (ride.position == .unspecified ? "" : " · \(ride.position.rawValue)"))
-                        .monospacedDigit()
-                } else {
-                    Text("Enter trip and car number")
-                }
+                Text("Enter car number")
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color(.tertiaryLabel))
             }
             .font(.subheadline)
-            .lineLimit(1).minimumScaleFactor(0.7)
             .padding(.horizontal, 12).padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
-        .foregroundStyle(recorder.ride == nil ? Color.accentColor : Color.primary)
+        .foregroundStyle(Color.accentColor)
     }
 
     private var recordHeader: some View {
@@ -287,18 +317,37 @@ private struct TrackScreen: View {
             RideSheet(ride: recorder.ride) { recorder.setRide($0) }
         }
         .onAppear {
-            // for screenshots from the command line: -editride, -ride <trip>,<car>,<position>,
-            // -record (starts recording)
+            // for screenshots from the command line: -editride, -ride <car>,<position>,<end>,
+            // -trip <trip> (the override), -record (starts recording); and -edittrip (StopsCard)
             let args = ProcessInfo.processInfo.arguments
             if let i = args.firstIndex(of: "-ride"), i + 1 < args.count {
                 let parts = args[i + 1].split(separator: ",").map(String.init)
-                if parts.count == 3, RideInfo.problem(trip: parts[0], car: parts[1]) == nil,
-                   let position = RideInfo.Position(rawValue: parts[2]) {
-                    recorder.setRide(RideInfo(trip: Int(parts[0])!, car: Int(parts[1])!, position: position))
+                if parts.count == 3, RideInfo.problem(car: parts[0]) == nil,
+                   let position = RideInfo.Position(rawValue: parts[1]), let end = RideInfo.End(rawValue: parts[2]) {
+                    recorder.setRide(RideInfo(car: Int(parts[0])!, position: position, end: end))
                 }
+            }
+            if let i = args.firstIndex(of: "-trip"), i + 1 < args.count, RideInfo.problem(trip: args[i + 1]) == nil {
+                var ride = recorder.ride ?? RideInfo()
+                ride.trip = Int(args[i + 1])
+                recorder.setRide(ride)
             }
             if args.contains("-editride") { editingRide = true }
             if args.contains("-record") { Task { await recorder.start() } }
+            #if targetEnvironment(simulator)
+            // -recordfor <s>: records that long, then stops as the stop button does (the
+            // simulator has a microphone but no motion sensors)
+            if let i = args.firstIndex(of: "-recordfor"), i + 1 < args.count, let seconds = Double(args[i + 1]) {
+                Task {
+                    await recorder.start()
+                    FinishRide.log("recording: \(recorder.isRecording)")
+                    try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                    let t = Date()
+                    await recorder.stop()
+                    FinishRide.log("stopped in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+                }
+            }
+            #endif
             if args.contains("-askshare") { askingShare = true }
         }
         .sheet(isPresented: $askingShare) {
@@ -319,7 +368,10 @@ private struct TrackScreen: View {
 
     private var recordControls: some View {
         HStack(spacing: 8) {
-            if recorder.isRecording, let started = recorder.startedAt {
+            if recorder.stopping {
+                Circle().fill(Color(.systemGray3)).frame(width: 8, height: 8)
+                Text("Saving…").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+            } else if recorder.isRecording, let started = recorder.startedAt {
                 Circle().fill(.red).frame(width: 8, height: 8)
                 Text("Recording").font(.subheadline.weight(.medium))
                 TimelineView(.periodic(from: started, by: 1)) { context in
@@ -397,25 +449,18 @@ private struct TrackScreen: View {
     private func clock(_ s: Int) -> String { String(format: "%d:%02d", s / 60, s % 60) }
 }
 
-/// A permission that was refused: what that means, and Open Settings (and Dismiss, for a
-/// warning that can be lived with).
+/// A permission that was refused: what that means, and Open Settings.
 private struct PermissionBanner: View {
     let symbol: String
     let text: String
-    var onDismiss: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: symbol).foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 6) {
                 Text(text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 20) {
-                    if let settings = URL(string: UIApplication.openSettingsURLString) {
-                        Link("Open Settings", destination: settings).font(.subheadline.weight(.semibold))
-                    }
-                    if let onDismiss {
-                        Button("Dismiss", action: onDismiss).font(.subheadline)
-                    }
+                if let settings = URL(string: UIApplication.openSettingsURLString) {
+                    Link("Open Settings", destination: settings).font(.subheadline.weight(.semibold))
                 }
             }
             Spacer(minLength: 0)
@@ -427,33 +472,31 @@ private struct PermissionBanner: View {
     }
 }
 
-/// Trip number, car number and where in the car. Save refuses bad numbers; Clear forgets
-/// what was saved.
+/// Car number and where in the car. Save refuses a bad number; Clear forgets what was
+/// saved. (The trip override, set in the trip sheet, is kept as it is.)
 private struct RideSheet: View {
-    let hadRide: Bool
+    let saved: RideInfo?
     let onSave: (RideInfo?) -> Void
-    @State private var trip: String
     @State private var car: String
     @State private var position: RideInfo.Position
+    @State private var end: RideInfo.End
     @State private var problem: String?
-    @FocusState private var focus: Field?
+    @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
 
-    private enum Field { case trip, car }
-
     init(ride: RideInfo?, onSave: @escaping (RideInfo?) -> Void) {
-        hadRide = ride != nil
+        saved = ride
         self.onSave = onSave
-        _trip = State(initialValue: ride.map { String($0.trip) } ?? "")
-        _car = State(initialValue: ride.map { String($0.car) } ?? "")
+        _car = State(initialValue: ride?.car.map { String($0) } ?? "")
         _position = State(initialValue: ride?.position ?? .unspecified)
+        _end = State(initialValue: ride?.end ?? .unspecified)
     }
 
     private func save() {
-        let (t, c) = (trip.trimmingCharacters(in: .whitespaces), car.trimmingCharacters(in: .whitespaces))
-        problem = RideInfo.problem(trip: t, car: c)
-        if problem == nil, let t = Int(t), let c = Int(c) {
-            onSave(RideInfo(trip: t, car: c, position: position))
+        let c = car.trimmingCharacters(in: .whitespaces)
+        problem = RideInfo.problem(car: c)
+        if problem == nil, let c = Int(c) {
+            onSave(RideInfo(trip: saved?.trip, car: c, position: position, end: end))
             dismiss()
         }
     }
@@ -462,45 +505,47 @@ private struct RideSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("Trip number") {
-                        TextField("123", text: $trip).keyboardType(.numberPad).multilineTextAlignment(.trailing)
-                            .focused($focus, equals: .trip)
-                    }
                     LabeledContent("Car number") {
                         TextField("312", text: $car).keyboardType(.numberPad).multilineTextAlignment(.trailing)
-                            .focused($focus, equals: .car)
+                            .focused($focused)
                     }
                 } footer: {
                     if let problem { Text(problem).foregroundStyle(.red) }
                 }
-                Section("Where in the car") {
-                    Picker("Where in the car", selection: $position) {
+                Section("Level") {
+                    Picker("Level", selection: $position) {
                         ForEach(RideInfo.Position.allCases, id: \.self) { Text($0 == .unspecified ? "Unset" : $0.rawValue.capitalized).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
                 }
-                if hadRide {
+                Section("Side of car") {
+                    Picker("Side of car", selection: $end) {
+                        // (shorter than End.label: "Northern side" doesn't fit a segment)
+                        ForEach(RideInfo.End.allCases, id: \.self) { end in
+                            Text([.north: "North", .middle: "Middle", .south: "South"][end] ?? "Unset").tag(end)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
+                }
+                if saved?.car != nil {
                     Section {
                         Button("Clear", role: .destructive) {
-                            onSave(nil)
+                            onSave(RideInfo(trip: saved?.trip))
                             dismiss()
                         }
                         .frame(maxWidth: .infinity)
                     }
                 }
             }
-            .navigationTitle("This train")
+            .navigationTitle("This car")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Save", action: save) }
             }
-            .onAppear { focus = trip.isEmpty ? .trip : nil }
-            // the number pad has no return key: a full trip number moves on to the car
-            .onChange(of: trip) { old, new in
-                if focus == .trip, new.count == 3, old.count == 2 { focus = .car }
-            }
+            .onAppear { focused = car.isEmpty }
         }
     }
 }

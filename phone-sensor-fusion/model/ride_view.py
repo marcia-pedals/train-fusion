@@ -202,9 +202,7 @@ def _levels(p: dict, f: dict, rumble_offset: float | None = None,
         rumble_out["offset_live"] = _r(rumble_offset_live, 2)
     return {
         "rumble": rumble_out,
-        **{band: {"x": _r(f["vib_db"][:, i], 2),
-                  "curves": {name: curve(lv.get(f"{band}/{name}")) for name in ("resting", "held")}}
-           for i, band in enumerate(("vib_low", "vib_high"))},
+        "vib": {"x": _r(f["vib_db"], 2), "curve": curve(lv.get("vib"))},
     }
 
 
@@ -248,7 +246,7 @@ def export(rid: str, p: dict, res: Result, f: dict, lab: FrameLabels, stops: lis
         acc.tofile(acc_path)
     _peak_scaled(states.speed_probs(res.alpha)).tofile(out / "speed_filt.bin")
     _peak_scaled(states.speed_probs(res.gamma)).tofile(out / "speed_smooth.bin")
-    phone_now = res.phone.argmax(axis=1)
+    phone_now = res.phone
     _comb_u8(res.tone_ll if res.tone_ll is not None else emissions.tone_ll(p, f)).tofile(out / "comb_tone.bin")
     _comb_u8(res.wheel_ll if res.wheel_ll is not None else emissions.wheel_ll(p, f, phone_now)).tofile(out / "comb_wheel.bin")
 

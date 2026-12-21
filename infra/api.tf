@@ -53,11 +53,14 @@ resource "google_cloud_run_v2_service" "api" {
           GCP_PROJECT               = var.project
           RECORDINGS_BUCKET         = google_storage_bucket.recordings.name
           MAX_UPLOAD_BYTES          = "200000000"
+          MAX_POSTERIOR_BYTES       = "25000000"
           ANON_UPLOADS_PER_DAY      = "100"
           USER_UPLOADS_PER_DAY      = "12"
           SIGNUPS_PER_DAY           = "24"
-          ANON_MEASUREMENTS_PER_DAY = "10000"
-          USER_MEASUREMENTS_PER_DAY = "1000"
+          ANON_MEASUREMENTS_PER_DAY = "500"
+          USER_MEASUREMENTS_PER_DAY = "50"
+          ANON_POSTERIORS_PER_DAY   = "500"
+          USER_POSTERIORS_PER_DAY   = "50"
           CONTACT_EMAIL             = var.contact_email
         }
         content {
@@ -80,6 +83,7 @@ resource "google_cloud_run_v2_service" "api" {
     google_project_service.api,
     google_firestore_database.default,
     google_storage_bucket_iam_member.api_recordings_create,
+    google_storage_bucket_iam_member.api_measurements_create,
     google_storage_bucket_iam_member.api_recordings_list,
   ]
 }
@@ -97,6 +101,18 @@ resource "google_storage_bucket_iam_member" "api_recordings_create" {
   condition {
     title      = "raw-only"
     expression = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.recordings.name}/objects/raw/\")"
+  }
+}
+
+# Hand out signed PUT URLs for measurement sufficient-stats blobs under measurements/.
+resource "google_storage_bucket_iam_member" "api_measurements_create" {
+  bucket = google_storage_bucket.recordings.name
+  role   = "roles/storage.objectCreator"
+  member = google_service_account.api.member
+
+  condition {
+    title      = "measurements-only"
+    expression = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.recordings.name}/objects/measurements/\")"
   }
 }
 
@@ -156,6 +172,23 @@ resource "google_firestore_database" "default" {
   depends_on = [google_project_service.api]
 }
 
+# Disable automatic single-field indexing (including array-contains) on large nested/array
+# fields that are never queried with where/orderBy. Subfields of `trajectory` inherit the
+# map exemption.
+resource "google_firestore_field" "unindexed" {
+  for_each = toset([
+    "measurements/trajectory",
+    "measurements/stops",
+    "uploads/files",
+  ])
+
+  database   = google_firestore_database.default.name
+  collection = split("/", each.value)[0]
+  field      = split("/", each.value)[1]
+
+  index_config {}
+}
+
 # ------------------------------------------------------------------ Identity Platform
 
 # Email link sign-in (passwordless). Apple and Google are added by hand (docs/deploy.md):
@@ -193,6 +226,26 @@ resource "google_apikeys_key" "ios" {
     ios_key_restrictions {
       allowed_bundle_ids = [local.ios_bundle]
     }
+    api_targets {
+      service = "identitytoolkit.googleapis.com"
+    }
+    api_targets {
+      service = "securetoken.googleapis.com"
+    }
+  }
+
+  depends_on = [google_project_service.api]
+}
+
+# The web app's key for Identity Platform (sign-in and token refresh). Not a secret (it
+# ships in the web bundle), restricted to those two APIs. No HTTP referrer restriction:
+# browsers and OAuth redirects (e.g. Apple's form_post) can omit or change Referer, and
+# Identity Platform already enforces authorized_domains above.
+resource "google_apikeys_key" "web" {
+  name         = "recorder-web"
+  display_name = "Web app: Identity Platform"
+
+  restrictions {
     api_targets {
       service = "identitytoolkit.googleapis.com"
     }

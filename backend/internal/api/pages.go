@@ -1,77 +1,83 @@
-"""The service's web pages: the email sign-in landing page, the privacy policy, and the
-health check."""
-from __future__ import annotations
+package api
 
-import html
-from pathlib import Path
-from urllib.parse import urlencode
+import (
+	"embed"
+	"fmt"
+	"html"
+	"net/http"
+	"net/url"
+)
 
-from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+//go:embed static/*
+var staticFS embed.FS
 
-from .config import Settings
-
-APP_NAME = "Train Fusion"
-# the app's icon (made from ios/TrainRecorder/Assets.xcassets/AppIcon), for browsers
-STATIC = Path(__file__).parent / "static"
-ICONS = {"favicon.ico": "image/x-icon", "icon-192.png": "image/png", "apple-touch-icon.png": "image/png"}
-# the app's own URL scheme (CFBundleURLTypes in ios/project.yml)
-APP_SCHEME = "trainfusion"
-
-STYLE = """
+const (
+	appName   = "Train Fusion"
+	appScheme = "trainfusion"
+	pageStyle = `
 :root { color-scheme: light dark; }
 body { font: 16px/1.5 -apple-system, system-ui, sans-serif; max-width: 42rem; margin: 2rem auto;
        padding: 0 1rem; }
 h1 { font-size: 1.6rem; } h2 { font-size: 1.2rem; margin-top: 2rem; }
-"""
+`
+)
 
+var iconTypes = map[string]string{
+	"favicon.ico":          "image/x-icon",
+	"icon-192.png":         "image/png",
+	"apple-touch-icon.png": "image/png",
+}
 
-def page(title: str, body: str) -> HTMLResponse:
-    return HTMLResponse(
-        "<!doctype html><html lang=en><head><meta charset=utf-8>"
-        '<meta name=viewport content="width=device-width, initial-scale=1">'
-        '<link rel=icon href="/favicon.ico" sizes="any">'
-        '<link rel=icon type="image/png" href="/icon-192.png">'
-        '<link rel=apple-touch-icon href="/apple-touch-icon.png">'
-        f"<title>{html.escape(title)}</title><style>{STYLE}</style></head>"
-        f"<body>{body}</body></html>")
+func writeHTMLPage(w http.ResponseWriter, title, body string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprintf(w,
+		`<!doctype html><html lang=en><head><meta charset=utf-8>`+
+			`<meta name=viewport content="width=device-width, initial-scale=1">`+
+			`<link rel=icon href="/favicon.ico" sizes="any">`+
+			`<link rel=icon type="image/png" href="/icon-192.png">`+
+			`<link rel=apple-touch-icon href="/apple-touch-icon.png">`+
+			`<title>%s</title><style>%s</style></head>`+
+			`<body>%s</body></html>`,
+		html.EscapeString(title), pageStyle, body,
+	)
+}
 
-
-def email_link(code: str | None) -> str:
-    """Where an emailed sign-in link ends up: Identity Platform's link goes through its own
-    domain (which can't be changed) and redirects here with the one-time code, so this page
-    hands the code to the app through the app's URL scheme."""
-    if not code:
-        return f"""
-<h1>Sign in to {APP_NAME}</h1>
+func emailLinkBody(code string) string {
+	if code == "" {
+		return fmt.Sprintf(`
+<h1>Sign in to %s</h1>
 <p>This sign-in link isn't complete. Ask for a new one in the app.</p>
-"""
-    link = html.escape(f"{APP_SCHEME}://auth/email-link?" + urlencode({"mode": "signIn", "oobCode": code}))
-    return f"""
-<h1>Sign in to {APP_NAME}</h1>
-<p><a href="{link}" style="display:inline-block; padding:.7rem 1.4rem; border-radius:.6rem;
-   background:#0a66d8; color:#fff; text-decoration:none; font-weight:600">Open in {APP_NAME}</a></p>
+`, appName)
+	}
+	q := "mode=signIn&oobCode=" + url.QueryEscape(code)
+	link := html.EscapeString(appScheme + "://auth/email-link?" + q)
+	return fmt.Sprintf(`
+<h1>Sign in to %s</h1>
+<p><a href="%s" style="display:inline-block; padding:.7rem 1.4rem; border-radius:.6rem;
+   background:#0a66d8; color:#fff; text-decoration:none; font-weight:600">Open in %s</a></p>
 <p>Do this <strong>on the phone where you asked to sign in</strong>, with the app installed.</p>
 <p>If you asked on another device, or the link has expired, ask for a new link in the app.</p>
-"""
+`, appName, link, appName)
+}
 
-
-def privacy(s: Settings) -> str:
-    if s.contact_email:
-        e = html.escape(s.contact_email)
-        contact = f'<a href="mailto:{e}">{e}</a>'
-    else:
-        contact = "the contact address in the app's App Store listing"
-    return f"""
-<h1>{APP_NAME}: privacy policy</h1>
+func privacyBody(s Settings) string {
+	contact := "the contact address in the app's App Store listing"
+	if s.ContactEmail != "" {
+		e := html.EscapeString(s.ContactEmail)
+		contact = fmt.Sprintf(`<a href="mailto:%s">%s</a>`, e, e)
+	}
+	return fmt.Sprintf(`
+<h1>%s: privacy policy</h1>
 <p><em>Effective November 21, 2026.</em></p>
 
-<p>{APP_NAME} records audio and motion sensors on a phone during a train ride, and its
+<p>%s records audio and motion sensors on a phone during a train ride, and its
 localizer works out from them where the train is, where it stopped and how fast it went.
 If you choose, it shares those <strong>Train Measurements</strong> for train operations
 research, which is a big part of why the app exists: to learn how trains actually run. If
 you choose, it also shares a ride's <strong>Full Recording</strong> with this app's
-developers, to improve the localizer. {APP_NAME} is an independent project, not affiliated
+developers, to improve the localizer. %s is an independent project, not affiliated
 with any railway or transit agency.</p>
 
 <h2>What stays on your phone</h2>
@@ -145,28 +151,40 @@ signal to turn off: we treat every visitor the same whether or not one is sent.<
 
 <h2>Changes and contact</h2>
 <p>If this policy changes, the new version will be here, with a new effective date.
-Questions, or requests about your data: {contact}.</p>
-"""
+Questions, or requests about your data: %s.</p>
+`, appName, appName, appName, contact)
+}
 
+func addPageRoutes(mux *http.ServeMux, s Settings) {
+	for name, mediaType := range iconTypes {
+		iconName := name
+		contentType := mediaType
+		data, err := staticFS.ReadFile("static/" + iconName)
+		if err != nil {
+			panic(fmt.Sprintf("missing embedded icon %s: %v", iconName, err))
+		}
+		mux.HandleFunc("GET /"+iconName, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", contentType)
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(data)
+		})
+	}
 
-def add_routes(app: FastAPI, s: Settings) -> None:
-    for name, media_type in ICONS.items():
-        def icon(name: str = name, media_type: str = media_type):
-            return FileResponse(STATIC / name, media_type=media_type,
-                                headers={"Cache-Control": "public, max-age=86400"})
-        app.add_api_route(f"/{name}", icon, methods=["GET"], include_in_schema=False)
+	mux.HandleFunc("GET /auth/email-link", func(w http.ResponseWriter, r *http.Request) {
+		code := r.URL.Query().Get("oobCode")
+		writeHTMLPage(w, "Sign in to "+appName, emailLinkBody(code))
+	})
 
-    @app.get("/auth/email-link", include_in_schema=False)
-    def email_link_page(request: Request):
-        return page(f"Sign in to {APP_NAME}", email_link(request.query_params.get("oobCode")))
+	mux.HandleFunc("GET /privacy", func(w http.ResponseWriter, r *http.Request) {
+		writeHTMLPage(w, appName+": privacy policy", privacyBody(s))
+	})
 
-    @app.get("/privacy", include_in_schema=False)
-    def privacy_page():
-        return page(f"{APP_NAME}: privacy policy", privacy(s))
-
-    # Cloud Run's front end answers some paths ending in "z" itself, /healthz among them, so
-    # from outside use /health; /healthz is here for api.md and for local runs.
-    @app.get("/healthz", include_in_schema=False)
-    @app.get("/health", include_in_schema=False)
-    def healthz():
-        return PlainTextResponse("ok")
+	health := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}
+	mux.HandleFunc("GET /healthz", health)
+	mux.HandleFunc("GET /health", health)
+}

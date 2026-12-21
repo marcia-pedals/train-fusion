@@ -164,7 +164,7 @@ def estimate(h: np.ndarray, turning: np.ndarray, turn: np.ndarray, dv: np.ndarra
 # (`w`); Live returns how likely the reading is under each (the factor for the model's
 # step, with u and b summed out), and takes up what the reading says about u and b given
 # those speed changes, each weighed by how likely it now is.
-DIRS = 72
+DIRS = 24
 AXIS_WALK = 0.01  # rad per sqrt(s): how fast u may turn (the track's curves, the frame's drift)
 # What is believed of u is given up (spread over every direction again) by the share of a
 # step that the model's belief jumped in (it had been following something that wasn't the
@@ -180,21 +180,12 @@ AXIS_RESET = 0.02
 SIGN_FORGET = 0.001
 ZERO_START_SD = 2.0  # m/s^2: how far off the first second's vertical may be
 KNOWN = 0.9  # u counts as known where the belief's resultant length is above this
-# Curves. A train at speed v turning at w rad/s accelerates sideways at v x w, and its
-# heading u turns at w in the gyro frame: so the reading across u, over v, is how fast u
-# is turning (the reading's direction for a train speeding up, n = -u, turns towards the
-# sideways reading: dn/dt = that reading / v, whichever way the axes are laid out).
-#   - with the phone resting the gyro has w itself: u is kept fixed in the phone's own
-#     axes (turned as the phone's attitude in the frame turns), and the sideways
-#     acceleration that goes with it, v x w, is taken out of the reading
-#   - otherwise, u is turned by the sideways reading over the speed believed, where the
-#     speed is above CROSS_MIN_V, the axis is known and one end of it likelier by SIGN_SURE
-#     (not KNOWN: the belief in which end is the front fades by SIGN_FORGET through a
-#     cruise, and would stop the turning after a minute of one)
-# Against a resting phone's gyro and labelled speeds the sideways reading is 0.9 of v x w
-# (r 0.93-0.96 on most rides, 0.03 m/s^2 left over); it is above 0.1 m/s^2 for 9-20 % of
-# the time a train is moving, and reaches 0.5-0.7 on every ride.
-SIGN_SURE = 0.5
+# Curves. With a resting phone, the gyro gives the track's yaw rate directly: u is kept
+# fixed in the phone's own axes (turned as the phone's attitude in the frame turns), and
+# the sideways acceleration v x w that goes with it is taken out of the reading before the
+# zero sees it. When not resting, u follows curves through its random walk AXIS_WALK;
+# sideways acceleration / speed is still reported as a yaw rate for the station layer
+# above CROSS_MIN_V.
 CROSS_MIN_V = 10.0  # m/s
 CROSS_MAX_TURN = 0.05  # rad/s: no curve here turns a train faster
 
@@ -202,9 +193,10 @@ CROSS_MAX_TURN = 0.05  # rad/s: no curve here turns a train faster
 @dataclass
 class LiveTrace:
     factor: np.ndarray  # [T, D] the factor of step t -> t + 1 for each distinct speed change
-    u: np.ndarray  # [T, 2] the direction believed after step t, on the basis below
+    u: np.ndarray  # [T, 2] the direction believed after step t, on Live's horizontal basis
     known: np.ndarray  # [T] bool
     y: np.ndarray  # [T, 2] the reading of step t on that basis, m/s^2 (about the zero believed)
+    u_frame: np.ndarray = None  # [T, 3] unit heading vector in the live gyro frame (nan when not known)
 
 
 def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -287,15 +279,35 @@ class Live:
         return -m / max(r, 1e-9), r > KNOWN
 
     @property
-    def _axis(self) -> float:
-        """How well the axis is known, which end is the front or not: the resultant length
-        of the belief over twice the angle."""
-        c, s = self.n[:, 0], self.n[:, 1]
-        return math.hypot(float(self.p @ (c * c - s * s)), float(self.p @ (2 * c * s)))
+    def u_frame(self) -> np.ndarray:
+        """[3] believed unit heading vector in the live gyro frame, or nan if not known."""
+        u2, known = self.u
+        if not known:
+            return np.full(3, np.nan)
+        return u2[0] * self.e1 + u2[1] * self.e2
 
     def _directions(self) -> None:
         ang = self._ang_base + self.turned
         self.n = np.c_[np.cos(ang), np.sin(ang)]  # the reading's direction for a train speeding up: -u
+
+    def copy(self) -> Live:
+        """Cheap snapshot sharing immutable grid arrays while copying mutable filter state."""
+        c = object.__new__(Live)
+        c.dv, c.dv2, c.jump = self.dv, self.dv2, self.jump
+        c.real_idx, c.dv_real, c.dv2_real = self.real_idx, self.dv_real, self.dv2_real
+        c.eps, c.sd_out = self.eps, self.sd_out
+        c._idx, c._r1, c._rm1, c._rflip = self._idx, self._r1, self._rm1, self._rflip
+        c._ang_base, c._mix = self._ang_base, self._mix
+        c.turned = self.turned
+        c.n = self.n.copy()
+        c.p = self.p.copy()
+        c.up = self.up.copy()
+        c.e1 = self.e1.copy()
+        c.e2 = self.e2.copy()
+        c.P = self.P.copy()
+        if hasattr(self, "y"):
+            c.y = self.y.copy()
+        return c
 
     def forget(self, share: float) -> None:
         """Give up this share of what is believed of u."""
@@ -317,23 +329,19 @@ class Live:
         e2 = self.e2
         y = np.array([G * float(acc @ self.e1), G * float(acc @ e2)])
         self.y = y.copy()
-        # the curve: how far u turns over this step, and with a resting phone the sideways
-        # acceleration that goes with it, taken out
-        m = self.p @ self.n
-        m0, m1 = float(m[0]), float(m[1])
-        r = math.hypot(m0, m1)
-        inv_r = 1.0 / max(r, 1e-9)
-        across = np.array([-m1 * inv_r, m0 * inv_r])
+        # the curve: with a resting phone, turn u with the phone's attitude in the frame and
+        # take out the sideways acceleration v x w
         turn_u = 0.0
         if dq is not None:
             e1_then = _quat_rot1(dq, self.e1)
             turn_u = math.atan2(float(e1_then @ e2), float(e1_then @ self.e1))
+            m = self.p @ self.n
+            m0, m1 = float(m[0]), float(m[1])
+            r = math.hypot(m0, m1)
             if r > KNOWN and abs(turn_u) < CROSS_MAX_TURN:
+                inv_r = 1.0 / r
+                across = np.array([-m1 * inv_r, m0 * inv_r])
                 y = y - (v * turn_u) * across
-        elif v > CROSS_MIN_V and r > SIGN_SURE and self._axis > KNOWN:
-            # the likelier end of the axis; the other turns the other way (below)
-            turn_u = max(-CROSS_MAX_TURN, min(CROSS_MAX_TURN, float(y @ across) / v))
-            other = self.n @ m < 0
 
         dv_use, dv2_use = (self.dv, self.dv2) if all_dv else (self.dv_real, self.dv2_real)
         logl, _, _, _ = _log_gauss2(self.P, ACCEL_SD**2 + (ACCEL_SD_PER_RAD_S * turning) ** 2, y, self.n, dv_use, dv2_use)
@@ -411,12 +419,6 @@ class Live:
         self.p = (1 - 2 * self._mix) * self.p + self._mix * (self.p[self._r1] + self.p[self._rm1])
         self.p = (1 - SIGN_FORGET) * self.p + SIGN_FORGET * self.p[self._rflip]
         if turn_u:
-            if dq is None:
-                q = np.where(other, self.p, 0.0)
-                bins = -2 * turn_u / (2 * np.pi / DIRS)
-                k = math.floor(bins)
-                frac = bins - k
-                self.p = np.where(other, 0.0, self.p) + (1 - frac) * q[(self._idx - k) % DIRS] + frac * q[(self._idx - k - 1) % DIRS]
             self.turned += turn_u
             self._directions()
         return factor

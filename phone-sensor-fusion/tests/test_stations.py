@@ -2,9 +2,10 @@
 
 import numpy as np
 
+from features import motion, phone_state
 from labels.frames import MOVING, OPEN, OPEN_CHIME
 from maps import track as trackmod
-from model import hmm, patterns, states, stations
+from model import along, hmm, patterns, states, stations
 from model.infer import Result
 from model.patterns import StopPattern
 
@@ -32,7 +33,7 @@ def _ride(stops, false_at):
     v, mode = np.array(v), np.array(mode)
     T = len(v)
     res = Result(v=v, v_sd=np.zeros(T), v_filt=v, mode_p=np.eye(6)[mode], path_mode=mode,
-                 path_v=v, path_regime=np.where(mode == MOVING, 1, -1), phone=np.zeros((T, 3)), loglik=0.0)
+                 path_v=v, path_regime=np.where(mode == MOVING, 1, -1), phone=np.full(T, phone_state.HANDLED), loglik=0.0)
     f = {"open_chime": (mode == OPEN_CHIME).astype(float), "close_chime": np.zeros(T)}
     return tr, res, f
 
@@ -177,11 +178,16 @@ def _imu_ride(stop_indices, false_at: dict | None = None):
         "gyro_rms": np.full(T, -2.0),  # 0.01 rad/s (still phone)
         "mag_accuracy": np.full(T, 2, np.int8),
     }
+    u_frame = np.column_stack([np.cos(theta_mag), -np.sin(theta_mag), np.zeros(T)])
+    hz = motion.horizontal({"acc_frame": acc})
+    u_hz = np.column_stack([(u_frame * hz["e1"]).sum(axis=1), (u_frame * hz["e2"]).sum(axis=1)])
+    al = along.Along(a=dv, sd=np.full(T, 0.05), used=np.ones(T, bool), u=u_hz, zero=np.zeros((T, 2)), gain=np.ones(T))
+    lv = along.LiveTrace(factor=np.ones((T, 1)), u=u_hz, known=np.ones(T, bool), y=np.zeros((T, 2)), u_frame=u_frame)
     res = Result(
         v=v_exact, v_sd=np.zeros(T), v_filt=msgs.alpha @ states.V,
         mode_p=states.mode_probs(msgs.gamma), path_mode=mode, path_v=v_exact,
-        path_regime=np.where(mode == MOVING, 1, -1), phone=np.zeros((T, 3)), loglik=msgs.loglik,
-        gamma=msgs.gamma, alpha=msgs.alpha,
+        path_regime=np.where(mode == MOVING, 1, -1), phone=np.full(T, phone_state.HANDLED), loglik=msgs.loglik,
+        gamma=msgs.gamma, alpha=msgs.alpha, along=al, live=lv,
         msgs=msgs, log_b=log_b, trans=lambda _t: A,
     )
     return tr, res, f
@@ -207,20 +213,20 @@ def test_gyro_drift_gate_drops_heading_after_drift_only():
     turn = np.linspace(0.0, 180.0, T)
     f["frame_q"] = _z_rot(turn)
     f["att_q"] = _z_rot(turn)
-    h = stations._heading_meas(f, res.v, t_stop, causal=False)
+    h = stations._heading_meas(res, f, t_stop, causal=False)
     assert h is not None and np.isfinite(h[t0:-1]).any()
     valid_base = np.isfinite(h)
     # Second: slow linear gyro bias over a long ride stays under 60 deg per 5-min window
     if T > 600:
         slow_gyro = np.linspace(0.0, 90.0, T)
         f["att_q"] = _z_rot(turn + slow_gyro)
-        h_slow = stations._heading_meas(f, res.v, t_stop, causal=False)
+        h_slow = stations._heading_meas(res, f, t_stop, causal=False)
         assert h_slow is not None and (np.isfinite(h_slow) == valid_base).all()
     # Third: att_q drifts by 90 deg abruptly halfway through -> dropped from then on
     mid = T // 2
     drift = np.where(np.arange(T) >= mid, 90.0, 0.0)
     f["att_q"] = _z_rot(turn + drift)
-    h2 = stations._heading_meas(f, res.v, t_stop, causal=False)
+    h2 = stations._heading_meas(res, f, t_stop, causal=False)
     assert h2 is not None
     assert (np.isfinite(h2[:mid]) == valid_base[:mid]).all()
     assert np.isnan(h2[mid:]).all()
@@ -247,19 +253,16 @@ def test_persistent_backwards_compass_is_overridden_by_distances():
     assert loc.path_p > 0.8
 
 
-def test_causal_smoothed_heading_recovers_curved_departure_and_arrival_on_first_leg():
+def test_causal_layer1_heading_recovers_arrival_on_curved_first_leg():
     # Station 0 -> Station 1 curves by ~47 deg southbound
     tr, res, f = _imu_ride([0, 1])
     loc = stations.localise(res, f, use=("heading",), causal=True)
     assert len(loc.t_stop) == 2
-    t0, t1 = int(loc.t_stop[0]), int(loc.t_stop[1])
-    h1 = stations._heading_meas(f, res.v, loc.t_stop, causal=True, upto=t1 + 1)
+    t1 = int(loc.t_stop[1])
+    h1 = stations._heading_meas(res, f, loc.t_stop, causal=True, upto=t1 + 1)
     assert h1 is not None and len(h1) == t1 + 1
-    dep_deg = stations._circ_mean_deg(h1[t0 + 25:t0 + 55])
     arr_deg = stations._circ_mean_deg(h1[t1 - 30:t1 + 1])
-    true_dep = float(tr.heading_standing(1)[0])
     true_arr = float(tr.heading_standing(1)[1])
-    assert dep_deg is not None and abs((dep_deg - true_dep + 180) % 360 - 180) < 10.0
     assert arr_deg is not None and abs((arr_deg - true_arr + 180) % 360 - 180) < 10.0
     # Southbound (dir 0) strongly beats northbound (dir 1) at Stop 1
     assert loc.filt[1, :, 0].sum() > 0.85
@@ -279,21 +282,6 @@ def test_causal_localise_is_strictly_invariant_to_future_frames():
     assert np.allclose(loc1.filt[:2], loc2.filt[:2], rtol=0, atol=1e-12)
     assert np.allclose(loc1.now_filt[:2], loc2.now_filt[:2], rtol=0, atol=1e-12)
     assert np.allclose(loc1.p_real_filt[:2], loc2.p_real_filt[:2], rtol=0, atol=1e-12)
-
-
-def test_departure_heading_still_informs_stop_when_compass_drifts_mid_leg():
-    tr, res, f = _imu_ride([3, 4])
-    t_stop = stations.stops(res, f, causal=True)
-    mid = (int(t_stop[0]) + int(t_stop[1])) // 2
-    # Abrupt 90-deg compass drift halfway through Leg 1 trips the drift gate before arrival
-    T = len(res.v)
-    f["att_q"] = _z_rot(np.where(np.arange(T) >= mid, 90.0, 0.0))
-    loc_no = stations.localise(res, f, use=(), causal=True)
-    loc_yes = stations.localise(res, f, use=("heading",), causal=True)
-    t1 = int(t_stop[1])
-    h1 = stations._heading_meas(f, res.v, t_stop, causal=True, upto=t1 + 1)
-    assert h1 is not None and np.isnan(h1[t1 - 30:t1 + 1]).all()  # arrival window completely masked
-    assert loc_yes.filt[1, :, 0].sum() > 0.95 > loc_no.filt[1, :, 0].sum() + 0.15
 
 
 def _sample_patterns():

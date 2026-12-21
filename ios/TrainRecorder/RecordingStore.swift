@@ -40,14 +40,33 @@ enum RecordingID {
 struct Ride: Codable, Identifiable, Equatable {
     struct Stop: Codable, Equatable {
         var station: String?
-        var doorsOpened: Double  // unix seconds, NTP-corrected when the recording had NTP
+        var firstStationary: Double?  // unix seconds, NTP-corrected when the recording had NTP
+        var lastStationary: Double?  // unix seconds, when the train started moving again (nil if still stopped at end)
+        var doorsOpened: Double?  // unix seconds, NTP-corrected
         var doorsClosed: Double?
+        var scheduledDeparture: Double?  // unix seconds: when the trip was scheduled to leave its station
+    }
+
+    struct Trajectory: Codable, Equatable {
+        var startedUnixS: Double
+        var stepS: Double
+        var speedMps: [Double]
+        var positionM: [Double?]?
     }
 
     struct Train: Codable, Equatable {
-        var trip: Int
-        var car: Int
+        var trip: Int?
+        var car: Int?
         var position: String
+        var end: String?  // optional so that rides.json from before it decodes
+
+        /// From meta.json's `ride` or the API's `train`; nil with neither a trip nor a car.
+        init?(_ json: [String: Any]) {
+            (trip, car) = (json["trip_number"] as? Int, json["car_number"] as? Int)
+            guard trip != nil || car != nil else { return nil }
+            position = json["car_position"] as? String ?? "unspecified"
+            end = json["car_end"] as? String ?? "unspecified"
+        }
     }
 
     /// Whether the recording is to be uploaded. Settled (may be deleted from the phone):
@@ -65,10 +84,17 @@ struct Ride: Codable, Identifiable, Equatable {
     var ended: Double?
     var stoppedProperly = false
     var appVersion: String?
+    var modelHash: String?
     var train: Train?
     var direction: String?
     var stationConfidence: Double?
     var stops: [Stop] = []
+    var trajectory: Trajectory?
+    /// The trip the model inferred, from meta.json (not shared, so nil for rides made from
+    /// what the server has, and for recordings from before it was saved).
+    var inferredTrip: Belief.Trip?
+    var posteriorBlob: String?
+    var posteriorPending: Bool?
     var upload = Upload.undecided
     /// When its Train Measurements were shared (unix seconds), if they are.
     var sharedAt: Double?
@@ -88,28 +114,68 @@ struct Ride: Codable, Identifiable, Equatable {
     var measurementsShared: Bool { sharedAt != nil && measurementsDeletionRequested != true }
     var recordingShared: Bool { upload == .uploaded && recordingDeletionRequested != true }
 
-    /// Where the model heard the ride start and end.
+    private static let titleDate: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("MMMd")  // Jan 5
+        return f
+    }()
+
+    /// The day, then where the model heard the ride start and end.
     var title: String {
+        let day = RecordingID.date(id).map { Self.titleDate.string(from: $0) + " · " } ?? ""
         let named = stops.compactMap(\.station)  // (a stop not at a station has none)
-        guard let origin = named.first.map(stationShortName) else { return isSample ? "Sample ride" : "Unknown ride" }
+        guard let origin = named.first.map(stationShortName) else { return day + (isSample ? "Sample ride" : "Unknown ride") }
         let destination = named.count > 1 ? named.last.map(stationShortName) : nil
         let sure = (stationConfidence ?? 0) > 0.9
-        return (isSample ? "Sample: " : "") + origin + (destination.map { " → " + $0 } ?? "") + (sure ? "" : " (unsure)")
+        return day + (isSample ? "Sample: " : "") + origin + (destination.map { " → " + $0 } ?? "") + (sure ? "" : " (unsure)")
     }
 
-    /// The body of PUT /v1/measurements/<id>.
-    var apiBody: [String: Any] {
-        [
+    /// The body of PUT /v1/measurements/<id>, every number in it with at most two decimals.
+    var apiBody: [String: Any] { Self.twoDecimals(apiBodyExact) as! [String: Any] }
+
+    /// Every Double in `value` (dictionaries and arrays included) rounded to two decimals, as
+    /// a Decimal: JSONSerialization writes a Double in full (27.43 can come out as
+    /// 27.430000000000000), a Decimal digit for digit. Not finite (or absurdly large): null.
+    private static func twoDecimals(_ value: Any) -> Any {
+        switch value {
+        case let d as Double: return d.isFinite && abs(d) < 1e15 ? Decimal(Int64((d * 100).rounded())) / 100 : NSNull()
+        case let a as [Any]: return a.map(twoDecimals)
+        case let o as [String: Any]: return o.mapValues(twoDecimals)
+        default: return value
+        }
+    }
+
+    private var apiBodyExact: [String: Any] {
+        let trajectoryBody: Any = trajectory.map { t in
+            [
+                "started_unix_s": t.startedUnixS,
+                "step_s": t.stepS,
+                "speed_mps": t.speedMps,
+                "position_m": t.positionM.map { arr in arr.map { $0.map { $0 as Any } ?? NSNull() } } ?? NSNull(),
+            ] as [String: Any]
+        } ?? NSNull()
+        return [
             "started_unix_s": started ?? NSNull(),
             "ended_unix_s": ended ?? NSNull(),
             "app_version": appVersion ?? NSNull(),
-            "train": train.map { ["trip_number": $0.trip, "car_number": $0.car, "car_position": $0.position] as [String: Any] } ?? NSNull(),
+            "model_hash": modelHash ?? NSNull(),
+            "train": train.map {
+                ["trip_number": $0.trip ?? NSNull(), "car_number": $0.car ?? NSNull(), "car_position": $0.position,
+                 "car_end": $0.end ?? "unspecified"] as [String: Any]
+            } ?? NSNull(),
             "direction": direction ?? NSNull(),
             "station_confidence": stationConfidence ?? NSNull(),
             "stops": stops.map {
-                ["station": $0.station ?? NSNull(), "doors_opened_unix_s": $0.doorsOpened,
-                 "doors_closed_unix_s": $0.doorsClosed ?? NSNull()] as [String: Any]
+                [
+                    "station": $0.station ?? NSNull(),
+                    "first_stationary_unix_s": $0.firstStationary ?? NSNull(),
+                    "last_stationary_unix_s": $0.lastStationary ?? NSNull(),
+                    "doors_opened_unix_s": $0.doorsOpened ?? NSNull(),
+                    "doors_closed_unix_s": $0.doorsClosed ?? NSNull(),
+                    "scheduled_departure_unix_s": $0.scheduledDeparture ?? NSNull(),
+                ] as [String: Any]
             },
+            "trajectory": trajectoryBody,
         ]
     }
 
@@ -120,15 +186,28 @@ struct Ride: Codable, Identifiable, Equatable {
         ride.ended = m["ended_unix_s"] as? Double
         ride.stoppedProperly = ride.ended != nil
         ride.appVersion = m["app_version"] as? String
-        if let train = m["train"] as? [String: Any], let trip = train["trip_number"] as? Int, let car = train["car_number"] as? Int {
-            ride.train = Train(trip: trip, car: car, position: train["car_position"] as? String ?? "unspecified")
-        }
+        ride.modelHash = m["model_hash"] as? String
+        if let train = m["train"] as? [String: Any] { ride.train = Train(train) }
         ride.direction = m["direction"] as? String
         ride.stationConfidence = m["station_confidence"] as? Double
-        ride.stops = (m["stops"] as? [[String: Any]] ?? []).compactMap { stop in
-            guard let opened = stop["doors_opened_unix_s"] as? Double else { return nil }
-            return Stop(station: stop["station"] as? String, doorsOpened: opened, doorsClosed: stop["doors_closed_unix_s"] as? Double)
+        ride.stops = (m["stops"] as? [[String: Any]] ?? []).map { stop in
+            Stop(
+                station: stop["station"] as? String,
+                firstStationary: stop["first_stationary_unix_s"] as? Double,
+                lastStationary: stop["last_stationary_unix_s"] as? Double,
+                doorsOpened: stop["doors_opened_unix_s"] as? Double,
+                doorsClosed: stop["doors_closed_unix_s"] as? Double,
+                scheduledDeparture: stop["scheduled_departure_unix_s"] as? Double
+            )
         }
+        if let tr = m["trajectory"] as? [String: Any],
+           let startedUnixS = tr["started_unix_s"] as? Double,
+           let stepS = tr["step_s"] as? Double,
+           let speeds = tr["speed_mps"] as? [Double] {
+            let pos = (tr["position_m"] as? [Any])?.map { $0 as? Double }
+            ride.trajectory = Trajectory(startedUnixS: startedUnixS, stepS: stepS, speedMps: speeds, positionM: pos)
+        }
+        ride.posteriorBlob = m["posterior_blob"] as? String
         return ride
     }
 
@@ -147,23 +226,37 @@ struct Ride: Codable, Identifiable, Equatable {
         ride.stoppedProperly = meta["complete"] as? Bool ?? false
         ride.appVersion = meta["app_version"] as? String
         if meta["sample"] as? Bool == true { ride.sample = true }
-        if let train = meta["ride"] as? [String: Any], let trip = train["trip_number"] as? Int, let car = train["car_number"] as? Int {
-            ride.train = Train(trip: trip, car: car, position: train["car_position"] as? String ?? "unspecified")
-        }
+        if let train = meta["ride"] as? [String: Any] { ride.train = Train(train) }
         if let inferred = meta["inferred"] as? [String: Any] {
+            ride.modelHash = inferred["model_hash"] as? String
             ride.direction = inferred["direction"] as? String
             ride.stationConfidence = inferred["station_confidence"] as? Double
-            ride.stops = (inferred["stops"] as? [[String: Any]] ?? []).compactMap { stop in
-                guard let opened = stop["doors_opened_uptime_s"] as? Double else { return nil }
-                return Stop(station: stop["station"] as? String, doorsOpened: unix(opened),
-                            doorsClosed: (stop["doors_closed_uptime_s"] as? Double).map(unix))
+            ride.stops = (inferred["stops"] as? [[String: Any]] ?? []).map { stop in
+                Stop(
+                    station: stop["station"] as? String,
+                    firstStationary: (stop["stopped_uptime_s"] as? Double).map(unix),
+                    lastStationary: (stop["left_uptime_s"] as? Double).map(unix),
+                    doorsOpened: (stop["doors_opened_uptime_s"] as? Double).map(unix),
+                    doorsClosed: (stop["doors_closed_uptime_s"] as? Double).map(unix),
+                    scheduledDeparture: stop["scheduled_departure_unix_s"] as? Double
+                )
+            }
+            if let tr = inferred["trajectory"] as? [String: Any],
+               let trStart = tr["started_uptime_s"] as? Double,
+               let stepS = tr["step_s"] as? Double,
+               let speeds = tr["speed_mps"] as? [Double] {
+                let pos = (tr["position_m"] as? [Any])?.map { $0 as? Double }
+                ride.trajectory = Trajectory(startedUnixS: unix(trStart), stepS: stepS, speedMps: speeds, positionM: pos)
+            }
+            if let trip = inferred["trip"] as? [String: Any] {
+                ride.inferredTrip = Belief.Trip(status: trip["status"] as? String, name: trip["name"] as? String)
             }
         }
         return ride
     }
 
     /// true unix time − uptime, from the NTP exchange in clock.csv with the smallest round trip.
-    private static func ntpOffset(_ dir: URL) -> Double? {
+    static func ntpOffset(_ dir: URL) -> Double? {
         guard let text = try? String(contentsOf: dir.appendingPathComponent("clock.csv"), encoding: .utf8) else { return nil }
         var best: (roundTrip: Double, offset: Double)?
         for line in text.split(separator: "\n").dropFirst() {
@@ -184,6 +277,9 @@ final class RideStore {
         .appendingPathComponent("recordings")
     private static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("rides.json")
+    private static let posteriorsRoot = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("posteriors")
+    static func posteriorURL(for id: String) -> URL { posteriorsRoot.appendingPathComponent("\(id).psf1.gz") }
     /// In a recording's directory once all of it is uploaded (hidden, so never uploaded).
     static let uploadedMarker = ".uploaded"
 
@@ -208,11 +304,15 @@ final class RideStore {
     static func unshareKey(_ kind: Shared, _ id: String) -> String { (kind == .measurements ? "m:" : "r:") + id }
 
     init() {
+        Self.root.excludeFromBackup()
+        Self.posteriorsRoot.excludeFromBackup()
         if let data = try? Data(contentsOf: Self.file), let saved = try? JSONDecoder().decode([Ride].self, from: data) {
             rides = saved
+            Self.file.excludeFromBackup()
         }
         if let data = try? Data(contentsOf: Self.elsewhereFile), let saved = try? JSONDecoder().decode([Ride].self, from: data) {
             elsewhere = saved
+            Self.elsewhereFile.excludeFromBackup()
         }
         installSample()
         Uploader.shared.onFinished = { [weak self] id, outcome in self?.uploadFinished(id, outcome) }
@@ -222,6 +322,7 @@ final class RideStore {
         rides.sort { $0.id > $1.id }
         try? FileManager.default.createDirectory(at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(rides).write(to: Self.file, options: .atomic)
+        Self.file.excludeFromBackup()
     }
 
     func ride(_ id: String) -> Ride? { rides.first { $0.id == id } }
@@ -270,7 +371,12 @@ final class RideStore {
         guard var ride = ride(id), let recording = recordings[id] else { return nil }
         ride = Ride.read(recording.url, id: id)
         ride.upload = recording.tooLargeToUpload ? .tooLarge : AppSettings.askToUpload ? .undecided : .declined
-        if AppSettings.takeShareOnce(id) || AppSettings.shareMeasurements { ride.sharePending = true }
+        if AppSettings.takeShareOnce(id) || AppSettings.shareMeasurements {
+            ride.sharePending = true
+            if FileManager.default.fileExists(atPath: Self.posteriorURL(for: id).path) {
+                ride.posteriorPending = true
+            }
+        }
         update(id) { $0 = ride }
         if ride.sharePending == true { Task { await share([id]) } }
         return ride
@@ -289,6 +395,7 @@ final class RideStore {
             guard let data = try? JSONSerialization.data(withJSONObject: sample.meta(startedUnix: started),
                                                          options: [.prettyPrinted, .sortedKeys]) else { return }
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            Self.root.excludeFromBackup()
             try? data.write(to: dir.appendingPathComponent("meta.json"))
         }
         if UserDefaults.standard.bool(forKey: Self.sampleInstalledKey) {
@@ -337,6 +444,7 @@ final class RideStore {
     /// Deletes the ride from the phone: its recording and its timings.
     func delete(_ ride: Ride) {
         if let recording = recordings[ride.id] { try? FileManager.default.removeItem(at: recording.url) }
+        try? FileManager.default.removeItem(at: Self.posteriorURL(for: ride.id))
         Uploader.shared.forget(ride.id)
         recordings[ride.id] = nil
         rides.removeAll { $0.id == ride.id }
@@ -389,29 +497,88 @@ final class RideStore {
             shareFailures[id] = nil
             defer { sharingNow.remove(id) }
             do {
+                // Step 1: upload metadata first so we have it even if the sufficient-stats blob fails.
                 try await API.call("PUT", "v1/measurements/\(id)", query: undoDeletion ? ["undo_deletion": "true"] : [:],
                                    json: ride.apiBody, auth: .ifSignedIn, device: true)
+                let hasLocalPosterior = FileManager.default.fileExists(atPath: Self.posteriorURL(for: id).path)
                 update(id) {
                     $0.sharedAt = Date().timeIntervalSince1970
                     $0.sharePending = nil
                     $0.measurementsDeletionRequested = nil
+                    if hasLocalPosterior, $0.posteriorBlob == nil { $0.posteriorPending = true }
                 }
             } catch let error as APIError where error.code == "deletion_pending" {
                 // waiting to be deleted: not shared again unless asked for
                 update(id) { $0.sharePending = nil; $0.sharedAt = nil; $0.measurementsDeletionRequested = true }
+                continue
             } catch {
                 // left pending (if it was): tried again when the app is next opened
                 shareMessage = "Couldn't share: \(error.localizedDescription)"
                 shareFailures[id] = shareMessage
                 return
             }
+            // Step 2: upload the gzipped float32 sufficient-stats blob to GCS if present locally.
+            // Failure leaves posteriorPending = true for retry without affecting shared metadata.
+            await uploadPosterior(id)
         }
     }
 
-    /// Rides that ended with sharing on but haven't been shared yet.
+    /// Uploads the local gzipped float32 Layer 1 sufficient-stats blob for an already-shared
+    /// measurement, then removes the local file once confirmed.
+    private func uploadPosterior(_ id: String) async {
+        let fileURL = Self.posteriorURL(for: id)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            update(id) { $0.posteriorPending = nil }
+            return
+        }
+        guard let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize), size > 0 else {
+            try? FileManager.default.removeItem(at: fileURL)
+            update(id) { $0.posteriorPending = nil }
+            return
+        }
+        do {
+            let start = try await API.call(
+                "POST", "v1/measurements/\(id)/posterior",
+                json: ["size": size, "content_type": "application/gzip"],
+                auth: .ifSignedIn, device: true
+            )
+            guard let blob = start["blob"] as? String,
+                  let urlString = start["url"] as? String, let uploadURL = URL(string: urlString),
+                  let headers = start["headers"] as? [String: String] else { return }
+            var request = URLRequest(url: uploadURL)
+            request.httpMethod = start["method"] as? String ?? "PUT"
+            request.timeoutInterval = 120
+            for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+            let (_, response) = try await URLSession.shared.upload(for: request, fromFile: fileURL)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(status) || status == 412 else { return }
+            let done = try await API.call(
+                "POST", "v1/measurements/\(id)/posterior/complete",
+                json: ["blob": blob],
+                auth: .ifSignedIn, device: true
+            )
+            let uri = done["posterior_blob"] as? String
+            update(id) {
+                $0.posteriorBlob = uri ?? $0.posteriorBlob
+                $0.posteriorPending = nil
+            }
+            try? FileManager.default.removeItem(at: fileURL)
+        } catch let error as APIError where error.code == "too_large" || error.code == "deletion_pending" {
+            update(id) { $0.posteriorPending = nil }
+        } catch {
+            // keep posteriorPending = true; retried when the app is next opened
+        }
+    }
+
+    /// Rides that ended with sharing on but haven't been shared yet, plus any shared rides
+    /// whose sufficient-stats blob hasn't finished uploading yet.
     func sharePendingMeasurements() async {
-        guard AppSettings.shareMeasurements else { return }
-        await share(rides.filter { $0.sharePending == true && $0.sharedAt == nil }.map(\.id))
+        if AppSettings.shareMeasurements {
+            await share(rides.filter { $0.sharePending == true && $0.sharedAt == nil }.map(\.id))
+        }
+        for ride in rides where ride.sharedAt != nil && ride.measurementsDeletionRequested != true && ride.posteriorPending == true {
+            await uploadPosterior(ride.id)
+        }
     }
 
     /// Asks for every measurement shared from this phone or linked to the account to be
@@ -486,6 +653,10 @@ final class RideStore {
             rides[i].sharedAt = s.flatMap {
                 $0.marked ? nil : $0.body["shared_at_unix_s"] as? Double ?? rides[i].sharedAt ?? Date().timeIntervalSince1970
             }
+            if let blob = s?.body["posterior_blob"] as? String {
+                rides[i].posteriorBlob = blob
+                rides[i].posteriorPending = nil
+            }
         }
 
         // a recording may have been uploaded more than once (again after a deletion request)
@@ -522,5 +693,6 @@ final class RideStore {
         }
         try? FileManager.default.createDirectory(at: Self.elsewhereFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(elsewhere).write(to: Self.elsewhereFile, options: .atomic)
+        Self.elsewhereFile.excludeFromBackup()
     }
 }

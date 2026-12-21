@@ -10,11 +10,6 @@ output "archive_bucket" {
   value = google_storage_bucket.archive.name
 }
 
-output "recorder_service_account" {
-  description = "The upload-only account older app builds have a key for (recordings.tf)."
-  value       = google_service_account.recorder.email
-}
-
 output "site_host" {
   description = "The public site's host (hosting.tf): the privacy policy is https://<it>/privacy."
   value       = "${local.hosting_site}.web.app"
@@ -41,6 +36,12 @@ output "api_builder_service_account" {
 output "identity_api_key" {
   description = "The iOS app's Identity Platform API key (`just ios-config`)."
   value       = google_apikeys_key.ios.key_string
+  sensitive   = true
+}
+
+output "web_identity_api_key" {
+  description = "The web app's Identity Platform API key (`just web-config`)."
+  value       = google_apikeys_key.web.key_string
   sensitive   = true
 }
 

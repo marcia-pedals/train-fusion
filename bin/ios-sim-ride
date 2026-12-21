@@ -1,0 +1,83 @@
+#!/bin/sh
+# Try the end of a ride, and sharing its measurements, in the simulator against a local
+# backend: build the app for the simulator, put a recording from recordings/raw in the
+# shared data directory into the simulator's copy of the app, and launch it with
+# -finishride (ios/TrainRecorder/SimulatorHarness.swift): the recording goes through the
+# engine and the recorder's end-of-ride steps as if it had just been recorded, with sharing
+# on, against the API at $API (default http://127.0.0.1:8090). Then checks what arrived
+# there: the measurement document, and the sufficient-stats object (decoded record by
+# record against its header).
+#
+#   just api-dev                          # in another shell, in the nix shell
+#   bin/ios-sim-ride <recording id>       # outside the nix shell (xcodebuild wants the system toolchain)
+#
+# Starts from a fresh install of the app each time (its rides, settings and device secret).
+set -e
+cd "$(dirname "$0")/.."
+[ $# -eq 1 ] || { echo "usage: bin/ios-sim-ride <recording id>" >&2; exit 2; }
+REC=${TRAIN_FUSION_SHARED:-$HOME/data/train-fusion}/recordings
+BID=io.github.marcia-pedals.TrainFusion
+DEV=${IOS_SIM_DEVICE:-"iPhone 17"}
+API=${API:-http://127.0.0.1:8090}
+r=$1
+
+curl -fsS "$API/_dev/state" >/dev/null || { echo "no dev API at $API: run \`just api-dev\`" >&2; exit 1; }
+xcodebuild -project ios/TrainRecorder.xcodeproj -scheme TrainRecorder -configuration Release \
+  -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build \
+  CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= \
+  build 2>&1 | grep -E "error:|BUILD" | sort -u
+# (signed ad hoc, not unsigned as bin/ios-sim-replay builds it: without entitlements the
+# Keychain refuses to keep anything, so every call would make up a new device secret)
+xcrun simctl boot "$DEV" 2>/dev/null || true
+xcrun simctl bootstatus "$DEV" >/dev/null
+xcrun simctl uninstall "$DEV" $BID 2>/dev/null || true
+xcrun simctl install "$DEV" ios/build/Build/Products/Release-iphonesimulator/TrainRecorder.app
+C=$(xcrun simctl get_app_container "$DEV" $BID data)
+mkdir -p "$C/Documents/recordings"
+# on the phone a recording's folder is its plain id: the bucket adds "-<8 hex>" (docs/recorder.md)
+id=$(echo "$r" | cut -c1-16)
+cp -R "$REC/raw/$r" "$C/Documents/recordings/$id"
+xcrun simctl launch "$DEV" $BID -finishride "$id" -sharemeasurements -TRBackendURL "$API" >/dev/null
+LOG="$C/Documents/finishride.log"
+for _ in $(seq 1 120); do  # done at the line saying how sharing went
+  sleep 2
+  grep -qE "^(shared|share failed|failed|no recording|timed out)" "$LOG" 2>/dev/null && break
+done
+cat "$LOG"
+echo "-- at the API:"
+curl -fsS "$API/_dev/state" | python3 -c '
+import gzip, json, struct, sys, urllib.request
+api, rid = sys.argv[1], sys.argv[2]
+state = json.load(sys.stdin)
+docs = {k: v for k, v in state["docs"].items() if k.startswith(f"measurements/{rid}-")}
+if not docs:
+    sys.exit("no measurement document")
+for path, d in docs.items():
+    t = d.get("trajectory") or {}
+    stops, mh, speeds = d.get("stops", []), str(d.get("model_hash"))[:12], t.get("speed_mps", [])
+    pos, step = ("yes" if t.get("position_m") else "no"), t.get("step_s")
+    print(f"measurement: {len(stops)} stops, model_hash {mh}, trajectory {len(speeds)} samples every {step} s, positions {pos}")
+    missing = [k for k in ("first_stationary_unix_s", "last_stationary_unix_s", "doors_opened_unix_s", "doors_closed_unix_s")
+               if any(s.get(k) is None for s in d.get("stops", [])[:-1])]
+    print("stops before the last missing:", missing or "nothing")
+    blob = d.get("posterior_blob")
+    if not blob:
+        sys.exit("no sufficient-stats blob on the measurement")
+    name = blob.split("/", 3)[3]
+    raw = urllib.request.urlopen(f"{api}/_dev/gcs/{name}").read()
+    assert len(raw) == d["posterior_bytes"], "size differs from the document"
+    data = gzip.decompress(raw)
+    head, body = data.split(b"\n", 1)
+    h = json.loads(head)
+    n_emit, n_dv, n_real = h["n_stopped"] + h["n_v"], len(h["dvs"]), len(h["real_dv_idx"])
+    i = flags_seen = 0
+    for _ in range(h["n_seconds"]):
+        f = body[i]; i += 1
+        n = n_emit + ((n_dv if f & 4 else n_real) if f & 2 else 0) + (2 if f & 16 else 0)
+        vals = struct.unpack_from(f"<{n}f", body, i); i += 4 * n
+        assert all(v == v for v in vals), "nan in a record"
+        flags_seen |= f
+    assert i == len(body), f"{len(body) - i} bytes left over"
+    same, n_sec = h.get("model_hash") == d.get("model_hash"), h["n_seconds"]
+    print(f"stats: {len(raw)} bytes gzipped, {n_sec} seconds, every record decodes, flags seen {flags_seen:#04x}, model_hash matches: {same}")
+' "$API" "$id"

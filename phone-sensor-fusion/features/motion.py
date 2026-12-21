@@ -73,14 +73,20 @@ def horizontal(f: dict) -> dict:
     return {"h": np.stack([(d * e1).sum(axis=1), (d * e2).sum(axis=1)], axis=1), "e1": e1, "e2": e2}
 
 
+def compass_frame(att_q: np.ndarray, frame_q: np.ndarray, u_frame: np.ndarray) -> np.ndarray:
+    """[T] compass heading, degrees true, of 3-D unit directions `u_frame` [T, 3] given in
+    a gyro frame's axes: through phone axes (`frame_q`) into iOS's world axes (`att_q`: x
+    magnetic north, y west). Needs iOS's attitude in the recording."""
+    world = quat_rotate(att_q.astype(float), quat_rotate(quat_conj(frame_q.astype(float)), u_frame))
+    out = (np.degrees(np.arctan2(-world[:, 1], world[:, 0])) + DECLINATION_DEG) % 360
+    out[~np.isfinite(u_frame[:, 0])] = np.nan
+    return out
+
+
 def compass(att_q: np.ndarray, frame_q: np.ndarray, e1: np.ndarray, e2: np.ndarray, u: np.ndarray) -> np.ndarray:
     """[T] compass heading, degrees true, of the directions u [T, 2] given on the basis e1,
-    e2 ([T, 3], in a gyro frame's axes: horizontal()'s, or model/along.py Live's): through
-    the phone's axes (frame_q: its attitude in that frame) into iOS's world axes (att_q: x
-    magnetic north, y west). Needs iOS's attitude in the recording."""
-    in_frame = u[:, :1] * e1 + u[:, 1:] * e2
-    world = quat_rotate(att_q.astype(float), quat_rotate(quat_conj(frame_q.astype(float)), in_frame))
-    return (np.degrees(np.arctan2(-world[:, 1], world[:, 0])) + DECLINATION_DEG) % 360
+    e2 ([T, 3], in a gyro frame's axes: horizontal()'s)."""
+    return compass_frame(att_q, frame_q, u[:, :1] * e1 + u[:, 1:] * e2)
 
 
 def compass_drift(att_q: np.ndarray, frame_q: np.ndarray) -> np.ndarray:

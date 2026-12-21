@@ -26,20 +26,40 @@ the next one.
 
 ## Account
 
+### `GET /v1/account`
+
+Auth: account. Returns `200 {"uid": "...", "email": "..." | null, "role": "member" | "admin", "speed_unit": "mph" | "kmh"}`.
+
+### `PATCH /v1/account`
+
+Auth: account. Updates profile preferences on the account. Body (JSON):
+
+```json
+{"speed_unit": "kmh"}
+```
+
+`speed_unit`: `"mph"` or `"kmh"` (defaults to `"mph"`). Unknown fields or invalid values
+are refused (`400 bad_request`). Returns the updated profile as `GET /v1/account`.
+
 ### `POST /v1/account`: register
 
 Auth: account token (registration not needed, obviously). Idempotent.
 
-- already registered: `200 {"created": false}`;
-- new, under today's signup limit (24): stores the user, `201 {"created": true}`;
+- already registered: `200 {"created": false, "role": "member" | "admin", "speed_unit": "mph" | "kmh"}`;
+- deleted account (stale token after `DELETE /v1/account`): `401 unauthenticated`;
+- new, without a verified email (e.g. unverified password sign-up): deletes the Identity
+  Platform user and returns `403 email_not_verified` (not counted against the signup limit);
+- new, under today's signup limit (24): stores the user with role `member` and `speed_unit` `"mph"`, `201 {"created": true, "role": "member", "speed_unit": "mph"}`;
 - new, over the limit: deletes the Identity Platform user that the sign-in just created,
   and `429 signups_full` with `retry_after_s`.
 
 ### `DELETE /v1/account`
 
 Auth: account. Marks every measurement and upload linked to the account for deletion (a
-deletion request, reason `account_deleted`), deletes the user record and the Identity
-Platform user. Clients revoke provider tokens (Apple) before calling this.
+deletion request, reason `account_deleted`), deletes the Identity Platform user, and
+replaces the user record with a tombstone (`deleted_at`, `email: null`) so stale ID tokens
+cannot re-register or access the account. Clients revoke provider tokens (Apple) before
+calling this.
 
 `200 {"measurements_pending_deletion": n, "uploads_pending_deletion": m}`
 
@@ -52,19 +72,33 @@ signed in when they're put); `ride_id` is the recording id (`^[0-9]{8}T[0-9]{6}Z
 
 Auth: device secret required; account optional (links it). Creates or replaces this
 device's measurements of that ride; once linked to an account it stays linked. Body (at
-most 64 KB):
+most 256 KB):
 
 ```json
 {
   "started_unix_s": 1763230502.12,
   "ended_unix_s": 1763233000.5,
   "app_version": "0.2 (3)",
-  "train": {"trip_number": 123, "car_number": 312, "car_position": "upper"},
+  "model_hash": "e3b0c442...",
+  "train": {"trip_number": 123, "car_number": 312, "car_position": "upper", "car_end": "north"},
   "direction": "southbound",
   "station_confidence": 0.97,
   "stops": [
-    {"station": "Example", "doors_opened_unix_s": 1763230600.0, "doors_closed_unix_s": 1763230640.0}
-  ]
+    {
+      "station": "Example",
+      "first_stationary_unix_s": 1763230598.0,
+      "last_stationary_unix_s": 1763230645.0,
+      "doors_opened_unix_s": 1763230600.0,
+      "doors_closed_unix_s": 1763230640.0,
+      "scheduled_departure_unix_s": 1763230620.0
+    }
+  ],
+  "trajectory": {
+    "started_unix_s": 1763230502.12,
+    "step_s": 2.0,
+    "speed_mps": [0.0, 4.21, 18.75],
+    "position_m": [0.0, 21.4, 184.2]
+  }
 }
 ```
 
@@ -73,21 +107,57 @@ automatic sharing: measurements marked for deletion are then shared again (unmar
 linked to the account signed in now, or to none). The deletion request still lists them;
 `just deletions` skips what's no longer marked.
 
-`ended_unix_s`, `train`, `direction`, `station_confidence`, a stop's `station` and
-`doors_closed_unix_s` may be null. `car_position`: `unspecified` / `upper` / `lower` /
-`vestibule`. At most 200 stops. Unknown fields are refused.
+`ended_unix_s`, `model_hash`, `train`, `direction`, `station_confidence`, `trajectory`,
+`trajectory.position_m`, every field of `train` but the positions, and every field of a stop
+may be null. `car_position`: `unspecified` / `upper` / `lower` / `vestibule`; `car_end`
+(which end of the car, along the line): `unspecified` / `north` / `middle` / `south`. At most 200 stops and 10,000 trajectory
+samples. The app sends a sample every 2 s (every few more for a ride over 5.5 hours, to stay
+within that), and every number with at most two decimals. Unknown fields are refused.
 
-- new: `201 {"id": "<ride_id>"}`, counted against today's limit: 10,000 without an account
-  (all devices together), 1,000 per account; over it, `429 rate_limited` with
+- new: `201 {"id": "<ride_id>"}`, counted against today's limit: 500 without an account
+  (all devices together), 50 per account; over it, `429 rate_limited` with
   `retry_after_s`;
 - replaced: `200 {"id": "<ride_id>"}`, not counted;
 - bad body or id: `400 bad_request`.
 
+### `POST /v1/measurements/{ride_id}/posterior`
+
+Auth: device secret required; account optional. Hands out a create-only V4 signed PUT URL
+for this measurement's gzipped float32 Layer 1 sufficient-stats blob
+(`gs://<recordings bucket>/measurements/<ride_id>-<device_hash[:16]>-<8 hex>.psf1.gz`).
+The metadata (`PUT /v1/measurements/{ride_id}`) must be uploaded first.
+
+Body: `{"size": 524288, "content_type": "application/gzip"}` (at most `MAX_POSTERIOR_BYTES`,
+25 MB; over: `413 too_large`). Returns `200 {"blob", "expires_unix_s", "url", "method":
+"PUT", "headers": {...}}`.
+
+Asking again with the same size and content type while a blob is pending (started, not yet
+completed) returns the same blob, freshly signed; a PUT of an object that already arrived
+answers `412`, and the client goes on to `/complete`. A new blob (none pending, or another
+size) is counted against today's limit: 500 without an account (all devices together), 50
+per account; over it, `429 rate_limited` with `retry_after_s`. Deleting a measurement
+(`just deletions`) deletes every blob under `measurements/<ride_id>-<device_hash[:16]>-`,
+not just the one the document names.
+
+### `POST /v1/measurements/{ride_id}/posterior/complete`
+
+Auth: device secret required; account optional. Body: `{"blob": "..."}`. Checks the blob
+arrived in GCS at its declared size, then stores `"posterior_blob": "gs://..."` and
+`"posterior_bytes"` on the measurement document (`200 {"posterior_blob", "posterior_bytes"}`,
+or `409 incomplete` if missing/wrong size).
+
 ### `GET /v1/measurements`
 
 Auth: device secret and/or account. This device's and the account's:
-`200 {"measurements": [{"id": "...", ...the body as stored..., "linked": bool,
+`200 {"measurements": [{"id": "...", "ride_id": "...", ...the body as stored..., "linked": bool,
 "shared_at_unix_s": ..., "deletion_requested": bool}]}`, newest first.
+
+`ride_id` is an opaque identifier for this ride (pass it to `GET /v1/rides/{ride_id}`).
+
+Query: `summary=true` projects only the table metadata from Firestore (`id`, `ride_id`,
+`started_unix_s`, `ended_unix_s`, `train`, `direction`, `station_confidence`, `route`
+computed from `stops`, `linked`, `shared_at_unix_s`, `deletion_requested`), omitting
+`stops`, `trajectory`, `app_version`, `model_hash`, and posterior fields.
 
 ### `POST /v1/measurements/deletion-request`
 
@@ -160,7 +230,7 @@ declared file is in the bucket at its declared size.
 Auth: device secret and/or account (at least one). Lists uploads made by this device or
 linked to this account:
 
-`200 {"uploads": [{"upload_id", "recording_id", "status": "pending"|"complete",
+`200 {"uploads": [{"upload_id", "recording_id", "ride_id", "status": "pending"|"complete",
 "linked": bool, "created_unix_s", "deletion_requested": bool}]}`
 
 ### `POST /v1/uploads/deletion-request`
@@ -169,6 +239,34 @@ Auth: device secret and/or account. Marks every upload made by this device or li
 the account, not already marked, for deletion, and records a deletion request for the
 developer (`just deletions`). Query `recording_id=<id>`: only that recording's uploads.
 `200 {"requested": n}` (0 if there was nothing).
+
+### `GET /v1/rides/{ride_id}`
+
+Auth: device secret and/or account. `ride_id` is the opaque ride identifier returned by the
+listing endpoints (`GET /v1/measurements`, `GET /v1/uploads`, `GET /v1/admin/rides`).
+Returns the full measurement (with `stops` and `trajectory`) and upload metadata for that
+ride:
+
+`200 {"measurements": [...as GET /v1/measurements...], "uploads": [...as GET /v1/uploads...]}`
+
+Regular accounts and devices can only read their own rides; accounts with role `admin` can
+read any ride and also receive `"uid"`, `"email"`, and `"device_id"` on each item (as in
+`GET /v1/admin/rides`). Returns `404 not_found` if the ride does not exist or is not
+accessible to the caller.
+
+## Admin
+
+### `GET /v1/admin/rides`
+
+Auth: account with role `admin` (non-admin: `403 forbidden`). Lists all measurements and
+uploads across every account and device, newest first:
+
+`200 {"measurements": [...as GET /v1/measurements, plus "uid", "email", "device_id"...], "uploads": [...as GET /v1/uploads, plus "uid", "email", "device_id"...]}`
+
+Query: `summary=true` projects only measurement summary metadata (as in
+`GET /v1/measurements?summary=true`, plus `"uid"`, `"email"`, `"device_id"`).
+
+`device_id` is the first 16 hex characters of `device_hash`.
 
 ## Pages
 
@@ -183,10 +281,10 @@ developer (`just deletions`). Query `recording_id=<id>`: only that recording's u
 
 | Collection | Document | Fields |
 |---|---|---|
-| `users` | `<uid>` | `created_at`, `email`, `blocked` |
-| `measurements` | `<ride_id>-<first 16 of device_hash>` | the body, `ride_id`, `device_hash`, `uid` (or null), `shared_at`, `deletion_requested_at` |
+| `users` | `<uid>` | `created_at`, `email` (verified email from the token; `null` once deleted), `blocked`, `role` (`member` / `admin`), `speed_unit` (`mph` / `kmh`), `deleted_at` (set on account deletion tombstone) |
+| `measurements` | `<ride_id>-<first 16 of device_hash>` | the body (incl. `model_hash`, `stops`, `trajectory`), `ride_id`, `device_hash`, `uid` (or null), `shared_at`, `deletion_requested_at`, `posterior_blob`, `posterior_bytes`, `pending_posterior_blob`, `pending_posterior_bytes`, `pending_posterior_content_type` |
 | `uploads` | `<upload_id>` | `recording_id`, `uid` (or null), `device_hash`, `files` [{name, size, content_type}], `total_bytes`, `status`, `created_at`, `completed_at`, `deletion_requested_at` |
 | `deletion_requests` | auto id | `requested_at`, `reason` (`requested` / `account_deleted`), `uid`, `device_hash`, `upload_ids`, `measurement_ids`, `done_at` |
-| `counters` | `signups-<YYYY-MM-DD>`, `anon-uploads-<day>`, `user-uploads-<uid>-<day>`, `anon-measurements-<day>`, `user-measurements-<uid>-<day>` | `count` |
+| `counters` | `signups-<YYYY-MM-DD>`, `anon-uploads-<day>`, `user-uploads-<uid>-<day>`, `anon-measurements-<day>`, `user-measurements-<uid>-<day>`, `anon-posteriors-<day>`, `user-posteriors-<uid>-<day>` | `count` |
 
 Counters are incremented in a transaction with the check.

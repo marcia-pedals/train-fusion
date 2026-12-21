@@ -51,3 +51,14 @@ extension Data {
             .replacingOccurrences(of: "=", with: "")
     }
 }
+
+extension URL {
+    /// Excludes a file or directory from iCloud and device backups (must be re-applied
+    /// after an atomic write, which replaces the file).
+    func excludeFromBackup() {
+        var url = self
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+    }
+}

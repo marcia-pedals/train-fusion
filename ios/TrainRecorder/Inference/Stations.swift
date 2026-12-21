@@ -6,8 +6,8 @@ import Foundation
 /// Every possible leg a -> b is weighed by its length and (where there is one) the yaw rate
 /// measured along it against the map; any stop may be false (not at a station: a hold at
 /// a signal), and the leg then runs on to the next. After that HMM, the latest stop's
-/// belief is updated once by the compass: the heading the train left the stop before on
-/// and the one it arrived on, against the track's at each station. `run` is the whole layer
+/// belief is updated once by the compass: the heading the train arrived on, against the
+/// track's at each station. `run` is the whole layer
 /// over the stops so far, as the pipeline runs it causally at each stop.
 final class StationLayer {
     private let tr: Model.Track
@@ -45,7 +45,12 @@ final class StationLayer {
         for a in 0..<n { for b in 0..<n where a != b { d[a * n + b] = b > a ? south[b] - south[a] : north[a] - north[b] } }
         trueD = d
         logTrueD = d.map { log($0) }
-        rem = (0..<n).flatMap { a in [a < n - 1 ? south[n - 1] - south[a] : 0, a > 0 ? north[a] - north[0] : 0] }
+        var r = [Double](repeating: 0, count: 2 * n)
+        for a in 0..<n {
+            if a < n - 1 { r[2 * a] = south[n - 1] - south[a] }
+            if a > 0 { r[2 * a + 1] = north[a] - north[0] }
+        }
+        rem = r
         let base = StationLayer.logSkip(n, model.stations["P_SKIP"]!)
         logTransBase = (0..<(n * n)).map { k in
             let (a, b) = (k / n, k % n)
@@ -116,7 +121,6 @@ final class StationLayer {
     struct Measured {
         var dist: [Double]  // m run by the start of each second (none while standing)
         var v: [Double]  // m/s
-        var stand: [Bool]
         var yaw: [Double?]  // rad/s, positive = turning left
         var yawSd: [Double]
         var heading: [Double]?  // compass degrees of travel, nan where not known
@@ -258,72 +262,15 @@ final class StationLayer {
         return (1 - p) * like * exp(c["HEADING_VS_ANY"]!) + p
     }
 
-    /// The compass at stop j, on the whole line (stations.py, _heading_leg_ratios): at the
-    /// first stop the heading around it; later, for every way into stop j from an earlier
-    /// stop k, the heading the train left k on and the one it arrived on (their geometric
-    /// mean). nil when there is no heading at all.
-    private func headingLegs(_ j: Int, _ ts: [Int], _ m: Measured, _ spans: [Int]) -> (first: [Double]?, legs: [Int: [Double]])? {
-        guard let h = m.heading else { return nil }
-        let n = nS, tj = ts[j]
-        let first = stationLike(circularMean(h, max(tj - 30, j > 0 ? ts[j - 1] : max(tj - 15, 0)), tj + 15))?.map(bounded)
-        if j == 0 { return first.map { ($0, [:]) } }
-        var used = first != nil
-        var legs: [Int: [Double]] = [:]  // [(a * n + b) * 2 + d] log ratio
-        for k in spans {
-            let tk = ts[k]
-            let arr = stationLike(circularMean(h, max(tj - 30, tk), tj + 15))
-            var dep = tk
-            for t in tk...min(tj, m.stand.count - 1) where !m.stand[t] { dep = t; break }
-            let depLike = stationLike(circularMean(h, max(tk, dep - 5), min(dep + 30, tj + 1)))
-            if depLike == nil, arr == nil { continue }
-            used = true
-            var out = [Double](repeating: 0, count: n * n * 2)
-            for a in 0..<n { for b in 0..<n { for d in 0..<2 {
-                let like: Double
-                if let depLike, let arr { like = (depLike[2 * a + d] * arr[2 * b + d]).squareRoot() }
-                else if let depLike { like = depLike[2 * a + d] }
-                else { like = arr![2 * b + d] }
-                out[(a * n + b) * 2 + d] = log(bounded(like))
-            } } }
-            legs[k] = out
-        }
-        return used ? (first, legs) : nil
-    }
-
     /// [u] what the compass makes of stop j within pattern p, as a likelihood ratio to
-    /// multiply its belief by (stations.py, _pattern_heading_ratio).
-    private func headingRatio(_ p: Int, _ j: Int, _ pre: (first: [Double]?, legs: [Int: [Double]]),
-                              _ la: [[Double]], _ logw: [Int: [Double]], _ head: [Double], _ J: Int) -> [Double] {
-        let s = patterns[p].stops, k = s.count, d = patterns[p].direction, n = nS
-        if j == 0 { return s.map { pre.first?[2 * $0 + d] ?? 1 } }
-        let lReal = log1p(-c["P_FALSE"]!)
-        let logK: Double = log(Double(k))
-        var first = [Double](repeating: 0, count: k)
-        for u in 0..<k {
-            let i = 2 * s[u] + d
-            let fromBefore: Double = pre.first.map { log($0[i]) } ?? 0
-            first[u] = head[i] + lReal - logK + fromBefore
-        }
-        var terms: [[Double]] = [first]
-        for kk in 0..<j {
-            guard let w = logw[kk * J + j] else { continue }
-            let legL = pre.legs[kk]
-            var next = [Double](repeating: 0, count: k)
-            for v in 0..<k {
-                var each = [Double](repeating: 0, count: k)
-                for u in 0..<k {
-                    let leg: Double = legL.map { $0[(s[u] * n + s[v]) * 2 + d] } ?? 0
-                    each[u] = la[kk][u] + w[u * k + v] + leg
-                }
-                next[v] = logSumExp(each)
-            }
-            terms.append(next)
-        }
-        return (0..<k).map { u in
-            let with = logSumExp(terms.map { $0[u] })
-            guard la[j][u].isFinite, with.isFinite else { return 1 }
-            return exp(min(max(with - la[j][u], -20), 20))
-        }
+    /// multiply its belief by: the heading the train arrived on (the half minute before the
+    /// stop, not before the stop before) against the track's at each station of the pattern
+    /// (stations.py, _filtered_at). nil when there is no heading then.
+    private func headingRatios(_ j: Int, _ ts: [Int], _ m: Measured) -> [[Double]]? {
+        guard let h = m.heading else { return nil }
+        let tj = ts[j]
+        guard let like = stationLike(circularMean(h, max(tj - 30, j > 0 ? ts[j - 1] : max(tj - 15, 0)), tj + 15)) else { return nil }
+        return patterns.map { p in p.stops.map { bounded(like[2 * $0 + p.direction]) } }
     }
 
     // MARK: the layer
@@ -403,9 +350,8 @@ final class StationLayer {
         var lastL: (L: [[Double]], j: Int)?
         if m.heading != nil {
             for jj in stride(from: j, through: 0, by: -1) {
-                let spans = (0..<jj).filter { pFalse > 0 || $0 == jj - 1 }
-                guard let pre = headingLegs(jj, ts, m, spans) else { continue }
-                lastL = ((0..<M).map { headingRatio($0, jj, pre, la[$0], logw[$0], heads[jj], J) }, jj)
+                guard let L = headingRatios(jj, ts, m) else { continue }
+                lastL = (L, jj)
                 break
             }
         }
@@ -533,6 +479,41 @@ final class StationLayer {
 
     /// The station of every stop in the most likely explanation, nil where it was no station.
     func pathNames() -> [String?] { path.map { $0 >= 0 ? tr.stations[$0] : nil } }
+
+    /// Track position (metres along the travel direction's profile, increasing southwards)
+    /// for each second in `dist`, anchored to every real stop in `path` and scaled between
+    /// consecutive real stops. Nil when the layer has no station path.
+    func positions(stopTimes: [Int], dist: [Double]) -> [Double]? {
+        guard let dir = pathDirection, !dist.isEmpty else { return nil }
+        let step: Double = dir == 0 ? 1 : -1
+        let at = tr.profiles[usual(step)].station_s
+        guard let loS = at.first, let hiS = at.last else { return nil }
+        var anchors: [(t: Int, s: Double, d: Double)] = []
+        for k in 0..<min(path.count, stopTimes.count) where path[k] >= 0 {
+            let t = stopTimes[k]
+            if t >= 0, t < dist.count { anchors.append((t, at[path[k]], dist[t])) }
+        }
+        guard !anchors.isEmpty else { return nil }
+        let clamp = { (x: Double) in min(max(x, loS), hiS) }
+        var out = [Double](repeating: 0, count: dist.count)
+        var j = 0
+        for t in 0..<dist.count {
+            while j + 1 < anchors.count, t >= anchors[j + 1].t { j += 1 }
+            let pos: Double
+            if t <= anchors[0].t {
+                pos = anchors[0].s - step * (anchors[0].d - dist[t])
+            } else if j + 1 >= anchors.count {
+                pos = anchors[j].s + step * (dist[t] - anchors[j].d)
+            } else {
+                let a = anchors[j], b = anchors[j + 1]
+                let span = b.d - a.d
+                let frac = span > 0 ? (dist[t] - a.d) / span : 0
+                pos = a.s + (b.s - a.s) * frac
+            }
+            out[t] = clamp(pos)
+        }
+        return out
+    }
 
     /// For the hypothesis (station a, direction dir) and metres since that stop: the
     /// station behind, the next one ahead that hasn't clearly been passed (an express skips

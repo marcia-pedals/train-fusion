@@ -11,9 +11,8 @@ enum AppSettings {
     /// Whether the rider has been asked about sharing Train Measurements (before their first
     /// recording).
     static let askedShareMeasurementsKey = "askedShareMeasurements"
-    /// The Measure screen's warning that Motion & Fitness is off (no barometer) was
-    /// dismissed: it isn't shown again.
-    static let motionWarningDismissedKey = "motionWarningDismissed"
+    /// Record the barometer (with Motion & Fitness access too: `MotionCapture.barometerAllowed`).
+    static let recordBarometerKey = "recordBarometer"
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
@@ -21,6 +20,7 @@ enum AppSettings {
             keepRecordingsKey: KeepRecordings.last3.rawValue,
             shareMeasurementsKey: false,
             askedShareMeasurementsKey: false,
+            recordBarometerKey: false,
         ])
     }
 
@@ -60,6 +60,8 @@ enum AppSettings {
         get { UserDefaults.standard.bool(forKey: askedShareMeasurementsKey) }
         set { UserDefaults.standard.set(newValue, forKey: askedShareMeasurementsKey) }
     }
+
+    static var recordBarometer: Bool { UserDefaults.standard.bool(forKey: recordBarometerKey) }
 
     /// The most an upload may be, all its files together (the server enforces it too).
     static let maxUploadBytes: Int64 = 200_000_000

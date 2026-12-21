@@ -1,12 +1,23 @@
 # The recorder API on Cloud Run (infra/api.tf). Built by `just api-deploy` (Cloud Build).
-FROM python:3.12-slim
+FROM golang:1.26-alpine AS build
 
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
-WORKDIR /srv
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-COPY api/ api/
+WORKDIR /src
+COPY go.mod go.sum ./
+# Download and pre-compile external dependencies in a layer that BuildKit caches in Artifact
+# Registry across deploys whenever go.mod/go.sum haven't changed.
+RUN go mod download && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath \
+      cloud.google.com/go/firestore \
+      cloud.google.com/go/storage \
+      golang.org/x/oauth2/google \
+      google.golang.org/api/iterator \
+      google.golang.org/grpc/codes \
+      google.golang.org/grpc/status
+COPY cmd/api/ cmd/api/
+COPY internal/api/ internal/api/
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /api ./cmd/api
 
-USER nobody
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /api /api
 # Cloud Run sets PORT
-CMD ["sh", "-c", "exec uvicorn api.app:create_app --factory --host 0.0.0.0 --port ${PORT:-8080} --no-access-log --proxy-headers --forwarded-allow-ips='*'"]
+ENTRYPOINT ["/api"]

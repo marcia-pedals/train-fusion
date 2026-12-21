@@ -81,27 +81,71 @@ ios-config:
         > ios/Config.xcconfig
     echo "wrote ios/Config.xcconfig (API at $host, privacy policy at https://$site/privacy)"
 
+# the API on this machine with in-memory fakes and a local bucket (backend/cmd/dev), for the
+# app in the simulator: launch it with `-TRBackendURL http://127.0.0.1:8090`
+api-dev *args:
+    cd backend && go run ./cmd/dev {{args}}
+
 # build backend/ with Cloud Build and deploy it to the Cloud Run service `api` (infra/api.tf)
 api-deploy:
     #!/usr/bin/env bash
     set -euo pipefail
     tf() { terraform -chdir=infra output -raw "$1"; }
-    image="$(tf api_image_repository)/api:$(date -u +%Y%m%dT%H%M%S)-$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- backend || echo -dirty)"
+    repo="$(tf api_image_repository)"
+    image="$repo/api:$(date -u +%Y%m%dT%H%M%S)-$(git rev-parse --short HEAD)$(git diff --quiet HEAD -- backend || echo -dirty)"
     gcloud builds submit backend --project train-fusion --region us-west1 \
-        --config backend/cloudbuild.yaml --substitutions "_IMAGE=$image" \
+        --config backend/cloudbuild.yaml --substitutions "_IMAGE=$image,_CACHE=$repo/buildcache:latest" \
         --service-account "$(tf api_builder_service_account)" \
         --gcs-source-staging-dir "gs://$(tf api_builds_bucket)/source"
     gcloud run services update api --project train-fusion --region us-west1 --image "$image"
     curl -fsS "$(tf api_url)/health" && echo " <- $(tf api_url)"
 
-# backend/admin.py: what people asked to have deleted, in the bucket and Firestore
+# write web/app/.env.local (gitignored): the web Identity Platform API key and API proxy
+# target for local dev, from terraform's outputs.
+web-config:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    key=$(terraform -chdir=infra output -raw web_identity_api_key)
+    url=$(terraform -chdir=infra output -raw api_url)
+    printf '%s\n' \
+        "VITE_FIREBASE_API_KEY=$key" \
+        "VITE_FIREBASE_PROJECT_ID=train-fusion" \
+        "VITE_FIREBASE_AUTH_DOMAIN=train-fusion.firebaseapp.com" \
+        "VITE_API_TARGET=$url" \
+        > web/app/.env.local
+    echo "wrote web/app/.env.local (API proxy -> $url)"
+
+# web app dev server on http://localhost:3050 (proxies /v1 and /privacy to VITE_API_TARGET)
+web-dev:
+    cd web/app && npm install --no-audit --no-fund && npm run dev
+
+# web app unit tests and typecheck
+web-test:
+    cd web/app && npm run check && npm test
+
+# build web/app/ and deploy it to Firebase Hosting (https://train-fusion.web.app)
+web-deploy: web-config
+    #!/usr/bin/env bash
+    set -euo pipefail
+    (cd web/app && npm install --no-audit --no-fund && npm run build)
+    if command -v firebase >/dev/null 2>&1; then
+        firebase deploy --only hosting
+    else
+        npx --yes firebase-tools deploy --only hosting
+    fi
+
+# backend/cmd/admin: what people asked to have deleted, in the bucket and Firestore
 # list pending deletion requests, then delete all of it if you type "delete"
 deletions:
-    python backend/admin.py deletions
+    cd backend && go run ./cmd/admin deletions
 
 # refuse an account: disable it in Identity Platform and mark it blocked in the API
 block-account uid:
-    python backend/admin.py block {{uid}}
+    cd backend && go run ./cmd/admin block {{uid}}
+
+# set an account's role (`member` or `admin`), by uid (Identity Platform's Users page lists them)
+set-role uid role:
+    cd backend && go run ./cmd/admin set-role {{uid}} {{role}}
 
 # phone recordings: download new ones from the bucket's raw/, sync labels/ both ways, in
 # ~/data/train-fusion/recordings, shared by every worktree (phone-sensor-fusion/common/sync.py);
@@ -148,4 +192,4 @@ psf-view host="":
 test:
     python -m pytest -q tests
     cd phone-sensor-fusion && python -m pytest -q tests
-    python -m pytest -q backend/tests
+    cd backend && go test ./...

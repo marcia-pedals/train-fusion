@@ -81,11 +81,11 @@ def _dynamics(M=2):
     """Flat steps for every regime and speed; regimes kept 95 % of the time."""
     n = states.N_V + 1
     step = {states.BRAKING: [0.5, 0.3, 0.2, 0.0, 0.0], states.COASTING: [0.1, 0.2, 0.4, 0.2, 0.1],
-            states.ACCEL_PART: [0.0, 0.1, 0.3, 0.4, 0.2], states.ACCEL_FULL: [0.0, 0.0, 0.2, 0.3, 0.5]}
+            states.ACCEL: [0.0, 0.0, 0.2, 0.3, 0.5]}
     p_step = [[step[r]] * n for r in range(states.N_R)]
     stay, move = 0.95, 0.05 / (states.N_R - 1)
     p_regime = [[[stay if r2 == r else move for r2 in range(states.N_R)]] * n for r in range(states.N_R)]
-    return {"max_step": M, "p_step": p_step, "p_regime": p_regime, "p_launch": [0.0, 0.0, 0.7, 0.3]}
+    return {"max_step": M, "p_step": p_step, "p_regime": p_regime, "p_launch": [0.0, 0.0, 1.0]}
 
 
 def test_transition_matrix_is_a_stop_cycle():
@@ -95,13 +95,12 @@ def test_transition_matrix_is_a_stop_cycle():
     PRE, CHIME, OPEN, CLOSE, POST = range(5)
     assert A[PRE, CHIME] > 0.4 and A[CHIME, OPEN] > 0.1 and A[OPEN, CLOSE] > 0.04
     assert A[OPEN, states.N_STOPPED:].sum() == 0  # doors open: can't pull away
-    # pulling away is accelerating, at part or full traction as p_launch says
+    # pulling away is accelerating, as p_launch says
     out = A[POST, states.N_STOPPED:].sum()
-    part = A[POST, states.moving(states.ACCEL_PART, np.arange(states.N_V))].sum()
-    full = A[POST, states.moving(states.ACCEL_FULL, np.arange(states.N_V))].sum()
-    assert out > 0.1 and np.isclose(part + full, out) and np.isclose(part / out, 0.7)
+    acc = A[POST, states.moving(states.ACCEL, np.arange(states.N_V))].sum()
+    assert out > 0.1 and np.isclose(acc, out)
     assert A[states.moving(states.BRAKING, 0), PRE] > 0.2  # slowest braking state can stop
-    assert A[states.moving(states.ACCEL_FULL, 0), PRE] < 0.03  # accelerating can't, unless it switches
+    assert A[states.moving(states.ACCEL, 0), PRE] < 0.03  # accelerating can't, unless it switches
     assert A[states.moving(states.BRAKING, 40), :states.N_STOPPED].sum() < 1e-5  # at 10 m/s only via the chime re-anchor
     # braking at 10 m/s: mostly stays braking, and slows down
     row = A[states.moving(states.BRAKING, 40)]
@@ -110,15 +109,14 @@ def test_transition_matrix_is_a_stop_cycle():
 
 
 def test_dynamics_recover_planted_traction_curves():
-    # departures at full traction a(v) = min(1, 12 / v) or part traction 0.6 a(v), a coast,
-    # then braking at 0.5 m/s^2
+    # departures at traction a(v) = min(1, 12 / v), a coast, then braking at 0.5 m/s^2
     from labels.frames import FrameLabels
     from model import fit
     labels = []
-    for vmax, k in ((25.0, 1.0), (30.0, 0.6), (35.0, 1.0), (28.0, 0.6)):
+    for vmax in (25.0, 30.0, 35.0, 28.0):
         v = [0.0] * 20
         while v[-1] < vmax:
-            v.append(min(v[-1] + k * min(1.0, 12.0 / max(v[-1], 1.0)), vmax))
+            v.append(min(v[-1] + min(1.0, 12.0 / max(v[-1], 1.0)), vmax))
         v += [vmax] * 30
         while v[-1] > 0:
             v.append(max(v[-1] - 0.5, 0.0))
@@ -132,13 +130,12 @@ def test_dynamics_recover_planted_traction_curves():
     grid = np.r_[0.0, states.V_MOVING]
     for v in (5.0, 15.0, 22.0):
         j = np.argmin(np.abs(grid - v))
-        assert abs(mean[states.ACCEL_FULL, j] - min(1.0, 12.0 / v)) < 0.1, (v, mean[states.ACCEL_FULL, j])
-        assert abs(mean[states.ACCEL_PART, j] - 0.6 * min(1.0, 12.0 / v)) < 0.1, (v, mean[states.ACCEL_PART, j])
+        assert abs(mean[states.ACCEL, j] - min(1.0, 12.0 / v)) < 0.1, (v, mean[states.ACCEL, j])
         assert abs(mean[states.BRAKING, j] + 0.5) < 0.1
     j = np.argmin(np.abs(grid - 30.0))
     assert abs(mean[states.COASTING, j]) < 0.05
     p_regime = np.asarray(d["p_regime"])
-    assert p_regime[states.BRAKING, :, states.ACCEL_FULL].max() < 0.01  # never seen: braking straight into traction
+    assert p_regime[states.BRAKING, :, states.ACCEL].max() < 0.01  # never seen: braking straight into traction
     assert abs(sum(d["p_launch"]) - 1) < 1e-4 and d["p_launch"][states.BRAKING] < 0.05
     A = emissions.transition({"dynamics": d, "dwell": {"1": 2.0, "2": 6.0, "3": 20.0, "4": 8.0, "5": 5.0}})
     assert np.allclose(A.sum(axis=1), 1)
@@ -160,46 +157,26 @@ def test_comb_recovers_a_planted_partial():
     assert np.mean(np.abs(grid[ll[fast].argmax(axis=1)] - v[fast]) < 0.5) > 0.95
 
 
-def test_comb_fits_joint_2d_table_for_colliding_wheel_and_wheelbase():
-    rng = np.random.default_rng(7)
-    f = np.arange(0.0, 50.0, 0.05)
-    v = np.r_[np.linspace(10, 35, 250), np.linspace(35, 10, 250)]
-
-    def make_ride(r_1x_list):
-        spec = rng.gamma(1.5, 0.5, size=(len(v), len(f))).astype(np.float32)
-        for t, vt in enumerate(v):
-            for r, amp in [(r, 12.0) for r in r_1x_list] + [(0.70, 8.0), (1.05, 7.0)]:
-                k = int(round(r * vt / 0.05))
-                if 1 <= k < len(f) - 1:
-                    spec[t, k - 1:k + 2] += amp
-        return spec
-
-    # Mix of wheel-only (0.35), wheelbase-only (0.37), and both-present rides
-    specs = [make_ride([0.35]), make_ride([0.37]), make_ride([0.37]), make_ride([0.35, 0.37])]
-    vs = [v] * len(specs)
-    masks = [np.ones(len(v), bool) for _ in specs]
-    p = comb.fit(specs, f, vs, masks, ratio_range=(0.2, 1.38), ratio_step=0.0025,
-                 peak_prominence=0.55, max_partials=6, joint_wheel_1x=True)
-    assert p is not None and len(p.get("joints", [])) == 1
-    j = p["joints"][0]
-    assert abs(j["r1"] - 0.35) < 0.005
-    assert abs(j["r2"] - 0.37) < 0.005
-    tbl = np.asarray(j["llr"])
-    assert tbl.shape == (len(comb.V_EDGES) + 1, len(comb.Z2_EDGES) + 1, len(comb.Z2_EDGES) + 1)
-    # 2-D isotonic monotonicity along both prominence axes in every speed band
-    assert (np.diff(tbl, axis=1) >= -1e-2).all() and (np.diff(tbl, axis=2) >= -1e-2).all()
-    grid = np.arange(1, 152) * 0.25
-    for spec in (specs[0], specs[1], specs[3]):
-        ll = comb.apply(p, spec, f, grid)
-        fast = v > 15
-        assert np.mean(np.abs(grid[ll[fast].argmax(axis=1)] - v[fast]) < 0.5) > 0.95
-
-
 def test_isotonic():
     assert np.allclose(comb._isotonic(np.array([1.0, 3.0, 2.0, 4.0]), np.ones(4)), [1, 2.5, 2.5, 4])
-    y = np.array([[1.0, 3.0, 2.0], [4.0, 2.0, 5.0]])
-    z = comb._isotonic_2d(y, np.ones_like(y))
-    assert (np.diff(z, axis=0) >= -1e-5).all() and (np.diff(z, axis=1) >= -1e-5).all()
+
+
+def test_phone_state_classify_thresholds():
+    from features import phone_state
+    f = {"gyro_rms": np.array([-2.2, -1.71, -1.7, -1.1, -0.61, -0.6, 0.1])}
+    assert phone_state.classify(f).tolist() == [
+        phone_state.RESTING, phone_state.RESTING, phone_state.HELD, phone_state.HELD,
+        phone_state.HELD, phone_state.HANDLED, phone_state.HANDLED,
+    ]
+
+
+def test_first_chime_only_keeps_boarding_cluster():
+    from model import infer
+    heard = np.zeros(200, bool)
+    heard[[15, 16, 17, 25, 120, 121]] = True
+    got = infer._first_chime_only(heard)
+    assert np.flatnonzero(got).tolist() == [15, 16, 17, 25]
+    assert not infer._first_chime_only(np.zeros(10, bool)).any()
 
 
 def test_line_prominence_matches_ndimage_median():
@@ -268,6 +245,92 @@ def test_stops_start_at_a_chime_then_are_stands_after_a_leg():
     assert stops(cut, {k: x[:-1] for k, x in f.items()}, False).tolist() == want[:-1] + [T - 2]
     # no chime, no stops
     assert stops(res, {k: np.zeros(T) for k in f}, False).tolist() == []
+
+
+def test_current_belief_and_pending_smoothing_match_wheel_delayed_filter():
+    """res.alpha_now[t1] and smooth_upto_cached(..., pending=res.pending_at(t1)) must match
+    exact settled inference where wheel lines are absent on the last WHEEL_LAG seconds."""
+    from model import infer
+
+    rng = np.random.default_rng(31)
+    T = 24
+    f_acc = np.arange(0, 50.0, 0.25)
+    f_tone = np.arange(0, 200.0, 2.0)
+    # Plant a strong wheel partial so settled vs current visibly differ
+    wheel_table = [[round(-1.0 + 0.3 * z, 3) for z in range(len(comb.Z_EDGES) + 1)]
+                   for _ in range(len(comb.V_EDGES) + 1)]
+    p = {
+        "dynamics": _dynamics(),
+        "dwell": {"1": 2.0, "2": 6.0, "3": 20.0, "4": 8.0, "5": 5.0},
+        "chime": {
+            "open": {"in": [0.1, 0.3, 0.6], "out": [0.98, 0.015, 0.005]},
+            "close": {"in": [0.1, 0.3, 0.6], "out": [0.98, 0.015, 0.005]},
+        },
+        "tone": None,
+        "wheel": {"resting": {"ratios": [0.5], "llr": [wheel_table]}, "held": None},
+        "level": {
+            "rumble": {
+                "knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
+                "mean": [0.0, -1.0, 1.0, 3.0, 5.0, 7.0, 8.5, 9.5, 10.0],
+                "stopped_mean": [-3.0, -1.5, 0.0, -0.5, -3.5],
+                "sd": 2.5, "weight": 0.1, "ar_phi": 0.7, "ar_sd": 1.5, "ar_weight": 0.3,
+            },
+            "vib": None,
+        },
+    }
+    acc_spec = rng.uniform(0.0, 18.0, (T, len(f_acc))).astype(np.float32)
+    q_id = np.tile([0.0, 0.0, 0.0, 1.0], (T, 1)).astype(np.float32)
+    acc = np.tile([0.0, 0.0, -1.0], (T, 1)).astype(np.float32)
+    acc[5:15, 0] = -0.05
+    f = {
+        "open_chime": np.zeros(T, np.float32),
+        "close_chime": np.zeros(T, np.float32),
+        "tone_spec": np.zeros((T, len(f_tone)), np.float32),
+        "tone_f": f_tone,
+        "accel_spec": acc_spec,
+        "accel_f": f_acc,
+        "_steady_tone_spec": np.zeros((T, len(f_tone)), np.float32),
+        "_steady_accel_spec": acc_spec.copy(),
+        "rumble_db": (-50.0 + rng.normal(0.0, 2.0, T)).astype(np.float32),
+        "vib_db": np.full(T, -30.0, np.float32),
+        "gyro_rms": np.full(T, -2.0, np.float32),
+        "acc_frame": acc,
+        "frame_q": q_id,
+        "acc_live": acc,
+        "live_q": q_id,
+        "live_ok": np.ones(T, bool),
+    }
+    f["open_chime"][3:5] = 0.8
+
+    for use in (("chime", "wheel", "rumble", "accel"), ("chime", "wheel", "rumble"), ("chime", "wheel")):
+        res = infer.infer(p, f, use=use)
+        assert res.alpha_now is not None
+        assert not np.allclose(res.alpha_now[10], res.alpha[10])  # wheel actually moves the belief
+        prev_g = prev_b = None
+        for t1 in (0, 2, 3, 8, 15, 22):
+            s_end = t1 - infer.WHEEL_LAG if t1 >= infer.WHEEL_LAG else -1
+            # Reference: settled inference with wheel_ll zeroed out on frames s_end + 1 .. t1
+            orig_wheel_ll = emissions.wheel_ll
+            def _masked_wheel_ll(pm, fm, ph, _s_end=s_end, _orig=orig_wheel_ll):
+                wl = _orig(pm, fm, ph).copy()
+                wl[_s_end + 1:] = 0.0
+                return wl
+            emissions.wheel_ll = _masked_wheel_ll
+            try:
+                ref = infer.infer(p, f, use=use)
+            finally:
+                emissions.wheel_ll = orig_wheel_ll
+            assert np.allclose(res.alpha_now[t1], ref.alpha[t1], atol=1e-11), (use, t1)
+            pend = res.pending_at(t1)
+            g_uncached, _, _ = hmm.smooth_upto_cached(res.msgs, res.log_b, res.trans, t1, pending=pend)
+            g_ref = hmm.smooth_upto(ref.msgs, ref.log_b, ref.trans, t1)
+            assert np.allclose(g_uncached, g_ref, atol=1e-10), (use, t1)
+            g_cached, b_msg, _ = hmm.smooth_upto_cached(res.msgs, res.log_b, res.trans, t1, prev_g, prev_b, pending=pend)
+            assert np.allclose(g_cached, g_ref, atol=1e-7), (use, t1)
+            if pend.s_end >= 0:
+                prev_g, prev_b = g_cached[:pend.s_end + 1], b_msg[:pend.s_end + 1]
+            else:
+                prev_g = prev_b = None
 
 
 def test_fit_level_per_ride_offset_is_shift_invariant():

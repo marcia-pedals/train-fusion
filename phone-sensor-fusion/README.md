@@ -77,13 +77,13 @@ Evaluation; the distances are against the map.) Not done: the app's port.
 - **Wheel-rotation lines with the phone in a hand** use held tables fitted on the hand-held
   rides (two so far). Left out of training, one of them leaves too little held data, and its
   fold borrows tables from resting phones, which hurts it in cross-validation.
-- **A long stand with the phone in a hand** can still read as creeping at a few m/s (ride J's
+- **A long stand with the phone in a hand** can still read as creeping at a few m/s (one ride's
   longest hold: about 3.4 m/s, up to 8, for most of the three minutes in a hand, which makes
   that leg about 40 % long; it was 7.5 m/s and 75 % before the waits got a 1200 s mean and
   the vibration levels stopped counting in a hand). The motor tone says nothing below
   10 m/s, and its lines and the wheel lines pick up speech and handling: nothing tells
   standing from slow enough.
-- **A leg with nothing to read the speed from** (no motor tone in view, as on ride J's leg
+- **A leg with nothing to read the speed from** (no motor tone in view, as on that ride's leg
   after its long hold) runs at the dynamics' cruise, which can be far too fast; it then
   meets the stop from a speed no likely braking curve gets down from, and jumps to rest at
   the door-open chime (before the re-anchor needed a heard chime, it "stopped" early
@@ -131,7 +131,7 @@ against brute force.
 ```
 recording ──► features/frames ──► features/phone_state ──► features/motion ─┐
  (audio,        raw per-second      resting / held /         horizontal      │
-  accel,        measurements        handled (learned)        accel, yaw      ▼
+  accel,        measurements        handled                  accel, yaw      ▼
   gyro)              │                                                   model/infer ──► model/stations
                      └── features/comb (learned: speed from spectral lines) ─►  mode, speed,     station,
 labels ──► model/fit ──► params/*.json ─────────────────────────────────────►  distance         position
@@ -174,8 +174,9 @@ Rebuilding the map (only if OpenStreetMap changed): `python -m maps.fetch_osm &&
   and a compass prior on which way the train is heading (the filter finds that from the
   first departure, `model/along.py` `Live`; a heading would give the axis before it).
 - **Online, on the phone.** All per-second features need at most a few seconds of signal;
-  the phone-state classifier is a forward filter; the HMM has 613 states and its forward
-  step is one 613 × 613 matrix product per second (sparse: a state can reach about 50 others); the station layer updates once per stop.
+  the phone-state classifier is an instantaneous threshold on gyro-energy; the HMM has 461
+  states and its forward step is one 461 × 461 matrix product per second (sparse: a state
+  can reach about 40 others); the station layer updates once per stop.
   `v_filt` in the results is what a live filter would have reported: the acceleration it
   uses is read in a gyro frame that doesn't look ahead, along a direction and about a zero
   that it finds as it goes (`model/along.py` `Live`). It runs a second forward step per

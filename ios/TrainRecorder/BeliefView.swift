@@ -2,21 +2,31 @@ import SwiftUI
 import simd
 
 /// What the model believes, for someone glancing at their phone on a train: what the
-/// train is doing, and under it three tabs: the trip (where the train is, and where it has
-/// stopped), the sensors (what they measure) and the localiser's belief (where the train
-/// last stopped, and which stop pattern it runs, as probabilities).
+/// train is doing, and under it tabs: the trip (where the train is, and where it has
+/// stopped), the sensors (what they measure), the localiser's belief (where the train
+/// last stopped, and which stop pattern it runs, as probabilities) and, while recording,
+/// the train (the car typed in, with a way to change it).
 struct BeliefView: View {
     let belief: Belief?
     let start: Date?  // when the recording started, to show door times as clock times
     let message: String?
     let waiting: String
     var dial: LiveDial?  // the acceleration dial between beliefs
+    /// The car typed in, and how to change it: the Train tab, shown only with onEditRide.
+    var ride: RideInfo?
+    var onEditRide: (() -> Void)?
+    /// The trip typed in over the inferred one, and how to change it (the trip sheet).
+    var tripOverride: Int?
+    var onSetTrip: ((Int?) -> Void)?
 
-    enum Tab: String, CaseIterable { case trip = "Trip", sensors = "Sensors", belief = "Belief" }
+    enum Tab: String, CaseIterable { case trip = "Trip", sensors = "Sensors", belief = "Belief", train = "Train" }
     @State private var tab: Tab = {  // (the flags: for screenshots)
         let args = ProcessInfo.processInfo.arguments
-        return args.contains("-sensors") ? .sensors : args.contains("-belief") ? .belief : .trip
+        return args.contains("-sensors") ? .sensors : args.contains("-belief") ? .belief
+            : args.contains("-train") ? .train : .trip
     }()
+
+    private var tabs: [Tab] { Tab.allCases.filter { $0 != .train || onEditRide != nil } }
 
     var body: some View {
         let b = belief ?? Belief()
@@ -24,7 +34,7 @@ struct BeliefView: View {
             if let message { Text(message).font(.footnote).foregroundStyle(.red) }
             StatusCard(belief: b, waiting: belief == nil ? waiting : nil)
             Picker("View", selection: $tab) {
-                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(tabs, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
             switch tab {
@@ -33,19 +43,53 @@ struct BeliefView: View {
             case .trip:
                 PlaceCard(belief: b)
                 Divider()
-                StopsCard(belief: b, start: start)
+                StopsCard(belief: b, start: start, tripOverride: tripOverride, onSetTrip: onSetTrip)
             case .sensors:
                 ScrollView { SensorsCard(belief: b, live: dial) }
             case .belief:
                 ScrollView {
                     VStack(spacing: 8) {
+                        StatesChart(belief: b)
+                        SpeedChart(belief: b)
                         LocaliserCard(belief: b)
                         PatternsCard(belief: b)
+                    }
+                }
+            case .train:
+                ScrollView {
+                    VStack(spacing: 8) {
+                        TrainCard(ride: ride, onEdit: onEditRide ?? {})
+                        card {
+                            Text("We can probably measure some interesting stuff about the train and show it here, but I haven't implemented that yet.")
+                                .foregroundStyle(.secondary)
+                                .padding(8)
+                        }
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// The car typed in and where in it, on one line, and Edit (the sheet that asked for it).
+private struct TrainCard: View {
+    let ride: RideInfo?
+    let onEdit: () -> Void
+
+    var body: some View {
+        HStack {
+            if let ride, let car = ride.car {
+                Text(([String(car), ride.position == .unspecified ? nil : ride.position.rawValue.capitalized, ride.end.label]
+                    .compactMap { $0 }).joined(separator: " · "))
+                    .monospacedDigit()
+            } else {
+                Text("No car entered").foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(ride?.car == nil ? "Enter" : "Edit", action: onEdit)
+        }
+        .padding(.horizontal, 4).padding(.vertical, 8)
     }
 }
 
@@ -68,7 +112,7 @@ private func tripSection<Content: View>(@ViewBuilder _ content: () -> Content) -
         .frame(maxWidth: .infinity, alignment: .leading)
 }
 
-private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
     content()
         .padding(.horizontal, 12).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -85,14 +129,14 @@ private struct StatusCard: View {
     private var moving: Bool { belief.stops > 0 && mode == 0 }
 
     /// What the train is doing with its speed, the most likely of braking, coasting and
-    /// accelerating (at part or full traction alike), as an arrow.
+    /// accelerating, as an arrow.
     private var regime: (name: String, icon: String, color: Color)? {
         let p = belief.regimeP
-        guard p.count == 4 else { return nil }
+        guard p.count == 3 else { return nil }
         let options: [(name: String, icon: String, color: Color, p: Double)] = [
             ("Braking", "arrow.down.right", .red, p[0]),
             ("Coasting", "arrow.right", .blue, p[1]),
-            ("Accelerating", "arrow.up.right", .green, p[2] + p[3]),
+            ("Accelerating", "arrow.up.right", .green, p[2]),
         ]
         return options.max { $0.p < $1.p }.map { ($0.name, $0.icon, $0.color) }
     }
@@ -202,7 +246,7 @@ extension PlaceCard {
 
     private func phase(_ p: Belief.Place) -> PlacePhase {
         guard previous(p) != nil, !belief.modeP.isEmpty else { return .between }
-        // Only once the latest stop has been counted (the train has stood for 10 s or so)
+        // Only once the latest stop has been counted (the train has stood for 5 s or so)
         // and taken to be at this station: until then `p` is still the leg being finished.
         guard belief.stopLog.last?.station == p.last, belief.distanceSinceStop < 50 else { return .between }
         // standing, and after that until the train is clearly moving
@@ -347,28 +391,65 @@ func stationShortName(_ name: String) -> String {
     ][name] ?? name
 }
 
-/// The stops, in order: those so far, with when the doors opened and closed at each (the
-/// start of each chime; a dash where none was heard yet), then, once the trip is known, the
-/// stops still to come on its schedule. Like the position card, the stops so far are
-/// counted ("Stop 1", "Stop 2", ...) until the station is fairly sure, then named, each
-/// marked "?" until it is confident. Before the first door chime the train is taken to
-/// stand at stop 1. A stop the model takes to be somewhere other than a station (a hold at
-/// a signal) says so. With a trip, each door time says how far off the schedule it was
-/// (until the doors are heard closing, the time it is scheduled to leave stands in grey),
-/// and the stops still to come show when they are scheduled to leave; stations where no doors were
-/// heard are in grey. The header is the trip (Belief.Trip.short), with a button to the
-/// trip sheet.
-private struct StopsCard: View {
-    let belief: Belief
+/// The stops, in order: those so far, then, once the trip is known, the stops still to come
+/// on its schedule. Like the position card, the stops so far are counted ("Stop 1", "Stop
+/// 2", ...) until the station is fairly sure, then named, each marked "?" until it is
+/// confident. Before the first door chime the train is taken to stand at stop 1. A stop the
+/// model takes to be somewhere other than a station (a hold at a signal) says so; stations
+/// where no doors were heard are in grey.
+///
+/// Columns: when the train left (departure, a clock time as the phone shows them), how far that was off the schedule (delay; only with a
+/// trip) and how long it stood with its doors open (dwell), as `Timing` makes them. A stop
+/// still to come shows only when it is scheduled to leave, in grey. The trip
+/// (Belief.Trip.short, or the override) heads the stops' column, with onSetTrip a button to
+/// the trip sheet.
+///
+/// A trip override replaces the inferred trip: its schedule is the GTFS trip of that name on
+/// the ride's service day, or, if there is none, no schedule (no delays, no stops to come).
+///
+/// Shown live (from the belief), and for a ride in History (from what its `Ride` kept of the
+/// final belief: `init(ride:)`).
+struct StopsCard: View {
+    /// The belief's stopLog, how sure it is of the last station (Place.confidence), the
+    /// second it is about, its trip, and the schedule the delays are against (the trip
+    /// override's, if there is one).
+    let stopLog: [Belief.Stop]
+    let confidence: Double
+    let second: Int
+    let trip: Belief.Trip
+    let schedule: [(station: String, time: Double)]
     let start: Date?
-    @State private var editingTrip = false
+    let tripOverride: Int?
+    let onSetTrip: ((Int?) -> Void)?
+    /// Only the stops the model found: no stops still to come, and no "Stop 1" before the
+    /// first (for a finished ride).
+    var observedOnly = false
+    @State private var editingTrip = ProcessInfo.processInfo.arguments.contains("-edittrip")  // (for screenshots)
+
+    init(stopLog: [Belief.Stop], confidence: Double, second: Int, trip: Belief.Trip,
+         schedule: [(station: String, time: Double)], start: Date?, tripOverride: Int?, onSetTrip: ((Int?) -> Void)?,
+         observedOnly: Bool = false) {
+        (self.stopLog, self.confidence, self.second, self.trip, self.schedule) = (stopLog, confidence, second, trip, schedule)
+        (self.start, self.tripOverride, self.onSetTrip, self.observedOnly) = (start, tripOverride, onSetTrip, observedOnly)
+    }
+
+    /// Live: the belief's schedule, or the trip override's.
+    init(belief: Belief, start: Date?, tripOverride: Int?, onSetTrip: ((Int?) -> Void)?) {
+        let schedule = tripOverride.map { Self.scheduled($0, start: start) ?? [] } ?? belief.schedule
+        self.init(stopLog: belief.stopLog, confidence: belief.place?.confidence ?? 0, second: belief.second,
+                  trip: belief.trip, schedule: schedule, start: start, tripOverride: tripOverride, onSetTrip: onSetTrip)
+    }
+
+    static func scheduled(_ trip: Int, start: Date?) -> [(station: String, time: Double)]? {
+        start.flatMap { SharedModel.departures(trip: trip, startedUnix: $0.timeIntervalSince1970) }
+    }
     /// From the table's right edge to the screen's: the page's margin and the section's.
     private static let toEdge: CGFloat = 20
 
+    /// Clock times with seconds, in 12 or 24 hours as the phone is set.
     private static let clock: DateFormatter = {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "h:mm:ss"  // no AM/PM: the column has no room, and the ride says which
+        f.setLocalizedDateFormatFromTemplate("jmmss")
         return f
     }()
 
@@ -383,69 +464,132 @@ private struct StopsCard: View {
         }
     }
 
-    /// The widest a clock time and an offset can be: their columns are as wide as these
-    /// (whatever the text size), so they don't change width as the ride goes on.
-    /// (An offset of 10 minutes or more runs a little into the gap before it.)
-    private static let timeTemplate = "00:00:00", offsetTemplate = "+0:00"
-
-    /// A cell of a fixed width (that of `template`, in the cell's font), its content against
-    /// its right edge.
-    private func fixed<Content: View>(_ template: String, @ViewBuilder _ content: () -> Content) -> some View {
-        Text(template).hidden().overlay(alignment: .trailing) { content().fixedSize() }
+    /// A stop's departure and dwell, in seconds into the recording, each marked when it is
+    /// a guess from when the train stood and moved rather than from the door chimes:
+    ///  - doors heard closing: it left then; it dwelt from the doors opening (else, a guess,
+    ///    from when it stopped);
+    ///  - still there, the doors not heard closing: as if it left now, so the times count up;
+    ///  - gone, the doors not heard closing: it left (a guess) when it was first moving, and
+    ///    dwelt (a guess) from the doors opening, else from when it stopped.
+    private struct Timing {
+        var dep: Int
+        var depGuess: Bool
+        var dwell: Int
+        var dwellGuess: Bool
     }
 
-    /// A door time's two cells: the clock time, and with a schedule how far off it it was
-    /// ("+42", "+5", "-1:05").
-    /// `orScheduled`: until the doors are heard, the scheduled time in grey instead of a dash.
-    @ViewBuilder
-    private func doors(_ second: Int?, scheduled: Double?, orScheduled: Bool = false) -> some View {
-        let at = second.flatMap { s in start.map { $0.addingTimeInterval(Double(s)) } }
-        fixed(Self.timeTemplate) {
-            if let second {
-                Text(at.map { Self.clock.string(from: $0) } ?? String(format: "%d:%02d", second / 60, second % 60))
-            } else if orScheduled, let scheduled {
-                Text(Self.clock.string(from: Date(timeIntervalSince1970: scheduled))).foregroundStyle(.secondary)
-            } else {
-                Text("–")
-            }
+    private func timing(_ stop: Belief.Stop) -> Timing {
+        if let closed = stop.closed {
+            return Timing(dep: closed, depGuess: false, dwell: closed - (stop.opened ?? stop.stood), dwellGuess: stop.opened == nil)
         }
-        .padding(.leading, 6)
-        fixed(Self.offsetTemplate) {
-            if let at, let scheduled { Text(offset(at.timeIntervalSince1970 - scheduled)).foregroundStyle(.secondary) }
+        guard let left = stop.left else {  // still there
+            let now = max(second, stop.stood)
+            return Timing(dep: now, depGuess: false, dwell: now - (stop.opened ?? stop.stood), dwellGuess: stop.opened == nil)
         }
-        .font(.footnote.monospacedDigit())
+        return Timing(dep: left, depGuess: true, dwell: left - (stop.opened ?? stop.stood), dwellGuess: true)
     }
 
-    private func offset(_ seconds: Double) -> String {
+    /// The widest each column's value can be: the columns are as wide as these (whatever
+    /// the text size), so they don't change width as the ride goes on. (A delay of 10
+    /// minutes or more runs a little into the gap before it.)
+    private static let depTemplate: String = {  // the widest clock time: 10:00:00 PM, or 22:00:00
+        let late = Calendar.current.date(from: DateComponents(hour: 22, minute: 58, second: 58)) ?? Date()
+        return String(clock.string(from: late).map { $0.isNumber ? "0" : $0 })
+    }()
+    private static let delayTemplate = "+0:00", dwellTemplate = "0:00"
+
+    /// A cell of a fixed width (that of `template`, in the cell's font, and a "?"), its
+    /// value against the right edge and the "?" after it when `guess`, so values line up
+    /// whether marked or not.
+    private func cell<Content: View>(_ template: String, guess: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 0) {
+            Text(template).hidden().overlay(alignment: .trailing) { content().fixedSize() }
+            Text("?").opacity(guess ? 1 : 0)
+        }
+    }
+
+    private func clockTime(_ second: Int) -> String {
+        guard let start else { return String(format: "%d:%02d", second / 60, second % 60) }
+        return Self.clock.string(from: start.addingTimeInterval(Double(second)))
+    }
+
+    private func delay(_ seconds: Double) -> String {
         let s = Int(seconds.rounded()), a = abs(s), sign = s < 0 ? "-" : "+"
         return a < 60 ? "\(sign)\(a)" : String(format: "%@%d:%02d", sign, a / 60, a % 60)
     }
 
+    /// The three cells of a row: dep, delay and dwell.
+    @ViewBuilder
+    private func cells(dep: String?, depGuess: Bool = false, depGrey: Bool = false,
+                       delay: String? = nil, dwell: String? = nil, dwellGuess: Bool = false) -> some View {
+        cell(Self.depTemplate, guess: depGuess) {
+            Text(dep ?? "–").foregroundStyle(depGrey || dep == nil ? .secondary : .primary)
+        }
+        .padding(.leading, 6)
+        cell(Self.delayTemplate, guess: depGuess) { if let delay { Text(delay) } }
+            .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+        cell(Self.dwellTemplate, guess: dwellGuess) { if let dwell { Text(dwell) } }
+            .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+            .padding(.leading, 6)
+    }
+
+    @ViewBuilder
+    private func observedCells(_ stop: Belief.Stop?, scheduled: Double?) -> some View {
+        if let stop {
+            let t = timing(stop)
+            let at = start.map { $0.timeIntervalSince1970 + Double(t.dep) }
+            cells(dep: clockTime(t.dep), depGuess: t.depGuess,
+                  delay: at.flatMap { a in scheduled.map { delay(a - $0) } },
+                  dwell: String(format: "%d:%02d", t.dwell / 60, t.dwell % 60), dwellGuess: t.dwellGuess)
+        } else {
+            cells(dep: nil)
+        }
+    }
+
+    private var tripName: some View {
+        Text(tripOverride.map { "Trip \($0)" } ?? trip.short).fontWeight(.semibold)
+    }
+
     var body: some View {
-        let confidence = belief.place?.confidence ?? 0
         let named = confidence > 0.6, mark = confidence > 0.9 ? "" : "?"
-        let schedule = belief.schedule
         let when = Dictionary(schedule.map { ($0.station, $0.time) }, uniquingKeysWith: { a, _ in a })
-        var rows: [Row] = belief.stopLog.isEmpty
-            ? [.observed(1, nil)]
-            : belief.stopLog.enumerated().map { .observed($0.offset + 1, $0.element) }
+        var rows: [Row] = stopLog.isEmpty
+            ? (observedOnly ? [] : [.observed(1, nil)])
+            : stopLog.enumerated().map { .observed($0.offset + 1, $0.element) }
         // the trip's stops after the last one seen
-        if let seen = belief.stopLog.last(where: { $0.station.map { when[$0] != nil } ?? false })?.station,
+        if !observedOnly, let seen = stopLog.last(where: { $0.station.map { when[$0] != nil } ?? false })?.station,
            let k = schedule.firstIndex(where: { $0.station == seen }) {
             rows += schedule.indices.dropFirst(k + 1).map { .upcoming($0, schedule[$0].station, schedule[$0].time) }
         }
         return tripSection {
             VStack(spacing: 8) {
-                Button { editingTrip = true } label: {
-                    HStack(spacing: 4) {
-                        Text(belief.trip.short).fontWeight(.semibold)
-                        Image(systemName: "chevron.up.chevron.down")  // iOS's sign for a choice
-                            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                // the trip over the stops, the columns' names over theirs
+                HStack(spacing: 3) {
+                    // (a button to the trip sheet only where the trip can be changed)
+                    Group {
+                        if onSetTrip != nil {
+                            Button { editingTrip = true } label: {
+                                HStack(spacing: 4) {
+                                    tripName
+                                    Image(systemName: "chevron.up.chevron.down")  // iOS's sign for a choice
+                                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            tripName
+                        }
                     }
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // (each label in the header's size, over a column as wide as the rows')
+                    Group {
+                        cell(Self.depTemplate) { Text("departure").font(.subheadline) }.font(.subheadline.monospacedDigit()).padding(.leading, 6)
+                        cell(Self.delayTemplate) { Text("delay").font(.subheadline) }.font(.footnote.monospacedDigit())
+                        cell(Self.dwellTemplate) { Text("dwell").font(.subheadline) }.font(.footnote.monospacedDigit()).padding(.leading, 6)
+                    }
+                    .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .font(.subheadline)
                 Divider()
                 // only the rows scroll, under the header
                 ScrollView {
@@ -467,20 +611,12 @@ private struct StopsCard: View {
                                         }
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    let sched = stop?.station.flatMap { when[$0] }
-                                    doors(stop?.opened, scheduled: sched)
-                                    doors(stop?.closed, scheduled: sched, orScheduled: true)  // (the schedule's time is when it leaves)
+                                    observedCells(stop, scheduled: stop?.station.flatMap { when[$0] })
                                 case .upcoming(_, let station, let time):
                                     Text(stationShortName(station)).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                                         .lineLimit(1).minimumScaleFactor(0.7)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                    // (the schedule's time is when it leaves: under the doors closing)
-                                    fixed(Self.timeTemplate) { EmptyView() }.padding(.leading, 6)
-                                    fixed(Self.offsetTemplate) { EmptyView() }.font(.footnote.monospacedDigit())
-                                    fixed(Self.timeTemplate) {
-                                        Text(Self.clock.string(from: Date(timeIntervalSince1970: time))).foregroundStyle(.secondary)
-                                    }
-                                    .padding(.leading, 6)
+                                    cells(dep: Self.clock.string(from: Date(timeIntervalSince1970: time)), depGrey: true)
                                 }
                             }
                             .font(.subheadline.monospacedDigit())
@@ -495,7 +631,9 @@ private struct StopsCard: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .sheet(isPresented: $editingTrip) { TripSheet(trip: belief.trip) }
+        .sheet(isPresented: $editingTrip) {
+            TripSheet(trip: trip, override: tripOverride, known: { Self.scheduled($0, start: start) != nil }, onSave: onSetTrip)
+        }
     }
 }
 
@@ -522,20 +660,82 @@ extension Belief.Trip {
     }
 }
 
-/// The trip, behind the stops card's edit button: what the engine makes of it. (Entering
-/// the trip comes here later.)
+/// The trip, behind the stops card's edit button: what the engine makes of it, and (with
+/// onSave) an override. Save refuses a malformed trip number, and warns of, but takes, one
+/// that isn't a GTFS trip on the ride's service day (`known`); empty, it clears the override.
 private struct TripSheet: View {
     let trip: Belief.Trip
+    let known: (Int) -> Bool
+    let onSave: ((Int?) -> Void)?
+    @State private var text: String
+    @State private var problem: String?
     @Environment(\.dismiss) private var dismiss
+
+    init(trip: Belief.Trip, override: Int?, known: @escaping (Int) -> Bool, onSave: ((Int?) -> Void)?) {
+        (self.trip, self.known, self.onSave) = (trip, known, onSave)
+        _text = State(initialValue: override.map(String.init) ?? "")
+    }
+
+    private var typed: String { text.trimmingCharacters(in: .whitespaces) }
+
+    /// A well-formed trip number that no GTFS trip that day has.
+    private var unknown: Bool {
+        RideInfo.problem(trip: typed) == nil && Int(typed).map { !known($0) } ?? false
+    }
+
+    private func save() {
+        if typed.isEmpty {
+            onSave?(nil)
+        } else {
+            problem = RideInfo.problem(trip: typed)
+            guard problem == nil, let t = Int(typed) else { return }
+            onSave?(t)
+        }
+        dismiss()
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                LabeledContent("Trip", value: trip.long)
+                LabeledContent("Inferred", value: trip.long)
+                if onSave != nil {
+                    Section {
+                        LabeledContent("Override") {
+                            HStack(spacing: 8) {
+                                TextField("123", text: $text).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                                // iOS's clear button (UITextField's, which SwiftUI's field lacks)
+                                if !text.isEmpty {
+                                    Button { text = "" } label: {
+                                        Image(systemName: "xmark.circle.fill").foregroundStyle(Color(.tertiaryLabel))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Clear")
+                                }
+                            }
+                        }
+                    } footer: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let problem {
+                                Text(problem).foregroundStyle(.red)
+                            } else if unknown {
+                                Text("Trip does not match known GTFS trips.").foregroundStyle(.orange)
+                            }
+                            Text("The app tries to figure out your trip, but please override it if it's wrong.")
+                        }
+                    }
+                }
             }
             .navigationTitle("Trip")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                if onSave != nil {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) { Button("Save", action: save) }
+                } else {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                }
+            }
+            .onChange(of: text) { problem = nil }
         }
         .presentationDetents([.medium])
     }
@@ -557,7 +757,7 @@ private struct AccelDialView: View {
     let live: LiveDial?
 
     private static let full = 1.5  // m/s^2 at the rim
-    static let size: CGFloat = 240
+    static let size: CGFloat = 200
 
     private func draw(_ g: inout GraphicsContext, _ size: CGSize, _ belief: [Double], _ on: AccelDial.Screen, _ reading: SIMD2<Double>) {
         let c = CGPoint(x: size.width / 2, y: size.height / 2), R = min(size.width, size.height) / 2
@@ -630,25 +830,55 @@ private struct AccelDialView: View {
             Canvas { g, size in draw(&g, size, d.belief, on, reading) }
         }
         .frame(width: Self.size, height: Self.size)
-        .frame(maxWidth: .infinity)
         .accessibilityHidden(true)
     }
 }
 
-/// What the sensors measure. For now the acceleration dial, once its tracker runs.
+/// What the sensors measure: the acceleration dial (once its tracker runs), and beside it
+/// the accelerometer's vibration level and the audio's rumble, each in a card; then the two line spectra the combs read: the motor tone's (audio)
+/// and the wheel lines' (accelerometer).
 private struct SensorsCard: View {
     let belief: Belief
     let live: LiveDial?
+    @AppStorage("rawSpectra") private var raw = true
 
     var body: some View {
-        card {
-            if let dial = belief.accelDial {
-                AccelDialView(dial: dial, live: live)
-            } else {
-                Text("Waiting for the accelerometer…").font(.subheadline).foregroundStyle(.secondary)
-                    .frame(height: AccelDialView.size).frame(maxWidth: .infinity)
+        VStack(spacing: 8) {
+            // three cards in a row: the dial, the accelerometer's level, the audio's rumble
+            HStack(spacing: 8) {
+                Group {
+                    if let dial = belief.accelDial {
+                        AccelDialView(dial: dial, live: live)
+                    } else {
+                        Text("Waiting for the accelerometer…").font(.subheadline).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(width: AccelDialView.size, height: AccelDialView.size)
+                    }
+                }
+                .padding(8)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                .layoutPriority(1)
+                levelCard(belief.levels.filter { $0.name != "Rumble" })
+                levelCard(belief.levels.filter { $0.name == "Rumble" })
             }
+            // the spectra as the combs read them, or before the steady lines were taken out
+            Picker("Spectra", selection: $raw) {
+                Text("Raw").tag(true)
+                Text("Cleaned").tag(false)
+            }
+            .pickerStyle(.segmented)
+            CombChart(title: "Sound", spectrum: belief.tone, maxHz: 2400, tickHz: 500,
+                      unused: "not weighed", pool: 4, raw: raw)
+            CombChart(title: "Vibrations", spectrum: belief.wheel, maxHz: 50, tickHz: 10,
+                      unused: "not weighed: phone handled", pool: 4, raw: raw)
         }
+    }
+
+    private func levelCard(_ levels: [Belief.Level]) -> some View {
+        LevelBars(levels: levels)
+            .padding(.vertical, 10).padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 }
 

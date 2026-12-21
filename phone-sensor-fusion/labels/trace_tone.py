@@ -3,8 +3,17 @@
 The traction tone (exploration/tone_vs_speed.py) is proportional to speed, but only partly
 visible: faint below ~100 Hz and under speech. With hindsight we can still follow it: per
 leg, dynamic programming finds the smoothest path through the spectrogram that starts at
-0 Hz when the door-close chime ends and is back at 0 Hz when the door-open chime starts, and collects the most
-tone prominence on the way (at the fundamental and at its 2.2x partial).
+0 Hz when the wheels start (else when the door-close chime ends) and is back at 0 Hz when
+they stop (else when the door-open chime starts), and collects the most tone prominence on
+the way (at the fundamental and at its 2.2x partial).
+
+Other tones in the car hold one frequency while the motor's sweeps with speed: a steady line
+near 490 Hz, and a pulsed series on ~378 Hz (378, 755, 1133, ... Hz). Left in, the path
+takes them for the motor wherever they are louder than its ridge (a braking dive onto the
+line, then a plateau along it). They give themselves away by where they sit: lit at one
+frequency, a few Hz wide, through a good share of the ride's legs, which the motor never is
+(its cruise frequency differs from leg to leg). Such lines count as no evidence
+(`steady_lines`); the overlays mark them.
 
 The traced frequency is turned into speed with one constant per leg, chosen so that the
 leg's integral equals the map distance between its stations: that is what makes these
@@ -43,6 +52,12 @@ CURVE = 3.0  # penalty per (change of slope)^2: trains hold a steady acceleratio
 F_RAMP = 450.0  # below this (17 m/s) a train between stations is always pulling away or braking:
 MIN_RAMP = 2  # ... the slope there is at least this (0.3 m/s^2), so no plateaus or reversals
 NO_TONE = 0.3  # cost per frame of being somewhere without tone (and not at 0 Hz)
+LINE_DB = 6.0  # steady_lines: a bin is lit in a frame when its tone evidence is above this
+LINE_MIN_SHARE = 0.04  # ... a steady line is lit in at least this share of the legs' frames
+LINE_CONTRAST = 3.0  # ... and this many times as often as the bins LINE_HALF_HZ..LINE_SIDE_HZ to either side
+LINE_HALF_HZ, LINE_SIDE_HZ = 8.0, 24.0  # half-width of a line (its pulses wander a few Hz); extent of the side bands
+LINE_F_MAX = 900.0  # lines are looked for only below the motor's cruise (930-965 Hz at line speed): on a
+# ride of two or three long legs at line speed the motor itself sits at one frequency long enough
 
 
 def prominence(x):
@@ -52,6 +67,32 @@ def prominence(x):
     db -= np.median(db, axis=1, keepdims=True)
     db -= ndimage.median_filter(db, size=(int(160 / DF) | 1, 1))
     return f, t, db
+
+
+def steady_lines(fund, moving):
+    """Bins of tones that hold one frequency through the ride (see the module docstring):
+    fund[bin, frame] is the tone evidence, `moving` the frames between stations. A bin is
+    on such a line if, within LINE_HALF_HZ, some bin is lit (> LINE_DB) in at least
+    LINE_MIN_SHARE of the moving frames, LINE_CONTRAST times as often as the median of the
+    bins LINE_HALF_HZ..LINE_SIDE_HZ to either side of it, and below LINE_F_MAX."""
+    share = (fund[:, moving] > LINE_DB).mean(axis=1)
+    g, k = int(round(LINE_HALF_HZ / DF)), int(round(LINE_SIDE_HZ / DF))
+    on = np.zeros(len(share), bool)
+    for b in range(k, min(len(share) - k, int(LINE_F_MAX / DF))):
+        side = np.median(np.r_[share[b - k : b - g], share[b + g + 1 : b + k + 1]])
+        if share[b] >= LINE_MIN_SHARE and share[b] > LINE_CONTRAST * side and share[b] == share[b - g : b + g + 1].max():
+            on[b - g : b + g + 1] = True
+    return on
+
+
+def leg_window(p, q):
+    """When the train can be moving between stops p and q: from the wheels starting (else
+    the end of the door-close chime, before which they can't turn) to the wheels stopping
+    (else the start of the door-open chime, by which they are still). A stop where this
+    car's doors stayed shut has wheel times."""
+    a = p.t_depart if np.isfinite(p.t_depart) else p.t_close_end
+    b = q.t_arrive if np.isfinite(q.t_arrive) else q.t_open
+    return a, b
 
 
 def trace(E, ramp_bins):
@@ -118,14 +159,19 @@ def main(only=()):
         idx2 = np.round(np.arange(nb) * PARTIAL).astype(int)
         E_all = fund + 0.5 * (prom[idx2] - busy).clip(0, 15)
         E_all -= NO_TONE
+        moving = np.zeros(len(t), bool)
+        for p, q in zip(stops[:-1], stops[1:]):
+            a, b = leg_window(p, q)
+            moving |= (t >= a) & (t <= b)
+        line = steady_lines(fund, moving)
+        line[f[:nb] < F_BLIND] = False
+        E_all[line] = -NO_TONE
         E_all[f[:nb] < F_BLIND] = 0.0
         E_all[0] = 0.0
+        lines = [f[i] for i in np.flatnonzero(line[1:] & ~line[:-1]) + 1]
         rows = []
         for n in range(len(stops) - 1):
-            # wheels can't turn before the door-close chime has ended, and are still by the
-            # time the door-open chime starts (where this car's doors stayed shut: wheel times)
-            p, q = stops[n], stops[n + 1]
-            a, b = (p.t_close_end if p.doors else p.t_depart), (q.t_open if q.doors else q.t_arrive)
+            a, b = leg_window(stops[n], stops[n + 1])
             m = (t >= a) & (t <= b)
             path = trace(E_all[:, m].T.copy(), int(F_RAMP / DF))
             fp = f[path]
@@ -137,6 +183,8 @@ def main(only=()):
                 x_.pcolormesh(t[m], f[: 2 * nb], prom[: 2 * nb, m], shading="auto", cmap="magma", vmin=0, vmax=15)
             ax[1].plot(t[m], fp, "c", lw=0.8)
             ax[1].plot(t[m], fp * PARTIAL, "c", lw=0.5, alpha=0.6)
+            for lo in lines:  # steady lines: not evidence (steady_lines)
+                ax[1].axhline(lo + LINE_HALF_HZ, color="lime", ls="--", lw=1.2, alpha=0.7)
             ax[0].set_title(f"{rec.id}  {leg}")
             ax[0].set_xticks(np.arange(np.ceil(a / 5) * 5, b, 5))
             for x_ in ax:
@@ -149,7 +197,7 @@ def main(only=()):
             w.writerow(["t", "f_hz", "prominence_db", "leg"])
             for tt, ff, pp, leg in rows:
                 w.writerow([f"{tt:.2f}", f"{ff:.1f}", f"{pp:.1f}", leg])
-        print(rec.id, len(rows))
+        print(rec.id, len(rows), "steady lines (Hz):", " ".join(f"{lo + LINE_HALF_HZ:.0f}" for lo in lines))
 
 
 if __name__ == "__main__":

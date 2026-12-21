@@ -27,10 +27,9 @@ Three, behind a tab bar:
   the record (stop) button. With nothing going on the middle of the screen says "Tap ⦿ to
   start." (the button's symbol, not its colour). While the sample ride is on the phone, a
   button at the top, "Not on train? Play sample ride", plays it back (not while recording). If microphone access was refused there's
-  a banner saying rides can't be recorded; if Motion & Fitness was refused (on a phone with a
-  barometer), one saying recording works without the barometer but placing the train on the
-  line is less sure (the barometer only feeds the station layer's elevation match), with
-  Dismiss, which hides it for good. Both have Open Settings, and are looked at again whenever the app comes to the front. While recording, and the first row is the train ("Enter
+  a banner saying rides can't be recorded, with Open Settings, looked at again whenever the
+  app comes to the front. Starting a recording asks only for the microphone: the barometer
+  is opt-in, from Settings. While recording, and the first row is the train ("Enter
   trip and car number"; tap for a sheet with trip number, car number and upper / lower /
   vestibule, whose Save refuses numbers that can't be right; tap again to edit or clear;
   it goes into `meta.json` and the model doesn't use it). When a recording is being
@@ -66,23 +65,34 @@ Three, behind a tab bar:
   Recordings (Ask or Never), and Delete Shared Data, a screen of its own
   so it isn't tapped by accident, with "Delete all shared Train Measurements" and "Delete
   all shared Full Recordings" (each confirmed; done by hand within 30 days); the account
-  (sign in with Apple, Google or an email link; sign out; delete account); the privacy
-  policy.
+  (sign in with Apple, Google or an email link; sign out; delete account); on a phone with a
+  barometer, **Advanced**: Record Barometer; and last, the privacy policy. Record
+  Barometer is the app's own setting (off to begin with), turned on and off there.
+  Recordings get the barometer only with it on and Motion & Fitness access given, and never
+  ask for access themselves: turning it on asks, the first time. On without access, a
+  warning under it says the barometer isn't recorded, with a link to the app's page in iOS
+  Settings, where Motion & Fitness is turned on.
 - **History**: the rides on the phone (`Application Support/rides.json`; a ride outlives its
   recording), then, under "Shared, not on this phone", rides deleted from the phone that
   still have something shared. When there are both, each is a section that folds away
-  (tap its header); the first starts open, the second folded. A row is titled by where the
-  model heard the ride start and end with the short station names ("Millbrae → San Jose"; "Unknown
-  ride" if it named no stop), then the date, length and size (while the recording is on the phone), then what's
+  (tap its header); the first starts open, the second folded. A row is titled by the day and where the
+  model heard the ride start and end with the short station names ("Jan 5 · Millbrae → San Jose"; "Jan 5 · Unknown
+  ride" if it named no stop), then the time and size (while the recording is on the phone), then what's
   shared, in words ("Not Shared", "Shared: Measurements", "Shared: Measurements,
   Recording"), followed by anything under way ("Sharing Recording 43%", "Couldn't share
-  Measurements"). Tapping a row opens the ride, titled like the row: its date, duration
-  and train (if typed in), one per row (the size is on Delete Full Recording); Play back while the recording is on the phone (Stop playback for
-  the ride being played back); **Phone Data**: Delete Full Recording
-  (with its size, and "Keeps the ride in History"); **Sharing**, a row each for
+  Measurements"). Tapping a row opens the ride, titled like the row: over everything one line,
+  its time and car (if typed in, with where in it), then two tabs, opening
+  on Trip.
+  **Trip**: Play back while the recording is on the phone (Stop playback for the ride being
+  played back), then the same stops table as the Measure tab's Trip tab, with only the stops
+  the model found (none of the trip's other stops), made from what the
+  ride kept of the model's final belief (its stops, station confidence, and the trip and
+  schedule from meta.json's `inferred`; the trip typed in, if any, in place of the inferred
+  one; the trip isn't a button here: it can't be changed). **Settings**: **Sharing**, a row each for
   Train Measurements and Full Recording with its state in words and Share (asking first, as
   in [accounts-and-uploads.md](accounts-and-uploads.md)) or Unshare (confirmed first; asks
-  for that ride's to be deleted); and, on its own at the bottom, Delete Ride. A ride
+  for that ride's to be deleted); then **Phone Data**: Delete Full Recording
+  (with its size, and "Keeps the ride in History") and Delete Ride. A ride
   that's only shared offers just Unshare. Deleting
   from the phone brings what's shared up to date at once, so the ride shows under "Shared,
   not on this phone" if anything of it is shared. Replay plays a finished recording back through the
@@ -135,8 +145,11 @@ an hour of when the ride started; with no `gtfs.json`, on a day the feed has no 
 for the sample ride, it weighs only the all-stations fallback either way. Once the position
 is confident, the app guesses which of those trips it is (`RideTimetable.trip`): among the
 trips of stop patterns not ruled out, those not scheduled to leave a stop more than 2.5
-minutes after its doors closed, the latest; the Trip tab then shows each door time against
-the schedule, and the stops still to come. Nothing else is shared with the Python code, on purpose (see
+minutes after its doors closed, the latest; the Trip tab then shows how far each departure
+was off the schedule, and the stops still to come. Each stop's departure is the start of
+the door-close chime and its dwell from the start of the door-open chime to that; where a
+chime wasn't heard, they are taken from when the train stood and moved instead, marked
+"?"; while the train is still there, they count up as if it left now. Nothing else is shared with the Python code, on purpose (see
 AGENTS.md).
 
 Cost: one second of data takes a few milliseconds to process, done once a second on a
@@ -148,14 +161,15 @@ about 18 MB an hour.
 The model is the pipeline's, step for step: the train's acceleration is read in any phone
 state, from the accelerometer turned into a frame that the gyro keeps still, with a
 direction and a zero that the tracker finds as it goes; the yaw rate comes from the sideways
-acceleration that goes with it; and at each stop the compass heading of travel over the
-ride so far is set against the track's (`phone-sensor-fusion/model/README.md`). The
-rumble's level is relative to standing: each recording's gain offset (phones and pockets
-differ by several dB) is learnt from the first door chime on, from seconds that a filter
-run alongside without the rumble is sure of, and the rumble then weighs each step by how
-it changed (an AR(1) residual) rather than each second by its level. The wheel's 1×
-line and the bogie's wheelbase line, too close to tell apart at low speed, are scored
-together through one 2-D table. There is no barometer in it (the app still records one).
+acceleration that goes with it; and at each stop the compass heading of the direction the
+tracker believes, over the half minute the train arrived in, is set against the track's
+(`phone-sensor-fusion/model/README.md`). The phone's state (resting, held, handled) is the
+second's gyro level against two thresholds. The rumble's level is relative to standing:
+each recording's gain offset (phones and pockets differ by several dB) is learnt from the
+first door chime on, from seconds the filter is sure of, and the rumble then weighs each
+step by how it changed (an AR(1) residual) rather than each second by its level. The
+smoothing at each stop lets only the first door-open chime re-anchor the belief. There is
+no barometer in it (the app still records one).
 
 One thing the online version can't have as the offline pipeline does: the gyro's yaw rate
 while the phone rests is about the resting stretch's vertical and less its median, which
@@ -184,6 +198,24 @@ sample on the latest belief's frame, smoothed over 0.3 s; the dial is drawn 30 t
 second. So the vectors are not what the model used (that is the belief's own reading, over
 two seconds and with the curve's part handled). A replay does the same from the recording's
 samples, shown over the time each second is given. Each sample costs a few multiplications.
+
+### The other charts
+
+On the Sensors tab, beside the dial: the latest second's vibration level (2 to 10 Hz,
+from the accelerometer) and the rumble (from the audio), each a bar filled to its
+reading, with a dashed line where the belief expects it and a band of one sd about that.
+A bar the filter didn't weigh that second is greyed (the vibration level counts only while
+the phone rests; the rumble only once its offset has locked on). Under them, the two line
+spectra the combs read: Sound (the motor tone) and Vibrations (the wheel lines), drawn
+either raw (the power spectrum in dB) or cleaned (what the comb scores: over the local
+floor, steady lines out), each 4 bins to a bar (their maximum). Dashed orange lines are
+where the comb expects its lines at the filter's speed for the second the spectrum
+describes (the Vibrations one is ~3 s behind; none while the train more likely stands).
+The switch only changes the bars drawn: the lines are the model's either way.
+
+On the Belief tab, above the station and stop-pattern cards: P(state) (the stop cycle's
+five states, then accelerating, cruising and braking) and P(speed) at the filter's
+0.25 m/s, both on a fixed scale of 0 to 1.
 
 ### The sample ride
 
@@ -271,18 +303,25 @@ the start time in UTC, e.g. `20261115T181502Z`.
 | `accel.csv.gz` | `uptime_s,x_g,y_g,z_g`: raw accelerometer, 100 Hz, in g (gravity included) |
 | `gyro.csv.gz` | `uptime_s,x_rad_s,y_rad_s,z_rad_s`: raw gyroscope, 100 Hz |
 | `mag.csv.gz` | `uptime_s,x_ut,y_ut,z_ut`: raw magnetometer, 100 Hz, in µT. Uncalibrated: the earth's field plus the phone's own bias and anything magnetic nearby |
-| `baro.csv.gz` | `uptime_s,pressure_kpa,relative_altitude_m`: barometer, about 1 Hz. The altitude is iOS's, relative to the start of the recording. Empty if "Motion & Fitness" access was refused |
+| `baro.csv.gz` | `uptime_s,pressure_kpa,relative_altitude_m`: barometer, about 1 Hz. The altitude is iOS's, relative to the start of the recording. Empty unless Record Barometer (Settings, Advanced) is on and "Motion & Fitness" access was given |
 | `device_motion.csv.gz` | iOS's own fusion of the motion sensors, 100 Hz (below) |
 | `clock.csv` | `uptime_s,unix_s,ntp_offset_s,ntp_round_trip_s`: how uptime maps to clock time (below) |
-| `meta.json` | device, app version, start/end, audio format and input, sample counts, and `ride`: what the rider typed in about the train (`trip_number`, `car_number`, `car_position`: `unspecified` / `upper` / `lower` / `vestibule`), or null; and `inferred` (below). Uploaded last: if it's in the bucket, everything is |
+| `meta.json` | device, app version, start/end, audio format and input, sample counts, and `ride`: what the rider typed in about the train (`trip_number`: the trip the rider overrode the inferred one with, or null; `car_number`, or null; `car_position`: `unspecified` / `upper` / `lower` / `vestibule`; `car_end`, which end of the car along the line, missing from older recordings: `unspecified` / `north` / `middle` / `south`), or null; and `inferred` (below). Uploaded last: if it's in the bucket, everything is |
 
 `meta.json`'s `inferred` is what the app's model believed when the recording was stopped
 (null if it wasn't stopped properly, or the model never ran): `stops`, one per stop it
 found (above), each with `stopped_uptime_s` (when the train started standing),
 `doors_opened_uptime_s` and `doors_closed_uptime_s` (the start of each chime; null where
-none was heard) and `station`, its best guess (null where it takes the stop for one not at a
-station); `direction`; and `station_confidence`, the probability it gave the last station
-stop's station and the direction. Recordings made with earlier versions of the app have a stop per
+none was heard), `station`, its best guess (null where it takes the stop for one not at a
+station), and `scheduled_departure_unix_s`, when the trip was scheduled to leave that
+station (the trip typed in over the inferred one if there is one, else the inferred trip;
+null without a trip, or for a station not on it); `direction`; `station_confidence`, the probability it gave the last station
+stop's station and the direction; `trip`, the scheduled trip it took the train to be
+(`status`: `found`, with its `name`, or why there is none: `missing` (no schedule for the
+day), `not_yet_known`, `unknown_pattern`, `none_fits`). Recordings from before `trip` and `scheduled_departure_unix_s` were saved
+don't have them; some recordings from before `scheduled_departure_unix_s` have instead
+`schedule`, the inferred trip's stations and when it was scheduled to leave each
+(`station`, `departure_unix_s`). Recordings made with earlier versions of the app have a stop per
 door opening heard, without `stopped_uptime_s`.
 It's a convenience (History's titles come from it), not ground truth: the model in the app
 changes, and the recording can always be replayed through a newer one.
