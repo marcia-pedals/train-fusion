@@ -36,7 +36,7 @@ How the iOS files map:
 | `RecordingStore` | `core/…/recording/Ride` + `app/…/store/RideStore` |
 | `Uploader, Backend` | `core/…/backend/Uploads, Api` + `app/…/store/Uploader` (WorkManager) |
 | `Account, Keychain, AppSettings` | `core/…/backend/Identity` + `app/…/store/Account`, `app/…/platform/Platform` |
-| `ContentView, BeliefView, HistoryScreen, SettingsScreen, UploadConsent` | `app/…/ui/MainScreen, BeliefView, HistoryScreen, SettingsScreen, Consent` (+ `Form`: the grouped-list pieces an iOS `Form` gives for free) |
+| `ContentView, BeliefView, BeliefCharts, HistoryScreen, SettingsScreen, UploadConsent` | `app/…/ui/MainScreen, BeliefView, BeliefCharts, HistoryScreen, SettingsScreen, Consent` (+ `Form`: the grouped-list pieces an iOS `Form` gives for free) |
 
 As on iOS, the model's port is a re-implementation and shares nothing with the Python code
 but `model.json` ([AGENTS.md](../AGENTS.md)): the build copies `../ios/TrainRecorder/model.json`
@@ -364,8 +364,9 @@ What only a phone can tell (`crashes/` should stay empty throughout):
 3. The audio: `audio.session_mode`; `encoder_delay_frames` measured (not null);
    `audio.timestamps.arrival` 0; and against the IMU, e.g. tapping the phone shows in both
    at the same time.
-4. The model while riding (status card, the Trip tab's stops and trip, the Sensors tab's
-   dial following the phone as it turns), and replay of that recording.
+4. The model while riding (status card, the Trip tab's stops with their departure, delay
+   and dwell, and the trip; the Sensors tab's dial following the phone as it turns, its
+   level bars and spectra; the Belief tab's charts), and replay of that recording.
 5. Uploads: with a recording, in the background, with the network off and on again.
 6. Sign-in, once the backend is set up for Android (Google, email link), linking, deleting
    the account.

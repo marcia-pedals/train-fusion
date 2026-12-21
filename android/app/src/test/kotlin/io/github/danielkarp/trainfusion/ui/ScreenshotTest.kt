@@ -25,8 +25,15 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.util.Random
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * The Measure screen's tabs and a consent question, rendered on the JVM (Robolectric's
@@ -68,9 +75,9 @@ class ScreenshotTest {
         speedHist = FloatArray(39) { k -> if (k in 22..26) 0.2f else 0f }, pStanding = 0.03,
         distanceSinceStop = 1800.0, legs = listOf(2900.0, 3100.0),
         stopLog = listOf(
-            Belief.Stop(305, 294, 298, 330, "Hillsdale"),
-            Belief.Stop(605, 594, null, 628, "Belmont"),
-            Belief.Stop(905, 894, 897, 931, "San Carlos"),
+            Belief.Stop(305, 294, 298, 330, "Hillsdale", left = 333),
+            Belief.Stop(605, 594, null, 628, "Belmont", left = 631),
+            Belief.Stop(905, 894, 897, null, "San Carlos", left = 935),
         ),
         place = Belief.Place("San Carlos", "Redwood City", southbound = true, confidence = 0.97, progress = 0.55,
             metresFromLast = 1800.0, metresToNext = 1450.0, alternative = null),
@@ -91,7 +98,30 @@ class ScreenshotTest {
             reading = Vec2(0.3, 0.12), zero = Vec3(0.004, 0.001, 0.003), axis = Vec2(cos(0.4), sin(0.4)), forward = Vec2(cos(0.4), sin(0.4)),
             attitude = Quat.IDENTITY, time = 1234.0,
         ),
+        speedStep = 0.25,
+        speedP = DoubleArray(161) { k ->
+            if (k == 0) 0.03 else 0.97 * 0.25 / (1.1 * sqrt(2 * PI)) * exp(-0.5 * ((k * 0.25 - 24.6) / 1.1).pow(2))
+        },
+        speedMoving = 24.6,
+        levels = listOf(
+            Belief.Level("Vibration", -38.0, -40.5, 3.0, true, -58.0..-20.0),
+            Belief.Level("Rumble", 51.0, 49.0, 2.5, true, 36.0..64.0),
+        ),
+        tone = spectrum(1234, 16000.0 / 4096, 620, listOf(310.0, 620.0, 930.0, 1240.0), seed = 1),
+        wheel = spectrum(1231, 100.0 / 512, 257, listOf(7.6, 15.2, 22.8, 30.4), seed = 2),
     )
+
+    /** A made-up line spectrum: a little noise, and a peak at each of `lines` (Hz). */
+    private fun spectrum(second: Int, hzPerBin: Double, bins: Int, lines: List<Double>, seed: Long): Belief.Spectrum {
+        val rng = Random(seed)
+        val db = FloatArray(bins) { (rng.nextDouble() * 2.5).toFloat() }
+        for (hz in lines) {
+            val k = (hz / hzPerBin).roundToInt()
+            for (d in -1..1) if (k + d in 0 until bins) db[k + d] += (14 - 6 * abs(d)).toFloat()
+        }
+        val raw = FloatArray(bins) { k -> (-30 - 25 * k.toFloat() / bins + db[k] + rng.nextDouble() * 4).toFloat() }
+        return Belief.Spectrum(second, db, raw, hzPerBin, lines, 24.6, 0.97, true)
+    }
 
     @Test
     fun waiting() = shot("measure-waiting") { BeliefView(null, null, null, "Listening…", Units(false)) }
@@ -124,6 +154,11 @@ class ScreenshotTest {
 
     @Test
     fun belief() = shot("measure-belief") { BeliefView(moving, started, null, "", Units(false), initialTab = BeliefTab.BELIEF) }
+
+    @Test
+    fun sensorsCleaned() = shot("measure-sensors-cleaned") {
+        BeliefView(moving, started, null, "", Units(false), initialTab = BeliefTab.SENSORS, rawSpectra = false)
+    }
 
     @Test
     fun shareQuestion() = shot("consent-measurements") {

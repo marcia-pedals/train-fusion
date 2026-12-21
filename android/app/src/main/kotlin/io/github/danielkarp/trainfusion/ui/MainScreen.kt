@@ -297,11 +297,13 @@ private fun TrackScreen(app: TrainFusionApp, args: LaunchArgs, sample: Recording
             ) {
                 if (replay.recording != null) {
                     BeliefView(replay.store.belief, replay.recording?.started?.time, replay.store.message,
-                        "Loading the recording…", units, replay.store.dial, args.beliefTab, Modifier.weight(1f))
+                        "Loading the recording…", units, replay.store.dial, args.beliefTab,
+                        app.settings.rawSpectra, { app.settings.rawSpectra = it }, Modifier.weight(1f))
                 } else {
                     TrainRow(recorder.ride, onClick = { editingRide = true })
                     BeliefView(recorder.inference.belief, recorder.startedAt, recorder.inference.message, "Listening…", units,
-                        recorder.inference.dial, args.beliefTab, Modifier.weight(1f))
+                        recorder.inference.dial, args.beliefTab,
+                        app.settings.rawSpectra, { app.settings.rawSpectra = it }, Modifier.weight(1f))
                     recorder.live.audio.error?.let { Text(it, fontSize = 13.sp, color = Palette.red) }
                 }
                 recorder.error?.let { Text(it, fontSize = 13.sp, color = Palette.red, textAlign = TextAlign.Center) }

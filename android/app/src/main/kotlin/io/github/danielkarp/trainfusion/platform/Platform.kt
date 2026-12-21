@@ -168,6 +168,7 @@ class Settings(context: Context) {
     private val sharePref = Pref("shareMeasurements", prefs.getBoolean("shareMeasurements", false)) { k, v -> putBoolean(k, v) }
     private val askedSharePref = Pref("askedShareMeasurements", prefs.getBoolean("askedShareMeasurements", false)) { k, v -> putBoolean(k, v) }
     private val metricPref = Pref("metricUnits", prefs.getBoolean("metricUnits", false)) { k, v -> putBoolean(k, v) }
+    private val rawSpectraPref = Pref("rawSpectra", prefs.getBoolean("rawSpectra", true)) { k, v -> putBoolean(k, v) }
 
     /** Ask after each ride whether to upload its recording. */
     var askToUpload: Boolean get() = askToUploadPref.state; set(v) = askToUploadPref.set(v)
@@ -179,6 +180,8 @@ class Settings(context: Context) {
     var askedShareMeasurements: Boolean get() = askedSharePref.state; set(v) = askedSharePref.set(v)
     /** Kilometres and km/h rather than miles and mph. */
     var metricUnits: Boolean get() = metricPref.state; set(v) = metricPref.set(v)
+    /** The Sensors tab's spectra as measured (true) or as the combs read them, the steady lines out. */
+    var rawSpectra: Boolean get() = rawSpectraPref.state; set(v) = rawSpectraPref.set(v)
 
     /** Recordings whose Train Measurements are to be shared when they end although the setting is off ("Share just this ride"). */
     fun shareOnce(id: String) {

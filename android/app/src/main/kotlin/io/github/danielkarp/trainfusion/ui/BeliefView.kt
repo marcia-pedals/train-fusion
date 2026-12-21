@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -74,6 +77,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -89,6 +93,7 @@ import io.github.danielkarp.trainfusion.core.inference.StopPattern
 import io.github.danielkarp.trainfusion.core.inference.Vec2
 import io.github.danielkarp.trainfusion.core.inference.times
 import io.github.danielkarp.trainfusion.core.recording.stationShortName
+import android.text.format.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -116,6 +121,8 @@ enum class BeliefTab(val title: String) { TRIP("Trip"), SENSORS("Sensors"), BELI
  * the rest of the screen staying put.
  *
  * `dial`: the acceleration dial between beliefs; `initialTab`: for screenshots.
+ * `rawSpectra`: the Sensors tab's spectra as measured rather than as the combs read them
+ * (Settings keeps it; `onRawSpectra` changes it, and without it the view keeps its own).
  */
 @Composable
 fun BeliefView(
@@ -126,10 +133,14 @@ fun BeliefView(
     units: Units,
     dial: LiveDial? = null,
     initialTab: BeliefTab = BeliefTab.TRIP,
+    rawSpectra: Boolean = true,
+    onRawSpectra: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val b = belief ?: Belief()
     var tab by rememberSaveable { mutableStateOf(initialTab) }
+    var ownRaw by rememberSaveable { mutableStateOf(rawSpectra) }
+    val raw = if (onRawSpectra != null) rawSpectra else ownRaw
     Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (message != null) Text(message, style = MaterialTheme.typography.bodySmall, color = Palette.red)
         StatusCard(b, if (belief == null) waiting else null, units)
@@ -145,10 +156,16 @@ fun BeliefView(
             BeliefTab.TRIP -> {
                 PlaceCard(b, units)
                 HorizontalDivider(color = Palette.separator, thickness = 0.5.dp)
-                StopsCard(b, start, Modifier.weight(1f))
+                StopsCard(
+                    b.stopLog, b.place?.confidence ?: 0.0, b.second, b.trip, b.schedule, start, Modifier.weight(1f),
+                )
             }
-            BeliefTab.SENSORS -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { SensorsCard(b, dial) }
+            BeliefTab.SENSORS -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                SensorsCard(b, dial, raw, onRawSpectra ?: { ownRaw = it })
+            }
             BeliefTab.BELIEF -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatesChart(b)
+                SpeedChart(b, units)
                 LocaliserCard(b)
                 PatternsCard(b)
             }
@@ -171,11 +188,11 @@ private fun TripSection(modifier: Modifier = Modifier, content: @Composable Colu
 }
 
 @Composable
-private fun Card(content: @Composable () -> Unit) {
+internal fun Card(content: @Composable () -> Unit) {
     Box(Modifier.fillMaxWidth().background(Palette.card, RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 10.dp)) { content() }
 }
 
-private val Mono = TextStyle(fontFeatureSettings = "tnum")
+internal val Mono = TextStyle(fontFeatureSettings = "tnum")
 
 /** The first index of the largest value (as Swift's max(by:)), or -1 if there are none. */
 private fun DoubleArray.argmax(): Int {
@@ -434,11 +451,32 @@ private fun Labels(nodes: List<LabelNode>, phase: PlacePhase, height: androidx.c
     }
 }
 
-private val CLOCK = SimpleDateFormat("h:mm:ss", Locale.US)  // no AM/PM: the column has no room, and the ride says which
+/** Clock times with seconds, in 12 or 24 hours as the phone is set. */
+@Composable
+private fun rememberClock(): SimpleDateFormat {
+    val context = LocalContext.current
+    val h24 = DateFormat.is24HourFormat(context)
+    return remember(h24) {
+        val locale = Locale.getDefault()
+        SimpleDateFormat(DateFormat.getBestDateTimePattern(locale, if (h24) "Hmmss" else "hmmssa"), locale)
+    }
+}
 
-/** The widest a clock time and an offset can be: their columns are as wide as these, so they don't change width as the ride goes on. */
-private const val TIME_TEMPLATE = "00:00:00"
-private const val OFFSET_TEMPLATE = "+0:00"
+/** The widest a clock time can be, as `clock` writes them: 10:00:00 PM, or 22:00:00. */
+private fun depTemplate(clock: SimpleDateFormat): String {
+    val late = java.util.Calendar.getInstance().apply {
+        set(java.util.Calendar.HOUR_OF_DAY, 22); set(java.util.Calendar.MINUTE, 58); set(java.util.Calendar.SECOND, 58)
+    }
+    return clock.format(late.time).map { if (it.isDigit()) '0' else it }.joinToString("")
+}
+
+/**
+ * The widest a delay and a dwell can be: their columns are as wide as these (whatever the
+ * text size), so they don't change width as the ride goes on. (A delay of 10 minutes or more
+ * runs a little into the gap before it.)
+ */
+private const val DELAY_TEMPLATE = "+0:00"
+private const val DWELL_TEMPLATE = "0:00"
 
 private sealed interface StopRow {
     val id: String
@@ -447,18 +485,23 @@ private sealed interface StopRow {
 }
 
 /**
- * A cell of a fixed width (that of `template`, in the cell's font), its content against its
- * right edge. (An offset of 10 minutes or more runs a little into the gap before it.)
+ * A cell of a fixed width (that of `template`, in the cell's font, and a "?"), its content
+ * against the right edge and the "?" after it when `guess`, so values line up whether marked
+ * or not.
  */
 @Composable
-private fun Fixed(template: String, size: TextUnit, modifier: Modifier = Modifier, content: @Composable () -> Unit = {}) {
-    Box(modifier, contentAlignment = Alignment.CenterEnd) {
-        Text(template, fontSize = size, style = Mono, color = Color.Transparent, maxLines = 1, softWrap = false)
-        Box(Modifier.matchParentSize().wrapContentWidth(Alignment.End, unbounded = true), contentAlignment = Alignment.CenterEnd) { content() }
+private fun Cell(template: String, size: TextUnit, modifier: Modifier = Modifier, guess: Boolean = false, content: @Composable () -> Unit = {}) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Box(contentAlignment = Alignment.CenterEnd) {
+            Text(template, fontSize = size, style = Mono, color = Color.Transparent, maxLines = 1, softWrap = false)
+            // (as wide and as tall as its content needs: a header's label is in a bigger font than its column)
+            Box(Modifier.matchParentSize().wrapContentSize(Alignment.CenterEnd, unbounded = true), contentAlignment = Alignment.CenterEnd) { content() }
+        }
+        Text("?", fontSize = size, style = Mono, color = if (guess) Palette.secondary else Color.Transparent, maxLines = 1)
     }
 }
 
-private fun offset(seconds: Double): String {
+private fun delay(seconds: Double): String {
     val s = seconds.roundToInt()
     val a = abs(s)
     val sign = if (s < 0) "-" else "+"
@@ -466,61 +509,106 @@ private fun offset(seconds: Double): String {
 }
 
 /**
- * A door time's two cells: the clock time, and with a schedule how far off it it was ("+42",
- * "+5", "-1:05"). `orScheduled`: until the doors are heard, the scheduled time in grey instead
- * of a dash.
+ * A stop's departure and dwell, in seconds into the recording, each marked when it is a guess
+ * from when the train stood and moved rather than from the door chimes:
+ *  - doors heard closing: it left then; it dwelt from the doors opening (else, a guess, from
+ *    when it stopped);
+ *  - still there, the doors not heard closing: as if it left now, so the times count up;
+ *  - gone, the doors not heard closing: it left (a guess) when it was first moving, and dwelt
+ *    (a guess) from the doors opening, else from when it stopped.
  */
-@Composable
-private fun RowScope.Doors(start: Long?, second: Int?, scheduled: Double?, orScheduled: Boolean = false) {
-    val at = if (second != null && start != null) start / 1000.0 + second else null
-    Fixed(TIME_TEMPLATE, 15.sp, Modifier.padding(start = 6.dp)) {
-        when {
-            second != null -> Text(at?.let { CLOCK.format(Date((it * 1000).toLong())) } ?: String.format(Locale.US, "%d:%02d", second / 60, second % 60),
-                fontSize = 15.sp, style = Mono, maxLines = 1, softWrap = false)
-            orScheduled && scheduled != null -> Text(CLOCK.format(Date((scheduled * 1000).toLong())), fontSize = 15.sp, style = Mono,
-                color = Palette.secondary, maxLines = 1, softWrap = false)
-            else -> Text("–", fontSize = 15.sp, style = Mono, maxLines = 1)
-        }
+private class Timing(val dep: Int, val depGuess: Boolean, val dwell: Int, val dwellGuess: Boolean)
+
+private fun timing(stop: Belief.Stop, second: Int): Timing {
+    val closed = stop.closed
+    if (closed != null) return Timing(closed, false, closed - (stop.opened ?: stop.stood), stop.opened == null)
+    val left = stop.left
+    if (left == null) {  // still there
+        val now = max(second, stop.stood)
+        return Timing(now, false, now - (stop.opened ?: stop.stood), stop.opened == null)
     }
-    Fixed(OFFSET_TEMPLATE, 13.sp) {
-        if (at != null && scheduled != null) Text(offset(at - scheduled), fontSize = 13.sp, style = Mono, color = Palette.secondary, maxLines = 1, softWrap = false)
+    return Timing(left, true, left - (stop.opened ?: stop.stood), true)
+}
+
+/** The three cells of a row: departure, delay and dwell. */
+@Composable
+private fun RowScope.Cells(
+    template: String, dep: String?, depGuess: Boolean = false, depGrey: Boolean = false,
+    delay: String? = null, dwell: String? = null, dwellGuess: Boolean = false,
+) {
+    Cell(template, 15.sp, Modifier.padding(start = 6.dp), depGuess) {
+        Text(dep ?: "–", fontSize = 15.sp, style = Mono, maxLines = 1, softWrap = false,
+            color = if (depGrey || dep == null) Palette.secondary else LocalContentColor.current)
+    }
+    Cell(DELAY_TEMPLATE, 13.sp, guess = depGuess) {
+        if (delay != null) Text(delay, fontSize = 13.sp, style = Mono, color = Palette.secondary, maxLines = 1, softWrap = false)
+    }
+    Cell(DWELL_TEMPLATE, 13.sp, Modifier.padding(start = 6.dp), dwellGuess) {
+        if (dwell != null) Text(dwell, fontSize = 13.sp, style = Mono, color = Palette.secondary, maxLines = 1, softWrap = false)
     }
 }
 
 /**
- * The stops, in order: those so far, with when the doors opened and closed at each (the start
- * of each chime; a dash where none was heard yet), then, once the trip is known, the stops
- * still to come on its schedule. Like the position card, the stops so far are counted ("Stop
- * 1", "Stop 2", ...) until the station is fairly sure, then named, each marked "?" until it is
- * confident. Before the first door chime the train is taken to stand at stop 1. A stop the
- * model takes to be somewhere other than a station (a hold at a signal) says so. With a trip,
- * each door time says how far off the schedule it was (until the doors are heard closing, the
- * time it is scheduled to leave stands in grey), and the stops still to come show when they
- * are scheduled to leave; stations where no doors were heard are in grey. The header is the
- * trip ([short]), with a button to the trip sheet.
+ * The stops, in order: those so far, then, once the trip is known, the stops still to come on
+ * its schedule. Like the position card, the stops so far are counted ("Stop 1", "Stop 2", ...)
+ * until the station is fairly sure, then named, each marked "?" until it is confident. Before
+ * the first door chime the train is taken to stand at stop 1. A stop the model takes to be
+ * somewhere other than a station (a hold at a signal) says so; stations where no doors were
+ * heard are in grey.
+ *
+ * Columns: when the train left (departure, a clock time as the phone shows them), how far that
+ * was off the schedule (delay; only with a trip) and how long it stood with its doors open
+ * (dwell), as [timing] makes them. A stop still to come shows only when it is scheduled to
+ * leave, in grey. The trip ([short]) heads the stops' column, with a button to the trip sheet.
+ *
+ * `stopLog`, `confidence` (Place.confidence), `second`, `trip` and `schedule` are the belief's.
+ * `observedOnly`: only the stops the model found: no stops still to come, and no "Stop 1"
+ * before the first (for a finished ride).
  */
 @Composable
-private fun StopsCard(belief: Belief, start: Long?, modifier: Modifier) {
+internal fun StopsCard(
+    stopLog: List<Belief.Stop>,
+    confidence: Double,
+    second: Int,
+    trip: Belief.Trip,
+    schedule: List<Belief.Scheduled>,
+    start: Long?,
+    modifier: Modifier,
+    observedOnly: Boolean = false,
+) {
     var editingTrip by remember { mutableStateOf(false) }
-    val confidence = belief.place?.confidence ?: 0.0
+    val clock = rememberClock()
+    val template = remember(clock) { depTemplate(clock) }
+    fun clockTime(s: Int): String =
+        if (start == null) String.format(Locale.US, "%d:%02d", s / 60, s % 60) else clock.format(Date(start + s * 1000L))
     val named = confidence > 0.6
     val mark = if (confidence > 0.9) "" else "?"
-    val schedule = belief.schedule
     val whenAt = HashMap<String, Double>()
     for (s in schedule) whenAt.putIfAbsent(s.station, s.time)
     val rows = ArrayList<StopRow>()
-    if (belief.stopLog.isEmpty()) rows.add(StopRow.Observed(1, null))
-    else belief.stopLog.forEachIndexed { i, s -> rows.add(StopRow.Observed(i + 1, s)) }
+    if (stopLog.isEmpty()) { if (!observedOnly) rows.add(StopRow.Observed(1, null)) }
+    else stopLog.forEachIndexed { i, s -> rows.add(StopRow.Observed(i + 1, s)) }
     // the trip's stops after the last one seen
-    val seen = belief.stopLog.lastOrNull { s -> s.station?.let { whenAt.containsKey(it) } ?: false }?.station
-    val k = seen?.let { st -> schedule.indexOfFirst { it.station == st } } ?: -1
-    if (k >= 0) for (j in k + 1 until schedule.size) rows.add(StopRow.Upcoming(j, schedule[j].station, schedule[j].time))
+    if (!observedOnly) {
+        val seen = stopLog.lastOrNull { s -> s.station?.let { whenAt.containsKey(it) } ?: false }?.station
+        val k = seen?.let { st -> schedule.indexOfFirst { it.station == st } } ?: -1
+        if (k >= 0) for (j in k + 1 until schedule.size) rows.add(StopRow.Upcoming(j, schedule[j].station, schedule[j].time))
+    }
 
     TripSection(modifier) {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.clickable { editingTrip = true }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(belief.trip.short, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Icon(Icons.Filled.UnfoldMore, contentDescription = null, tint = Palette.secondary, modifier = Modifier.size(16.dp))
+            // the trip over the stops, the columns' names over theirs
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(Modifier.weight(1f)) {
+                    Row(Modifier.clickable { editingTrip = true }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(trip.short, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Icon(Icons.Filled.UnfoldMore, contentDescription = null, tint = Palette.secondary, modifier = Modifier.size(16.dp))
+                    }
+                }
+                // (each label in the header's size, over a column as wide as the rows')
+                Cell(template, 15.sp, Modifier.padding(start = 6.dp)) { HeaderLabel("departure") }
+                Cell(DELAY_TEMPLATE, 13.sp) { HeaderLabel("delay") }
+                Cell(DWELL_TEMPLATE, 13.sp, Modifier.padding(start = 6.dp)) { HeaderLabel("dwell") }
             }
             HorizontalDivider(color = Palette.separator, thickness = 0.5.dp)
             // only the rows scroll, under the header
@@ -539,21 +627,23 @@ private fun StopsCard(belief: Belief, start: Long?, modifier: Modifier) {
                                         weight = FontWeight.SemiBold, color = if (heard) LocalContentColor.current else Palette.secondary)
                                     else -> FitText("Not a station$mark", 15.sp, Modifier.weight(1f), minScale = 0.7f, color = Palette.secondary)
                                 }
-                                val sched = station?.let { whenAt[it] }
-                                Doors(start, stop?.opened, sched)
-                                Doors(start, stop?.closed, sched, orScheduled = true)  // (the schedule's time is when it leaves)
+                                if (stop != null) {
+                                    val t = timing(stop, second)
+                                    val scheduled = station?.let { whenAt[it] }
+                                    val at = start?.let { it / 1000.0 + t.dep }
+                                    Cells(
+                                        template, clockTime(t.dep), t.depGuess,
+                                        delay = if (at != null && scheduled != null) delay(at - scheduled) else null,
+                                        dwell = String.format(Locale.US, "%d:%02d", t.dwell / 60, t.dwell % 60), dwellGuess = t.dwellGuess,
+                                    )
+                                } else {
+                                    Cells(template, null)
+                                }
                             }
                             is StopRow.Upcoming -> {
                                 FitText(stationShortName(row.station), 15.sp, Modifier.weight(1f), minScale = 0.7f, weight = FontWeight.SemiBold,
                                     color = Palette.secondary)
-                                // (the schedule's time is when it leaves: under the doors closing)
-                                Fixed(TIME_TEMPLATE, 15.sp, Modifier.padding(start = 6.dp))
-                                Fixed(OFFSET_TEMPLATE, 13.sp)
-                                Fixed(TIME_TEMPLATE, 15.sp, Modifier.padding(start = 6.dp)) {
-                                    Text(CLOCK.format(Date((row.time * 1000).toLong())), fontSize = 15.sp, style = Mono, color = Palette.secondary,
-                                        maxLines = 1, softWrap = false)
-                                }
-                                Fixed(OFFSET_TEMPLATE, 13.sp)
+                                Cells(template, clock.format(Date((row.time * 1000).toLong())), depGrey = true)
                             }
                         }
                     }
@@ -561,7 +651,12 @@ private fun StopsCard(belief: Belief, start: Long?, modifier: Modifier) {
             }
         }
     }
-    if (editingTrip) TripSheet(belief.trip, onDismiss = { editingTrip = false })
+    if (editingTrip) TripSheet(trip, onDismiss = { editingTrip = false })
+}
+
+@Composable
+private fun HeaderLabel(text: String) {
+    Text(text, fontSize = 15.sp, color = Palette.secondary, maxLines = 1, softWrap = false)
 }
 
 /** For the stops card's header: the trip's name, "---" until it can be known, "–" when it can't be. */
@@ -626,7 +721,7 @@ private fun AccelDialView(dial: AccelDial, live: LiveDial?) {
     val orange = Palette.orange
     val teal = Palette.teal
     val primary = LocalContentColor.current
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+    Box(contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(DIAL_SIZE).clearAndSetSemantics {}) {
             if (frame < 0) return@Canvas  // (reading it redraws this 30 times a second)
             // between beliefs: the phone's attitude and the reading as they are now
@@ -639,7 +734,7 @@ private fun AccelDialView(dial: AccelDial, live: LiveDial?) {
     }
 }
 
-private val DIAL_SIZE = 240.dp
+private val DIAL_SIZE = 200.dp
 private const val DIAL_FULL = 1.5  // m/s^2 at the rim
 
 private class DialColors(val background: Color, val secondary: Color, val blue: Color, val orange: Color, val teal: Color, val primary: Color)
@@ -706,18 +801,42 @@ private fun DrawScope.drawDial(belief: DoubleArray, on: AccelDial.Screen, readin
     }
 }
 
-/** What the sensors measure. For now the acceleration dial, once its tracker runs. */
+/**
+ * What the sensors measure: the acceleration dial (once its tracker runs), and beside it the
+ * accelerometer's vibration level and the audio's rumble, each in a card; then the two line
+ * spectra the combs read: the motor tone's (audio) and the wheel lines' (accelerometer), raw
+ * or as the combs read them (`raw`, a switch).
+ */
 @Composable
-private fun SensorsCard(belief: Belief, live: LiveDial?) {
-    Card {
-        val dial = belief.accelDial
-        if (dial != null) {
-            AccelDialView(dial, live)
-        } else {
-            Box(Modifier.fillMaxWidth().height(DIAL_SIZE), contentAlignment = Alignment.Center) {
-                Text("Waiting for the accelerometer…", fontSize = 15.sp, color = Palette.secondary)
+private fun SensorsCard(belief: Belief, live: LiveDial?, raw: Boolean, onRaw: (Boolean) -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // three cards in a row: the dial, the accelerometer's level, the audio's rumble
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.background(Palette.card, shape).padding(8.dp), contentAlignment = Alignment.Center) {
+                val dial = belief.accelDial
+                if (dial != null) {
+                    AccelDialView(dial, live)
+                } else {
+                    Box(Modifier.size(DIAL_SIZE), contentAlignment = Alignment.Center) {
+                        Text("Waiting for the accelerometer…", fontSize = 15.sp, color = Palette.secondary, textAlign = TextAlign.Center)
+                    }
+                }
+            }
+            for (levels in listOf(belief.levels.filter { it.name != "Rumble" }, belief.levels.filter { it.name == "Rumble" })) {
+                LevelBars(levels, Modifier.weight(1f).fillMaxHeight().background(Palette.card, shape).padding(vertical = 10.dp, horizontal = 6.dp))
             }
         }
+        // the spectra as the combs read them, or before the steady lines were taken out
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            listOf(true to "Raw", false to "Cleaned").forEachIndexed { i, (value, label) ->
+                SegmentedButton(selected = raw == value, onClick = { onRaw(value) }, shape = SegmentedButtonDefaults.itemShape(i, 2), icon = {}) {
+                    Text(label, maxLines = 1, fontSize = 13.sp)
+                }
+            }
+        }
+        CombChart("Sound", belief.tone, maxHz = 2400.0, tickHz = 500.0, unused = "not weighed", pool = 4, raw = raw)
+        CombChart("Vibrations", belief.wheel, maxHz = 50.0, tickHz = 10.0, unused = "not weighed: phone handled", pool = 4, raw = raw)
     }
 }
 

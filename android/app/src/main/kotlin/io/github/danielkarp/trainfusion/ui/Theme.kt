@@ -23,6 +23,7 @@ object Palette {
     val gray @Composable @ReadOnlyComposable get() = pick(dark, 0xFF8E8E93, 0xFF8E8E93)
     val gray2 @Composable @ReadOnlyComposable get() = pick(dark, 0xFFAEAEB2, 0xFF636366)
     val gray4 @Composable @ReadOnlyComposable get() = pick(dark, 0xFFD1D1D6, 0xFF3A3A3C)
+    val gray5 @Composable @ReadOnlyComposable get() = pick(dark, 0xFFE5E5EA, 0xFF2C2C2E)
     val card @Composable @ReadOnlyComposable get() = pick(dark, 0xFFF2F2F7, 0xFF1C1C1E)
     val background @Composable @ReadOnlyComposable get() = pick(dark, 0xFFFFFFFF, 0xFF000000)
     val groupedBackground @Composable @ReadOnlyComposable get() = pick(dark, 0xFFF2F2F7, 0xFF000000)
