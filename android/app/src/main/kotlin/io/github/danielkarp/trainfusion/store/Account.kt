@@ -152,6 +152,10 @@ class Account(private val app: TrainFusionApp) {
      */
     fun handle(uri: Uri): Boolean {
         if (uri.scheme != "trainfusion" || uri.host != "auth") return false
+        if (user != null) {
+            error = "You're already signed in. Sign out first to use a sign-in link."
+            return true
+        }
         val code = Identity.oobCode(uri.toString())
         if (code == null) {
             error = "That sign-in link isn't complete. Ask for a new one."
@@ -166,7 +170,6 @@ class Account(private val app: TrainFusionApp) {
             run {
                 val tokens = identity.signInWithEmailLink(email, code)
                 finishSignIn(tokens, "email")
-                withContext(Dispatchers.Main) { app.settings.pendingEmail = null }
             }
         }
         return true
@@ -185,6 +188,7 @@ class Account(private val app: TrainFusionApp) {
         val user = User(tokens.uid, tokens.email, provider)
         withContext(Dispatchers.Main) {
             app.settings.accountUser = Json.encodeToString(User.serializer(), user)
+            app.settings.pendingEmail = null  // (whichever way it signed in)
             this@Account.user = user
             notice = null
             signIns += 1
@@ -197,6 +201,7 @@ class Account(private val app: TrainFusionApp) {
     fun signOut() {
         app.secure.set(REFRESH, null)
         app.settings.accountUser = null
+        app.settings.pendingEmail = null
         idToken = null
         user = null
     }

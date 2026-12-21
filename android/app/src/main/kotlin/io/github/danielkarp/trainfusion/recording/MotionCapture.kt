@@ -42,9 +42,13 @@ import kotlin.math.sqrt
  *    Android has no single fused sample: each row is a rotation-vector sample with the
  *    latest gravity, user acceleration, calibrated gyro and calibrated field beside it.
  */
-class MotionCapture(context: Context, private val dir: File) {
+class MotionCapture(context: Context, private val dir: File, private val barometer: Boolean) {
     companion object {
         const val RATE_HZ = 100.0
+
+        /** Whether the phone has a barometer (Settings' Record Barometer is only there if it does). */
+        fun hasBarometer(context: Context): Boolean =
+            context.getSystemService(SensorManager::class.java)?.getDefaultSensor(Sensor.TYPE_PRESSURE) != null
         private const val G = 9.80665
         /** ENU -> NWU (iOS's xMagneticNorthZVertical): a rotation of -90° about z. */
         private val ENU_TO_NWU = Quat(0.0, 0.0, -sqrt(0.5), sqrt(0.5))
@@ -152,9 +156,10 @@ class MotionCapture(context: Context, private val dir: File) {
         listen(mag, rawMag, period, "mag") { e ->
             mag.add(mag.uptime(e), e.values[0].toDouble(), e.values[1].toDouble(), e.values[2].toDouble())
         }
-        // about one sample a second, as iOS's
+        // about one sample a second, as iOS's; only with Record Barometer on (Settings): without
+        // it baro.csv.gz stays empty
         var firstAltitude: Double? = null
-        listen(baro, manager.getDefaultSensor(Sensor.TYPE_PRESSURE), 1_000_000, "baro") { e ->
+        listen(baro, if (barometer) manager.getDefaultSensor(Sensor.TYPE_PRESSURE) else null, 1_000_000, "baro") { e ->
             val t = baro.uptime(e)
             val hPa = e.values[0]
             val altitude = SensorManager.getAltitude(SensorManager.PRESSURE_STANDARD_ATMOSPHERE, hPa).toDouble()

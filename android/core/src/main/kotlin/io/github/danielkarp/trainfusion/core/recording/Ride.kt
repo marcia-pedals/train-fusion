@@ -1,6 +1,8 @@
 package io.github.danielkarp.trainfusion.core.recording
 
 import io.github.danielkarp.trainfusion.core.inference.Belief
+import io.github.danielkarp.trainfusion.core.inference.roundHalfAway
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -10,6 +12,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonUnquotedLiteral
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -18,7 +21,9 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.io.File
+import java.math.BigDecimal
 import java.util.Date
+import kotlin.math.abs
 
 /**
  * One ride: its Train Measurements (timings, and what was typed in about the train), kept
@@ -32,15 +37,23 @@ data class Ride(
     val ended: Double? = null,
     val stoppedProperly: Boolean = false,
     val appVersion: String? = null,
+    /** SHA-256 of the model.json that inferred it. */
+    val modelHash: String? = null,
     val train: Train? = null,
     val direction: String? = null,
     val stationConfidence: Double? = null,
     val stops: List<Stop> = emptyList(),
+    /** The smoothed speed (and position along the line) every few seconds, as the model inferred it at the end. */
+    val trajectory: Trajectory? = null,
     /**
      * The trip the model inferred, from meta.json (not shared, so null for rides made from what
      * the server has, and for recordings from before it was saved).
      */
     val inferredTrip: SavedTrip? = null,
+    /** Where the server keeps its shared Layer 1 sufficient statistics (gs://…), once uploaded. */
+    val posteriorBlob: String? = null,
+    /** Its sufficient statistics are to be uploaded (it's shared, and they're on the phone). */
+    val posteriorPending: Boolean? = null,
     val upload: Upload = Upload.UNDECIDED,
     /** When its Train Measurements were shared (unix seconds), if they are. */
     val sharedAt: Double? = null,
@@ -61,6 +74,21 @@ data class Ride(
         val doorsClosed: Double? = null,
         val scheduledDeparture: Double? = null,  // unix seconds: when the trip was scheduled to leave its station
     )
+
+    /** Seconds since `startedUnixS`, every `stepS`: speed in m/s, position along the line in m (null where unknown). */
+    @Serializable
+    data class Trajectory(val startedUnixS: Double, val stepS: Double, val speedMps: List<Double>, val positionM: List<Double?>? = null) {
+        companion object {
+            /** From meta.json's `inferred.trajectory` (`start` from its started_uptime_s) or the API's `trajectory` (from started_unix_s). */
+            fun from(json: JsonObject, start: (JsonObject) -> Double?): Trajectory? {
+                val started = start(json) ?: return null
+                val step = json.num("step_s") ?: return null
+                val speeds = (json["speed_mps"] as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull ?: return null } ?: return null
+                val positions = (json["position_m"] as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull }
+                return Trajectory(started, step, speeds, positions)
+            }
+        }
+    }
 
     /** What was typed in: the trip override, the car, and where in it (`end` is null in rides.json from before it). */
     @Serializable
@@ -114,11 +142,12 @@ data class Ride(
     /** The day, as `day` writes it (none if the id isn't a date), then [place]. */
     fun title(day: (Date) -> String): String = (RecordingID.date(id)?.let { day(it) + " · " } ?: "") + place
 
-    /** The body of PUT /v1/measurements/<id>. */
+    /** The body of PUT /v1/measurements/<id>, every number in it with at most two decimals. */
     fun apiBody(): JsonObject = buildJsonObject {
         put("started_unix_s", started.json())
         put("ended_unix_s", ended.json())
         put("app_version", appVersion?.let(::JsonPrimitive) ?: JsonNull)
+        put("model_hash", modelHash?.let(::JsonPrimitive) ?: JsonNull)
         put("train", train?.let {
             buildJsonObject {
                 put("trip_number", it.trip?.let(::JsonPrimitive) ?: JsonNull)
@@ -133,11 +162,22 @@ data class Ride(
             stops.forEach { s ->
                 add(buildJsonObject {
                     put("station", s.station?.let(::JsonPrimitive) ?: JsonNull)
+                    put("first_stationary_unix_s", s.firstStationary.json())
+                    put("last_stationary_unix_s", s.lastStationary.json())
                     put("doors_opened_unix_s", s.doorsOpened.json())
                     put("doors_closed_unix_s", s.doorsClosed.json())
+                    put("scheduled_departure_unix_s", s.scheduledDeparture.json())
                 })
             }
         })
+        put("trajectory", trajectory?.let { t ->
+            buildJsonObject {
+                put("started_unix_s", t.startedUnixS.json())
+                put("step_s", t.stepS.json())
+                put("speed_mps", JsonArray(t.speedMps.map { it.json() }))
+                put("position_m", t.positionM?.let { p -> JsonArray(p.map { it.json() }) } ?: JsonNull)
+            }
+        } ?: JsonNull)
     }
 
     companion object {
@@ -155,6 +195,7 @@ data class Ride(
                 ended = ended,
                 stoppedProperly = ended != null,
                 appVersion = (m["app_version"] as? JsonPrimitive)?.contentOrNull(),
+                modelHash = (m["model_hash"] as? JsonPrimitive)?.contentOrNull(),
                 train = (m["train"] as? JsonObject)?.let(Train::from),
                 direction = (m["direction"] as? JsonPrimitive)?.contentOrNull(),
                 stationConfidence = m.num("station_confidence"),
@@ -169,6 +210,8 @@ data class Ride(
                         scheduledDeparture = s.num("scheduled_departure_unix_s"),
                     )
                 },
+                trajectory = (m["trajectory"] as? JsonObject)?.let { Trajectory.from(it) { t -> t.num("started_unix_s") } },
+                posteriorBlob = (m["posterior_blob"] as? JsonPrimitive)?.contentOrNull(),
             )
         }
 
@@ -191,7 +234,10 @@ data class Ride(
             var confidence: Double? = null
             var stops = emptyList<Stop>()
             var trip: SavedTrip? = null
+            var modelHash: String? = null
+            var trajectory: Trajectory? = null
             (meta["inferred"] as? JsonObject)?.let { inferred ->
+                modelHash = (inferred["model_hash"] as? JsonPrimitive)?.contentOrNull()
                 direction = (inferred["direction"] as? JsonPrimitive)?.contentOrNull()
                 confidence = inferred.num("station_confidence")
                 stops = ((inferred["stops"] as? JsonArray) ?: JsonArray(emptyList())).mapNotNull { e ->
@@ -205,6 +251,7 @@ data class Ride(
                         scheduledDeparture = s.num("scheduled_departure_unix_s"),
                     )
                 }
+                trajectory = (inferred["trajectory"] as? JsonObject)?.let { Trajectory.from(it) { t -> t.num("started_uptime_s")?.let(unix) } }
                 (inferred["trip"] as? JsonObject)?.let { t ->
                     val status = (t["status"] as? JsonPrimitive)?.contentOrNull()
                     val name = (t["name"] as? JsonPrimitive)?.contentOrNull()
@@ -217,11 +264,13 @@ data class Ride(
                 ended = meta.num("ended_uptime_s")?.let(unix),
                 stoppedProperly = (meta["complete"] as? JsonPrimitive)?.booleanOrNull ?: false,
                 appVersion = (meta["app_version"] as? JsonPrimitive)?.contentOrNull(),
+                modelHash = modelHash,
                 sample = if ((meta["sample"] as? JsonPrimitive)?.booleanOrNull == true) true else null,
                 train = (meta["ride"] as? JsonObject)?.let(Train::from),
                 direction = direction,
                 stationConfidence = confidence,
                 stops = stops,
+                trajectory = trajectory,
                 inferredTrip = trip,
             )
         }
@@ -304,7 +353,18 @@ data class RideInfo(
     }
 }
 
-private fun Double?.json(): JsonElement = this?.let(::JsonPrimitive) ?: JsonNull
+/**
+ * A number of the API's body: rounded to two decimals and written digit for digit (27.43, not
+ * 27.430000000000000 or 2.743E1); null if it isn't finite (or is absurdly large), as the iOS
+ * app's `twoDecimals`.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+private fun Double?.json(): JsonElement {
+    val x = this ?: return JsonNull
+    if (!x.isFinite() || abs(x) >= 1e15) return JsonNull
+    val cents = BigDecimal.valueOf(roundHalfAway(x * 100).toLong(), 2)
+    return JsonUnquotedLiteral(if (cents.signum() == 0) "0" else cents.stripTrailingZeros().toPlainString())
+}
 private fun JsonObject.num(key: String): Double? = (this[key] as? JsonPrimitive)?.doubleOrNull
 private fun JsonPrimitive.contentOrNull(): String? = if (this is JsonNull) null else content
 

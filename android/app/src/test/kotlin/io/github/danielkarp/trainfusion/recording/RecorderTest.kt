@@ -12,6 +12,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -29,10 +30,11 @@ import java.io.File
 import kotlin.random.Random
 
 /**
- * A whole recording, start to stop, through the real Recorder, AudioCapture, MotionCapture
- * and ClockLog, with Robolectric's stand-ins for the microphone (noise, in real time) and the
- * AAC encoder (a fixed-size "access unit" per input buffer). What a phone does underneath
- * isn't tested here; that the app's own code gets through a recording and its stop is.
+ * A whole recording, start to stop, through the real Recorder, AudioCapture, MotionCapture,
+ * ClockLog and LiveInference, with Robolectric's stand-ins for the microphone (noise, in real
+ * time) and the AAC encoder (a fixed-size "access unit" per input buffer). What a phone does
+ * underneath isn't tested here; that the app's own code gets through a recording and its stop
+ * is.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -70,6 +72,7 @@ class RecorderTest {
             end = io.github.danielkarp.trainfusion.core.recording.RideInfo.End.SOUTH))
         runBlocking { recorder.stop() }
         shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(!recorder.stopping && !recorder.busy)
 
         assertNull("no error: ${recorder.error}", recorder.error)
         assertNull(recorder.activeID)
@@ -83,9 +86,15 @@ class RecorderTest {
         for (f in listOf("audio_timing.csv.gz", "accel.csv.gz", "gyro.csv.gz", "mag.csv.gz", "baro.csv.gz", "device_motion.csv.gz", "clock.csv")) {
             assertTrue(f, File(dir, f).exists())
         }
+        // (the model saves what it inferred at the end only once it has settled a few seconds,
+        // which it can't here, with no accelerometer: FinishRideTest checks that)
+        // no barometer unless Settings' Record Barometer is on
+        assertEquals(0, meta["motion"]!!.jsonObject["baro_samples"]!!.jsonPrimitive.int)
+
         // the ride, and the question about uploading it
         val ride = app.store.ride(id)!!
         assertTrue(ride.stoppedProperly)
+        assertNull("not shared, so nothing to upload", ride.posteriorPending)
         assertEquals(Ride.Train(null, 312, "upper", "south"), ride.train)
         assertEquals(Ride.Upload.UNDECIDED, ride.upload)
         assertEquals(id, app.consent?.rideID)

@@ -8,6 +8,8 @@ import io.github.danielkarp.trainfusion.core.inference.ReplayControl
 import io.github.danielkarp.trainfusion.core.inference.ReplayDump
 import io.github.danielkarp.trainfusion.core.inference.SampleRide
 import io.github.danielkarp.trainfusion.core.inference.Schedule
+import io.github.danielkarp.trainfusion.core.recording.Ride
+import io.github.danielkarp.trainfusion.core.recording.SufficientStatsWriter
 import kotlinx.coroutines.runBlocking
 import java.io.DataInputStream
 import java.io.EOFException
@@ -26,6 +28,11 @@ import kotlin.system.exitProcess
  *   ./gradlew :core:replay --args="[-causal | -exact] <recording dir | sample> <output folder>"
  *
  * The timetable is gtfs.json beside model.json, as in the app; without it, no stop patterns.
+ *
+ * `-stats`: also writes, at the end, what the app saves when a recording is stopped and shares
+ * with its measurements: the Layer 1 sufficient statistics (<name>.psf1.gz) and the smoothed
+ * trajectory (<name>.measurement.json, a measurement with only its trajectory), to check them
+ * with `python -m app.stats <name>.psf1.gz --trajectory <name>.measurement.json`.
  */
 fun main(args: Array<String>) {
     val options = when {
@@ -33,9 +40,10 @@ fun main(args: Array<String>) {
         "-causal" in args -> InferenceEngine.Options.causal
         else -> InferenceEngine.Options()
     }
-    val rest = args.filter { it != "-exact" && it != "-causal" }
+    val stats = "-stats" in args
+    val rest = args.filter { it != "-exact" && it != "-causal" && it != "-stats" }
     if (rest.size != 2) {
-        System.err.println("usage: replay [-causal | -exact] <recording dir | sample> <output folder>")
+        System.err.println("usage: replay [-causal | -exact] [-stats] <recording dir | sample> <output folder>")
         exitProcess(2)
     }
     val modelFile = File(System.getProperty("model.json") ?: "../ios/TrainRecorder/model.json")
@@ -43,24 +51,29 @@ fun main(args: Array<String>) {
     val schedule = File(modelFile.parentFile, "gtfs.json").takeIf { it.exists() }?.let { Schedule.load(it) }
     val dir = File(rest[0])
     val started = System.nanoTime()
-    val seconds = replayToFolder(dir, model, schedule, options, File(rest[1]))
+    val seconds = replayToFolder(dir, model, schedule, options, File(rest[1]),
+        stats = if (stats) modelFile.readBytes().let { sha256(it) } else null)
     // (no ids here: a recording's is when the ride was)
     println("replayed $seconds s of recording in %.1f s".format((System.nanoTime() - started) / 1e9))
 }
 
 /**
  * Replays `dir` (or the sample ride, for "sample") to its end as fast as it goes, dumping every
- * second into `folder` as <dir's name>. Returns the seconds replayed.
+ * second into `folder` as <dir's name>. Returns the seconds replayed. `stats`: the model's hash,
+ * to write the sufficient statistics and trajectory too (main's -stats).
  */
-fun replayToFolder(dir: File, model: Model, schedule: Schedule?, options: InferenceEngine.Options, folder: File): Int {
+fun replayToFolder(
+    dir: File, model: Model, schedule: Schedule?, options: InferenceEngine.Options, folder: File, stats: String? = null,
+): Int {
     class Done : Exception()
     var last = 0
+    var engine: InferenceEngine? = null
     val source = if (dir.path == "sample") SampleRide(model) else Replay.source(dir, model) { FfmpegAudioReader(it) }
     ReplayDump(folder, dir.name).use { dump ->
         runBlocking {
             val control = ReplayControl().apply { speed = null }
             try {
-                Replay.run(source, model, control, options, schedule, dump) { update ->
+                Replay.run(source, model, control, options, schedule, dump, onEngine = { engine = it }) { update ->
                     last = update.second
                     if (update.atEnd) throw Done()
                 }
@@ -68,8 +81,22 @@ fun replayToFolder(dir: File, model: Model, schedule: Schedule?, options: Infere
             }
         }
     }
+    val e = engine
+    if (stats != null && e != null) {
+        // as the app's Recorder saves them (the recording's start as its started_unix_s)
+        val started = source.startedUnix ?: 0.0
+        e.sufficientStats()?.let { SufficientStatsWriter.write(it, stats, started, File(folder, "${dir.name}.psf1.gz")) }
+        e.smoothedTrajectory()?.let { tr ->
+            val measurement = Ride(dir.name, started = started,
+                trajectory = Ride.Trajectory(started, tr.stepS, tr.speedMps, tr.positionM)).apiBody()
+            File(folder, "${dir.name}.measurement.json").writeText(measurement.toString())
+        }
+    }
     return last
 }
+
+private fun sha256(bytes: ByteArray): String =
+    java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
 /** A recording's audio decoded by ffmpeg (which honours the .m4a's edit list) to 48 kHz mono floats. */
 class FfmpegAudioReader(file: File) : AudioReader {

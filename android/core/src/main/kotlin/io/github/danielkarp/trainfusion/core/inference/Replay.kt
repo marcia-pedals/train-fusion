@@ -88,7 +88,8 @@ object Replay {
      * `options`: [InferenceEngine.Options.causal] and [InferenceEngine.Options.exact] leave out
      * what the pipeline has differently, to compare (app/compare.py). `schedule`: the
      * timetable the app was built with (gtfs.json). `dial`: fed the samples as they are
-     * replayed, and told when each second is shown.
+     * replayed, and told when each second is shown. `onEngine`: told each engine it makes (one
+     * per pass).
      */
     suspend fun run(
         source: ReplaySource,
@@ -98,6 +99,7 @@ object Replay {
         schedule: Schedule? = null,
         dump: ReplayDump? = null,
         dial: LiveDial? = null,
+        onEngine: (InferenceEngine) -> Unit = {},
         report: suspend (Update) -> Unit,
     ) {
         try {
@@ -107,6 +109,7 @@ object Replay {
                     model, options, source.deviceMotion, Schedule.timetable(schedule, source.startedUnix, model),
                 )
                 dump?.attach(engine)
+                onEngine(engine)
                 if (dial != null) {
                     engine.features.onAccel = { t, a -> dial.addAccel(t, a) }
                     engine.features.onRotationRate = { t, w -> dial.addRate(t, w) }

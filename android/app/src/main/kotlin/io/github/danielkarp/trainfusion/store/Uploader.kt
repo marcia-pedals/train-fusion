@@ -53,16 +53,29 @@ class Uploader(private val app: TrainFusionApp) {
     private val retryAt = HashMap<String, Long>()
     private val work by lazy { WorkManager.getInstance(app) }
 
-    /** uploads.json: the jobs in flight (used from the worker's thread too). */
+    /**
+     * uploads.json: the jobs in flight (used from the worker's thread too). Those whose signed
+     * URLs have expired are dropped at launch: no use, and not worth keeping on the phone.
+     */
     val jobs = object : Uploads.JobStore {
         private val file = File(app.filesDir, "uploads.json")
-        private val map: MutableMap<String, UploadJob> =
-            try { if (file.exists()) UploadJob.decodeAll(file.readText()).toMutableMap() else HashMap() } catch (_: Exception) { HashMap() }
+        private val map: MutableMap<String, UploadJob>
+
+        init {
+            val saved = try { if (file.exists()) UploadJob.decodeAll(file.readText()) else emptyMap() } catch (_: Exception) { emptyMap() }
+            val now = System.currentTimeMillis() / 1000.0
+            map = saved.filterValues { it.expires > now }.toMutableMap()
+            if (map.size != saved.size) save()
+        }
 
         @Synchronized override fun get(id: String): UploadJob? = map[id]
 
         @Synchronized override fun set(id: String, job: UploadJob?) {
             if (job == null) map.remove(id) else map[id] = job
+            save()
+        }
+
+        private fun save() {
             try {
                 val tmp = File(file.parentFile, "uploads.json.tmp")
                 tmp.writeText(UploadJob.encodeAll(map))

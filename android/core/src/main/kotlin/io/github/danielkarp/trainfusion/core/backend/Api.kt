@@ -47,13 +47,13 @@ object Http {
             c.readTimeout = timeoutMs
             c.instanceFollowRedirects = false
             for ((k, v) in headers) c.setRequestProperty(k, v)
+            // (buffered, not streamed: in streaming mode the JVM's HttpURLConnection drops the body
+            // of a 401, and with it the server's error and message, e.g. a deleted account's)
             if (body != null) {
                 c.doOutput = true
-                c.setFixedLengthStreamingMode(body.size)
                 c.outputStream.use { it.write(body) }
             } else if (method == "POST" || method == "PUT") {
                 c.doOutput = true
-                c.setFixedLengthStreamingMode(0)
                 c.outputStream.close()
             }
             val status = c.responseCode

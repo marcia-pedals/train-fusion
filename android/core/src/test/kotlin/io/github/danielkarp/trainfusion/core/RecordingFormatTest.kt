@@ -7,7 +7,9 @@ import io.github.danielkarp.trainfusion.core.recording.RecordingID
 import io.github.danielkarp.trainfusion.core.recording.Ride
 import io.github.danielkarp.trainfusion.core.recording.RideInfo
 import io.github.danielkarp.trainfusion.core.recording.formatBytes
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -116,7 +118,9 @@ class RecordingFormatTest {
         File(dir, "meta.json").writeText(
             """{"started_uptime_s": 100.0, "started_unix_s": 1000.0, "ended_uptime_s": 700.0, "complete": true,
                "app_version": "0.1 (1)", "ride": {"trip_number": null, "car_number": 312, "car_position": "upper", "car_end": "north"},
-               "inferred": {"direction": "southbound", "station_confidence": 0.95, "stops": [
+               "inferred": {"model_hash": "abc123", "direction": "southbound", "station_confidence": 0.95,
+               "trajectory": {"started_uptime_s": 100.0, "step_s": 2.0, "speed_mps": [0.0, 1.25, 3], "position_m": [0.0, null, 5.5]},
+               "stops": [
                  {"station": "Example", "stopped_uptime_s": 195.0, "left_uptime_s": 235.0, "doors_opened_uptime_s": 200.0,
                   "doors_closed_uptime_s": 230.0, "scheduled_departure_unix_s": 1130.0},
                  {"station": "Other", "doors_opened_uptime_s": 400.0, "doors_closed_uptime_s": null}],
@@ -134,6 +138,8 @@ class RecordingFormatTest {
         assertNull(ride.stops[1].doorsClosed)
         assertNull(ride.stops[1].firstStationary)  // (from before it was saved)
         assertEquals(io.github.danielkarp.trainfusion.core.inference.Belief.Trip.Named("101"), ride.inferredTrip?.trip)
+        assertEquals("abc123", ride.modelHash)
+        assertEquals(Ride.Trajectory(1000.25, 2.0, listOf(0.0, 1.25, 3.0), listOf(0.0, null, 5.5)), ride.trajectory)
         assertEquals("Example → Other", ride.place)
         assertEquals("Jan 2 · Example → Other", ride.title { "Jan 2" })
         val body = ride.apiBody()
@@ -142,6 +148,11 @@ class RecordingFormatTest {
         assertEquals(312, body["train"]!!.jsonObject["car_number"]!!.jsonPrimitive.content.toInt())
         assertEquals(JsonNull, body["train"]!!.jsonObject["trip_number"])
         assertEquals("north", body["train"]!!.jsonObject["car_end"]!!.jsonPrimitive.content)
+        assertEquals("abc123", body["model_hash"]!!.jsonPrimitive.content)
+        assertEquals("""{"started_unix_s":1000.25,"step_s":2,"speed_mps":[0,1.25,3],"position_m":[0,null,5.5]}""",
+            body["trajectory"].toString())
+        assertEquals(1095.25, body["stops"]!!.jsonArray[0].jsonObject["first_stationary_unix_s"]!!.jsonPrimitive.double, 0.0)
+        assertEquals(1130.0, body["stops"]!!.jsonArray[0].jsonObject["scheduled_departure_unix_s"]!!.jsonPrimitive.double, 0.0)
         // and it survives rides.json
         assertEquals(listOf(ride), Ride.decodeList(Ride.encodeList(listOf(ride))))
         assertEquals("Unknown ride", Ride("x").place)
@@ -152,6 +163,34 @@ class RecordingFormatTest {
             stops = listOf(Ride.Stop("San Francisco 4th & King Street", doorsOpened = 1.0), Ride.Stop("San Jose Diridon", doorsOpened = 2.0))).place)
         assertEquals("A (unsure)", Ride("x", stops = listOf(Ride.Stop("A", doorsOpened = 1.0)), stationConfidence = 0.5).place)
         dir.deleteRecursively()
+    }
+
+    /** The API's numbers: at most two decimals, written digit for digit; nothing it can't take. */
+    @Test
+    fun apiBodyNumbersHaveTwoDecimals() {
+        val ride = Ride("x", started = 1_763_230_502.123456, ended = 27.43, stationConfidence = 0.976,
+            stops = listOf(Ride.Stop("A", firstStationary = -0.005, lastStationary = Double.NaN, doorsOpened = 1e16, doorsClosed = 100.0)))
+        val text = ride.apiBody().toString()
+        assertTrue(text, "\"started_unix_s\":1763230502.12," in text)
+        assertTrue(text, "\"ended_unix_s\":27.43," in text)
+        assertTrue(text, "\"station_confidence\":0.98," in text)
+        assertTrue(text, "\"first_stationary_unix_s\":-0.01," in text)  // (half away from zero, as Swift rounds)
+        assertTrue(text, "\"last_stationary_unix_s\":null," in text)
+        assertTrue(text, "\"doors_opened_unix_s\":null," in text)
+        assertTrue(text, "\"doors_closed_unix_s\":100," in text)
+        assertTrue(text, "\"trajectory\":null" in text)
+        // and it's JSON whatever reads it
+        assertEquals(1763230502.12, Json.parseToJsonElement(text).jsonObject["started_unix_s"]!!.jsonPrimitive.double, 0.0)
+        // the server's measurement, with where its sufficient statistics went
+        val back = Ride.fromServer("x", Json.parseToJsonElement(
+            """{"started_unix_s": 1.5, "model_hash": "h", "posterior_blob": "gs://b/m.psf1.gz",
+               "trajectory": {"started_unix_s": 1.5, "step_s": 2, "speed_mps": [0, 1.5], "position_m": null}}""").jsonObject)
+        assertEquals("gs://b/m.psf1.gz", back.posteriorBlob)
+        assertEquals(Ride.Trajectory(1.5, 2.0, listOf(0.0, 1.5), null), back.trajectory)
+        assertEquals("h", back.modelHash)
+        // a trajectory with a speed missing isn't one
+        assertNull(Ride.fromServer("x", Json.parseToJsonElement(
+            """{"trajectory": {"started_unix_s": 1.5, "step_s": 2, "speed_mps": [0, null]}}""").jsonObject).trajectory)
     }
 
     @Test

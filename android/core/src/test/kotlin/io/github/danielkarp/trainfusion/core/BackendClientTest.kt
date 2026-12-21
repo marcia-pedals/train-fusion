@@ -2,6 +2,7 @@ package io.github.danielkarp.trainfusion.core
 
 import io.github.danielkarp.trainfusion.core.backend.Api
 import io.github.danielkarp.trainfusion.core.backend.ApiError
+import io.github.danielkarp.trainfusion.core.backend.Posteriors
 import io.github.danielkarp.trainfusion.core.backend.UploadJob
 import io.github.danielkarp.trainfusion.core.backend.UploadResult
 import io.github.danielkarp.trainfusion.core.backend.Uploads
@@ -24,8 +25,9 @@ import kotlin.random.Random
 
 /**
  * The backend client against the real backend code running locally with in-memory fakes
- * (android/tools/fake_backend.py; skipped unless TRAIN_FUSION_TEST_BACKEND is its URL):
- * sharing measurements, uploading a recording, accounts, linking, deletion requests.
+ * (the backend's dev server, backend/cmd/dev: android/README.md; skipped unless
+ * TRAIN_FUSION_TEST_BACKEND is its URL): sharing measurements and their sufficient
+ * statistics, uploading a recording, accounts, linking, deletion requests.
  */
 class BackendClientTest {
     private val base: String? = System.getenv("TRAIN_FUSION_TEST_BACKEND")?.takeIf { it.isNotBlank() }  // (the build passes "" when unset)
@@ -48,13 +50,37 @@ class BackendClientTest {
     fun sharesUploadsLinksAndAsksForDeletion() {
         assumeTrue("set TRAIN_FUSION_TEST_BACKEND to a fake backend's URL", base != null)
 
-        // measurements, without an account
-        val ride = Ride(id(), started = 1.0, ended = 2.0, appVersion = "test", stops = listOf(Ride.Stop("Example", doorsOpened = 1.5)))
+        // measurements, without an account: every field the app sends (the server refuses
+        // fields it doesn't know)
+        val ride = Ride(
+            id(), started = 1000.123, ended = 2000.0, appVersion = "test", modelHash = "ab".repeat(32),
+            train = Ride.Train(123, 312, "upper", "north"), direction = "southbound", stationConfidence = 0.976,
+            stops = listOf(Ride.Stop("Example", 1100.0, 1150.0, 1101.5, 1148.25, 1140.0), Ride.Stop(null, 1500.0)),
+            trajectory = Ride.Trajectory(1000.123, 2.0, listOf(0.0, 4.214, 18.75), listOf(0.0, 21.4, null)),
+        )
         api.call("PUT", "v1/measurements/${ride.id}", ride.apiBody(), Api.Auth.IF_SIGNED_IN, device = true)
         api.call("PUT", "v1/measurements/${ride.id}", ride.apiBody(), Api.Auth.IF_SIGNED_IN, device = true)  // replaced
         val listed = api.call("GET", "v1/measurements", device = true)["measurements"]!!.jsonArray.map { it as JsonObject }
         assertEquals(listOf(ride.id), listed.map { it.string("id") })
         assertEquals(false, listed[0].bool("linked"))
+        // and back, as History makes a ride that's only shared (rounded to two decimals)
+        val back = Ride.fromServer(ride.id, listed[0])
+        assertEquals(ride.stops, back.stops)
+        assertEquals(listOf(0.0, 4.21, 18.75), back.trajectory!!.speedMps)
+        assertEquals(listOf(0.0, 21.4, null), back.trajectory!!.positionM)
+        assertEquals(1000.12, back.started!!, 0.0)
+        assertEquals(ride.modelHash, back.modelHash)
+
+        // its sufficient statistics, then
+        val stats = Files.createTempFile("stats", ".psf1.gz").toFile().also { it.writeBytes(Random.nextBytes(5_000)) }
+        val posted = Posteriors.upload(api, ride.id, stats)
+        assertTrue("$posted", posted is Posteriors.Result.Uploaded && posted.blob.startsWith("gs://"))
+        val withBlob = api.call("GET", "v1/measurements", device = true)["measurements"]!!.jsonArray.single() as JsonObject
+        assertEquals((posted as Posteriors.Result.Uploaded).blob, withBlob.string("posterior_blob"))
+        assertEquals(posted.blob, Ride.fromServer(ride.id, withBlob).posteriorBlob)
+        // of a ride that isn't shared: refused (its measurements go first)
+        val unshared = Posteriors.upload(api, id(), stats)
+        assertTrue("$unshared", unshared is Posteriors.Result.Failed)
 
         // a recording, without an account
         val jobs = HashMap<String, UploadJob>()
@@ -118,7 +144,10 @@ class BackendClientTest {
             api.call("POST", "v1/claim", auth = Api.Auth.REQUIRED, device = true)
             fail("claim after deleting the account")
         } catch (e: ApiError) {
-            assertEquals("not_registered", e.code)
+            // the account's tombstone: its tokens can't register again (with the server's message)
+            assertEquals(401, e.status)
+            assertEquals("unauthenticated", e.code)
+            assertTrue(e.message, "deleted" in e.message)
         }
     }
 

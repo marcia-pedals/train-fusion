@@ -169,6 +169,7 @@ class Settings(context: Context) {
     private val askedSharePref = Pref("askedShareMeasurements", prefs.getBoolean("askedShareMeasurements", false)) { k, v -> putBoolean(k, v) }
     private val metricPref = Pref("metricUnits", prefs.getBoolean("metricUnits", false)) { k, v -> putBoolean(k, v) }
     private val rawSpectraPref = Pref("rawSpectra", prefs.getBoolean("rawSpectra", true)) { k, v -> putBoolean(k, v) }
+    private val barometerPref = Pref("recordBarometer", prefs.getBoolean("recordBarometer", false)) { k, v -> putBoolean(k, v) }
 
     /** Ask after each ride whether to upload its recording. */
     var askToUpload: Boolean get() = askToUploadPref.state; set(v) = askToUploadPref.set(v)
@@ -182,6 +183,8 @@ class Settings(context: Context) {
     var metricUnits: Boolean get() = metricPref.state; set(v) = metricPref.set(v)
     /** The Sensors tab's spectra as measured (true) or as the combs read them, the steady lines out. */
     var rawSpectra: Boolean get() = rawSpectraPref.state; set(v) = rawSpectraPref.set(v)
+    /** Recordings get the barometer (Settings, Advanced). Off: baro.csv.gz stays empty. */
+    var recordBarometer: Boolean get() = barometerPref.state; set(v) = barometerPref.set(v)
 
     /** Recordings whose Train Measurements are to be shared when they end although the setting is off ("Share just this ride"). */
     fun shareOnce(id: String) {
@@ -219,6 +222,13 @@ object Storage {
         val base = if (Build.VERSION.SDK_INT >= 30) context.getExternalFilesDir(null) ?: context.filesDir else context.filesDir
         return File(base, "recordings").also { it.mkdirs() }
     }
+
+    /**
+     * A ride's Layer 1 sufficient statistics (`<id>.psf1.gz`), from when its recording is
+     * stopped until they're shared: in the app's internal storage, as the iOS app keeps them in
+     * Application Support (not with the recordings, which a computer can copy off the phone).
+     */
+    fun posterior(context: Context, id: String): File = File(File(context.filesDir, "posteriors"), "$id.psf1.gz")
 
     fun replayDumps(context: Context): File {
         val base = if (Build.VERSION.SDK_INT >= 30) context.getExternalFilesDir(null) ?: context.filesDir else context.filesDir

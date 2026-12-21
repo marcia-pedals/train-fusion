@@ -1,6 +1,7 @@
 package io.github.danielkarp.trainfusion.recording
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
@@ -10,10 +11,13 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import io.github.danielkarp.trainfusion.BuildConfig
 import io.github.danielkarp.trainfusion.TrainFusionApp
+import io.github.danielkarp.trainfusion.core.inference.Belief
 import io.github.danielkarp.trainfusion.core.recording.Ntp
 import io.github.danielkarp.trainfusion.core.recording.NtpSample
 import io.github.danielkarp.trainfusion.core.recording.RecordingID
+import io.github.danielkarp.trainfusion.core.recording.Ride
 import io.github.danielkarp.trainfusion.core.recording.RideInfo
+import io.github.danielkarp.trainfusion.core.recording.SufficientStatsWriter
 import io.github.danielkarp.trainfusion.platform.AndroidClock
 import io.github.danielkarp.trainfusion.platform.Storage
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -33,7 +38,7 @@ import java.io.File
 import java.util.Date
 
 /**
- * One recording at a time: audio + motion sensors + barometer + clock log, into
+ * One recording at a time: audio + motion sensors (+ the barometer, with Record Barometer on) + clock log, into
  * recordings/<id>/ (ios/TrainRecorder/Recorder.swift; docs/recorder.md describes the files).
  * Its state is read by the screens; everything here runs on the main thread.
  */
@@ -56,6 +61,8 @@ class Recorder(private val app: TrainFusionApp) {
     var live by mutableStateOf(Live())
         private set
     var busy by mutableStateOf(false)  // starting or stopping
+        private set
+    var stopping by mutableStateOf(false)  // stopped, and saving what it inferred
         private set
     var starting by mutableStateOf(false)  // starting the sensors
         private set
@@ -98,7 +105,7 @@ class Recorder(private val app: TrainFusionApp) {
                 // keeps the app running with the screen off, and says so in a notification
                 RecordingService.start(app, (now.second * 1000).toLong())
                 val clock = ClockLog(dir)
-                val motion = MotionCapture(app, dir)
+                val motion = MotionCapture(app, dir, barometer = app.settings.recordBarometer)
                 val audio = AudioCapture(app, dir)
                 // the model runs alongside, fed from the same callbacks that write the files
                 val inference = LiveInference(app, inference, now.first, now.second, motion.deviceMotion)
@@ -156,9 +163,14 @@ class Recorder(private val app: TrainFusionApp) {
         writeMeta(ended = null)  // nothing happens if no recording is in progress yet
     }
 
+    /**
+     * Stops the sensors, then waits while the model smooths the whole ride and works out
+     * what to save of it (the header says "Saving…"), and writes it.
+     */
     suspend fun stop() {
         if (!isRecording || busy) return
         busy = true
+        stopping = true
         try {
             val (audio, motion, clock) = Triple(audio, motion, clock)
             withContext(Dispatchers.IO) {
@@ -166,18 +178,22 @@ class Recorder(private val app: TrainFusionApp) {
                 motion?.stop()
                 clock?.stop(finalNTP = true)
             }
-            finish()
+            poll?.cancel()
+            finish(liveInference?.finish())
         } finally {
             busy = false
+            stopping = false
         }
     }
 
-    private fun finish() {
+    private suspend fun finish(final: LiveInference.FinalSnapshot?) {
         val id = activeID ?: return
-        writeMeta(ended = AndroidClock.now())
-        poll?.cancel()
-        liveInference?.stop()
-        poll = null; audio = null; motion = null; clock = null; dir = null; liveInference = null
+        final?.belief?.let { inference.publish(listOf(it)) }
+        val ended = AndroidClock.now()
+        val (dir, started) = dir to started
+        withContext(Dispatchers.IO) { saveStats(app, final, id, dir, started) }
+        writeMeta(ended = ended, final = final)
+        poll = null; audio = null; motion = null; clock = null; this.dir = null; liveInference = null
         activeID = null
         startedAt = null
         ride = null  // the next recording is another train
@@ -194,52 +210,24 @@ class Recorder(private val app: TrainFusionApp) {
     /**
      * What the model believed when the recording was stopped: the stops it found, when the
      * train stood, left, and the doors opened and closed at each (the start of each chime), its
-     * best guess at the stations and when the trip was scheduled to leave each, and the trip.
-     * Null if it never ran.
-     *
-     * Each stop's scheduled departure is from the trip typed in over the inferred one, if there
-     * is one (as the stops table shows it), else from the inferred trip.
+     * best guess at the stations and when the trip was scheduled to leave each, the 0.5 Hz
+     * smoothed trajectory, and the trip. Null if it never ran.
      */
-    private fun inferred(): JsonElement {
-        val belief = inference.belief ?: return JsonNull
-        val best = belief.stations.firstOrNull()
-        val schedule = ride?.trip?.let { SharedModel.departures(app, it, started.second) ?: emptyList() } ?: belief.schedule
-        val scheduled = HashMap<String, Double>()
-        for (s in schedule) scheduled.putIfAbsent(s.station, s.time)
-        return buildJsonObject {
-            put("direction", best?.let { JsonPrimitive(if (it.southbound) "southbound" else "northbound") } ?: JsonNull)
-            put("station_confidence", best?.let { JsonPrimitive(it.p) } ?: JsonNull)  // of the last stop's station and the direction
-            put("stops", buildJsonArray {
-                belief.stopLog.forEach { stop ->
-                    add(buildJsonObject {
-                        put("station", stop.station?.let(::JsonPrimitive) ?: JsonNull)
-                        put("stopped_uptime_s", started.first + stop.stood)
-                        put("left_uptime_s", stop.left?.let { JsonPrimitive(started.first + it) } ?: JsonNull)
-                        put("doors_opened_uptime_s", stop.opened?.let { JsonPrimitive(started.first + it) } ?: JsonNull)
-                        put("doors_closed_uptime_s", stop.closed?.let { JsonPrimitive(started.first + it) } ?: JsonNull)
-                        put("scheduled_departure_unix_s", stop.station?.let { scheduled[it] }?.let(::JsonPrimitive) ?: JsonNull)
-                    })
-                }
-            })
-            put("trip", buildJsonObject {
-                put("status", belief.trip.status)
-                put("name", belief.trip.name?.let(::JsonPrimitive) ?: JsonNull)
-            })
-        }
-    }
+    private fun inferred(final: LiveInference.FinalSnapshot?): JsonElement =
+        inferred(app, final?.belief ?: inference.belief, final, started, ride?.trip)
 
-    private fun writeMeta(ended: Pair<Double, Double>?) {
+    private fun writeMeta(ended: Pair<Double, Double>?, final: LiveInference.FinalSnapshot? = null) {
         val dir = dir ?: return
         val id = activeID ?: return
         try {
-            writeMeta(dir, id, ended)
+            writeMeta(dir, id, ended, final)
         } catch (e: Exception) {
             Log.e("Recorder", "couldn't write meta.json", e)
             error = "Couldn't save the recording's description (meta.json): ${e.message ?: e.javaClass.simpleName}"
         }
     }
 
-    private fun writeMeta(dir: File, id: String, ended: Pair<Double, Double>?) {
+    private fun writeMeta(dir: File, id: String, ended: Pair<Double, Double>?, final: LiveInference.FinalSnapshot?) {
         val fields = sortedMapOf<String, JsonElement>(
             "format_version" to JsonPrimitive(1),
             "id" to JsonPrimitive(id),
@@ -259,7 +247,7 @@ class Recorder(private val app: TrainFusionApp) {
             "ntp_server" to JsonPrimitive(Ntp.SERVER),
             "audio" to (audio?.meta ?: JsonObject(emptyMap())),
             "motion" to (motion?.meta ?: JsonObject(emptyMap())),
-            "inferred" to (if (ended == null) JsonNull else inferred()),
+            "inferred" to (if (ended == null) JsonNull else inferred(final)),
             // typed in by the rider; null if they didn't
             "ride" to (ride?.let {
                 buildJsonObject {
@@ -279,5 +267,66 @@ class Recorder(private val app: TrainFusionApp) {
     companion object {
         val appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
         private val pretty = Json { prettyPrint = true }
+
+        /**
+         * Writes the final snapshot's Layer 1 sufficient statistics where the ride's sharing
+         * finds them ([Storage.posterior]), timed by the recording's NTP offset if it has one.
+         * `started`: uptime, unix.
+         */
+        fun saveStats(context: Context, final: LiveInference.FinalSnapshot?, id: String, dir: File?, started: Pair<Double, Double>) {
+            val stats = final?.stats ?: return
+            val startedUnix = dir?.let { Ride.ntpOffset(it) }?.let { started.first + it } ?: started.second
+            try {
+                SufficientStatsWriter.write(stats, SharedModel.hash(context), startedUnix, Storage.posterior(context, id))
+            } catch (e: Exception) {
+                Log.e("Recorder", "couldn't write the sufficient statistics", e)
+            }
+        }
+
+        /**
+         * meta.json's `inferred`, for a recording that started at `started` (uptime, unix).
+         * Each stop's scheduled departure is from the trip typed in over the inferred one, if
+         * there is one (as the stops table shows it), else from the inferred trip.
+         */
+        fun inferred(
+            context: Context, belief: Belief?, final: LiveInference.FinalSnapshot?, started: Pair<Double, Double>, tripOverride: Int?,
+        ): JsonElement {
+            belief ?: return JsonNull
+            val startedUptime = started.first
+            val best = belief.stations.firstOrNull()
+            val schedule = tripOverride?.let { SharedModel.departures(context, it, started.second) ?: emptyList() } ?: belief.schedule
+            val scheduled = HashMap<String, Double>()
+            for (s in schedule) scheduled.putIfAbsent(s.station, s.time)
+            val trajectory = final?.trajectory?.let { tr ->
+                buildJsonObject {
+                    put("started_uptime_s", startedUptime)
+                    put("step_s", tr.stepS)
+                    put("speed_mps", JsonArray(tr.speedMps.map(::JsonPrimitive)))
+                    put("position_m", tr.positionM?.let { p -> JsonArray(p.map(::JsonPrimitive)) } ?: JsonNull)
+                }
+            } ?: JsonNull
+            return buildJsonObject {
+                put("model_hash", SharedModel.hash(context)?.let(::JsonPrimitive) ?: JsonNull)
+                put("direction", best?.let { JsonPrimitive(if (it.southbound) "southbound" else "northbound") } ?: JsonNull)
+                put("station_confidence", best?.let { JsonPrimitive(it.p) } ?: JsonNull)  // of the last stop's station and the direction
+                put("stops", buildJsonArray {
+                    belief.stopLog.forEach { stop ->
+                        add(buildJsonObject {
+                            put("station", stop.station?.let(::JsonPrimitive) ?: JsonNull)
+                            put("stopped_uptime_s", startedUptime + stop.stood)
+                            put("left_uptime_s", stop.left?.let { JsonPrimitive(startedUptime + it) } ?: JsonNull)
+                            put("doors_opened_uptime_s", stop.opened?.let { JsonPrimitive(startedUptime + it) } ?: JsonNull)
+                            put("doors_closed_uptime_s", stop.closed?.let { JsonPrimitive(startedUptime + it) } ?: JsonNull)
+                            put("scheduled_departure_unix_s", stop.station?.let { scheduled[it] }?.let(::JsonPrimitive) ?: JsonNull)
+                        })
+                    }
+                })
+                put("trajectory", trajectory)
+                put("trip", buildJsonObject {
+                    put("status", belief.trip.status)
+                    put("name", belief.trip.name?.let(::JsonPrimitive) ?: JsonNull)
+                })
+            }
+        }
     }
 }

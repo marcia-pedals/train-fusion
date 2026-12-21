@@ -396,7 +396,10 @@ private fun RecordHeader(app: TrainFusionApp, onRecord: () -> Unit) {
     val recorder = app.recorder
     Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val started = recorder.startedAt
-        if (recorder.isRecording && started != null) {
+        if (recorder.stopping) {  // smoothing the ride, and saving what it inferred
+            Box(Modifier.size(8.dp).background(Palette.gray2, CircleShape))
+            Text("Saving…", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Palette.secondary)
+        } else if (recorder.isRecording && started != null) {
             Box(Modifier.size(8.dp).background(Palette.red, CircleShape))
             Text("Recording", fontSize = 15.sp, fontWeight = FontWeight.Medium)
             ElapsedTimer(started)
@@ -500,7 +503,7 @@ internal fun RideSheetContent(saved: RideInfo?, onSave: (RideInfo?) -> Unit, onD
         Segments(RideInfo.Position.entries, position, { position = it }) {
             if (it == RideInfo.Position.UNSPECIFIED) "Unset" else it.raw.replaceFirstChar { c -> c.uppercase() }
         }
-        Text("Side", fontSize = 13.sp, color = Palette.secondary)
+        Text("Side of car", fontSize = 13.sp, color = Palette.secondary)
         // (shorter than End.label: "Northern side" doesn't fit a segment)
         Segments(RideInfo.End.entries, end, { end = it }) {
             when (it) {

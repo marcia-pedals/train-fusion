@@ -14,7 +14,10 @@ import io.github.danielkarp.trainfusion.core.inference.Model
 import io.github.danielkarp.trainfusion.core.inference.Quat
 import io.github.danielkarp.trainfusion.core.inference.Schedule
 import io.github.danielkarp.trainfusion.core.inference.Vec3
+import kotlinx.coroutines.CompletableDeferred
+import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
@@ -43,12 +46,22 @@ class InferenceStore {
 
 /** model.json (about a megabyte of JSON) and gtfs.json, each loaded once. */
 object SharedModel {
-    @Volatile private var result: Result<Model>? = null
+    private class Loaded(val model: Model, val hash: String)
+    @Volatile private var loaded: Result<Loaded>? = null
     @Volatile private var schedule: Result<Schedule?>? = null
 
-    fun get(context: Context): Result<Model> = result ?: synchronized(this) {
-        result ?: runCatching { Model.load(context.assets.open("model.json")) }.also { result = it }
+    private fun load(context: Context): Result<Loaded> = loaded ?: synchronized(this) {
+        loaded ?: runCatching {
+            val bytes = context.assets.open("model.json").use { it.readBytes() }
+            val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            Loaded(Model.load(bytes.inputStream()), hash)
+        }.also { loaded = it }
     }
+
+    fun get(context: Context): Result<Model> = load(context).map { it.model }
+
+    /** SHA-256 hex digest of the bundled model.json; null if it doesn't load. */
+    fun hash(context: Context): String? = load(context).getOrNull()?.hash
 
     /**
      * The timetable the app was built with (gtfs.json, from app/export.py); null if it isn't
@@ -116,9 +129,53 @@ class LiveInference(
         }
     }
 
+    /** What the model believed at the end of a recording, and what to save of it. */
+    class FinalSnapshot(
+        val belief: Belief?,
+        val trajectory: InferenceEngine.Trajectory?,
+        val stats: InferenceEngine.SufficientStats?,
+    )
+
     fun stop() {
         executor?.shutdownNow()
         executor = null
+    }
+
+    /**
+     * Stops the timer, drains the samples still buffered, and computes the final smoothed
+     * 0.5 Hz trajectory and exact Layer 1 sufficient statistics on the inference thread
+     * (smoothing an hour takes a second or so: not on the main thread).
+     */
+    suspend fun finish(): FinalSnapshot {
+        val executor = executor ?: return FinalSnapshot(null, null, null)
+        // (a pump already running finishes first: the executor runs one thing at a time)
+        val snapshot = CompletableDeferred<FinalSnapshot>()
+        try {
+            executor.execute {
+                snapshot.complete(
+                    try {
+                        finalSnapshot()
+                    } catch (e: Exception) {
+                        main.post { store.message = "The model stopped: ${e.message}" }
+                        FinalSnapshot(null, null, null)
+                    },
+                )
+            }
+        } catch (_: RejectedExecutionException) {  // the model stopped on its own (pump)
+            return FinalSnapshot(null, null, null)
+        }
+        return try {
+            snapshot.await()
+        } finally {
+            stop()
+        }
+    }
+
+    /** On the inference thread. */
+    private fun finalSnapshot(): FinalSnapshot {
+        val engine = engine ?: return FinalSnapshot(null, null, null)
+        val (beliefs, _) = drain()
+        return FinalSnapshot(beliefs.lastOrNull(), engine.smoothedTrajectory(), engine.sufficientStats())
     }
 
     // MARK: from the capture threads
@@ -147,21 +204,27 @@ class LiveInference(
 
     // MARK: on the inference thread
 
-    private fun pump() {
-        val engine = engine ?: return
+    /** Feeds the engine what's buffered, and runs it: the beliefs, and whether the audio was unusable. */
+    private fun drain(): Pair<List<Belief>, Boolean> {
+        val engine = engine ?: return emptyList<Belief>() to false
         val a: List<Chunk>; val ac: List<Pair<Double, Vec3>>; val gy: List<Pair<Double, Vec3>>
         val fu: List<Fused>; val bad: Boolean
         synchronized(lock) {
             a = audio; ac = accel; gy = gyro; fu = fused; bad = badAudio
             audio = ArrayList(); accel = ArrayList(); gyro = ArrayList(); fused = ArrayList()
         }
+        val f = engine.features
+        for (chunk in a) f.addAudio48k(chunk.x, 0, chunk.x.size, chunk.t)
+        for (s in ac) f.addAccel(s.first, s.second)
+        for (s in gy) f.addGyro(s.first, s.second)
+        for (s in fu) f.addDeviceMotion(s.t, s.q, s.rate, s.gravity, s.accuracy)
+        return engine.process() to bad
+    }
+
+    private fun pump() {
+        if (engine == null) return
         try {
-            val f = engine.features
-            for (chunk in a) f.addAudio48k(chunk.x, 0, chunk.x.size, chunk.t)
-            for (s in ac) f.addAccel(s.first, s.second)
-            for (s in gy) f.addGyro(s.first, s.second)
-            for (s in fu) f.addDeviceMotion(s.t, s.q, s.rate, s.gravity, s.accuracy)
-            val beliefs = engine.process()
+            val (beliefs, bad) = drain()
             if (beliefs.isNotEmpty() || bad) {
                 main.post {
                     store.publish(beliefs)

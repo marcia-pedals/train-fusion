@@ -60,6 +60,7 @@ import io.github.danielkarp.trainfusion.core.backend.Api
 import io.github.danielkarp.trainfusion.core.backend.ApiError
 import io.github.danielkarp.trainfusion.core.recording.KeepRecordings
 import io.github.danielkarp.trainfusion.platform.BackendConfig
+import io.github.danielkarp.trainfusion.recording.MotionCapture
 import io.github.danielkarp.trainfusion.store.Account
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -132,6 +133,13 @@ fun SettingsScreen(app: TrainFusionApp, openAccount: Boolean = false) {
         }
         FormSection("Account") {
             FormLinkRow(app.account.user?.let { it.email ?: "Signed in" } ?: "Not signed in") { pushed = "account" }
+        }
+        // whether recordings get the barometer; nothing on a phone without one (Android asks no
+        // permission for it, so there's no access to warn about, as the iOS app does)
+        if (MotionCapture.hasBarometer(context)) {
+            FormSection("Advanced") {
+                FormToggleRow("Record Barometer", settings.recordBarometer) { settings.recordBarometer = it }
+            }
         }
         BackendConfig.privacyPolicy?.let { url ->
             FormSection(null) {

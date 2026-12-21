@@ -127,8 +127,12 @@ class Identity(private val apiKey: String?, private val platformHeaders: Map<Str
         fun form(fields: Map<String, String>): ByteArray =
             fields.entries.joinToString("&") { "${it.key}=${URLEncoder.encode(it.value, "UTF-8").replace("+", "%20")}" }.toByteArray()
 
-        /** The one-time code of an emailed sign-in link: in its own query, or in a link nested in it. */
-        fun oobCode(url: String): String? {
+        /**
+         * The one-time code of an emailed sign-in link: in its own query, or in a link nested in
+         * it (at most a few deep).
+         */
+        fun oobCode(url: String, depth: Int = 0): String? {
+            if (depth >= 4) return null
             val query = url.substringAfter('?', "").substringBefore('#')
             val items = query.split("&").filter { it.isNotEmpty() }.map {
                 val k = it.substringBefore('=')
@@ -136,7 +140,7 @@ class Identity(private val apiKey: String?, private val platformHeaders: Map<Str
                 k to v
             }
             items.firstOrNull { it.first == "oobCode" }?.let { return it.second }
-            for ((k, v) in items) if (k in setOf("link", "continueUrl", "deep_link_id")) oobCode(v)?.let { return it }
+            for ((k, v) in items) if (k in setOf("link", "continueUrl", "deep_link_id")) oobCode(v, depth + 1)?.let { return it }
             return null
         }
     }

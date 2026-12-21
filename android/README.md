@@ -170,11 +170,16 @@ What can't be replicated cleanly, and what the Android app does instead:
   stopped properly".
 - **Swiping the app away doesn't stop the recording** (on iOS it stops and saves it): the
   notification shows it's still going and stops it. A recording stopped from the
-  notification asks about uploading the next time the app is opened.
-- **No permission question for the barometer.** iOS asks for Motion & Fitness access;
-  Android sensors need none, so the Measure screen has only the microphone's banner, not the
-  barometer's (a phone without a barometer records without one, unannounced, as an iPhone
-  without one would). The banner's "Open Settings" opens the app's page in the system
+  notification asks about uploading the next time the app is opened. So there's no
+  counterpart of the iOS app's `finishNow` (smoothing the ride in place as the app is
+  terminated): a recording Android kills ends "not stopped properly", without what the model
+  saves at the end (its trajectory and sufficient statistics), as an iPhone's does when the
+  app is killed.
+- **No permission question for the barometer.** Recordings only get the barometer with
+  Settings' Record Barometer on (Advanced; off at first, and not there on a phone without
+  one), as on iOS. iOS also needs Motion & Fitness access for it, which turning that on asks
+  for, and warns under the switch when it's refused; Android sensors need no permission, so
+  there's nothing to ask or warn about. The banner's "Open Settings" opens the app's page in the system
   settings. Android can't tell "not asked yet" from "refused" without asking, so the banner
   shows once the microphone has been asked for and refused. Android 13+ also asks to show
   notifications (the recording one).
@@ -291,17 +296,20 @@ written so the Python pipeline reads them unchanged:
 
 - `core`: the features and engine on made-up sensor data; the sample ride through the
   engine (every stop heard, every station named); the recording format (gzip files cut
-  short, rides from meta.json and NTP, recording ids, sizes, trip and car numbers); looking a
+  short, rides from meta.json and NTP, recording ids, sizes, trip and car numbers, the
+  API's numbers with two decimals); looking a
   trip up by its name in the timetable the app is built with; the .m4a writer checked with
   ffmpeg (frame 0 first; skipped without ffmpeg).
-- **The backend client against the real backend code**, with its in-memory fakes and a
-  fake bucket that takes the signed PUTs as GCS does (`tools/fake_backend.py`; needs
-  `pip install fastapi uvicorn`): sharing, an upload cut off half way and resumed, sign-in
-  registration, linking, deletion requests (all, one ride's, one recording's), sharing
-  again after one, account deletion.
+- **The backend client against the real backend code**: the backend's dev server
+  (`backend/cmd/dev`, `just api-dev`), with its in-memory fakes and a local bucket that takes
+  the signed PUTs as GCS does (exact size, create-only): sharing (every field of a
+  measurement, which the server checks, and back), a ride's sufficient statistics, an upload
+  cut off half way and resumed, sign-in registration, linking, deletion requests (all, one
+  ride's, one recording's), sharing again after one, account deletion (and the deleted
+  account's tokens refused).
 
   ```sh
-  python android/tools/fake_backend.py 8765 &
+  just api-dev --port 8765 &
   TRAIN_FUSION_TEST_BACKEND=http://127.0.0.1:8765 ./gradlew :core:test
   ```
 - `app` (Robolectric, on the JVM):
@@ -310,9 +318,15 @@ written so the Python pipeline reads them unchanged:
     AAC encoder: the files are there, `meta.json` is complete, the ride and the upload
     question follow (`RecorderTest`; on version code 1's code it fails where that build
     crashed, `meta.json` asking the encoder for its name);
+  - the end of a ride (`FinishRideTest`, as the iOS app's simulator harness): part of the
+    sample ride through the engine, then the Recorder's own end-of-ride steps: meta.json's
+    `inferred` (the model's hash, the trajectory), the `.psf1.gz` record by record, the ride
+    made from them and what sharing it sends, its statistics pending upload when it ends
+    with sharing on, and gone when it's deleted;
   - the Measure screen's tabs (and a trip override) and idle screen, the car and trip sheets,
     the consent questions, History (with rides only shared, and a ride's screen, both tabs) and
-    Settings (and Delete Shared Data) rendered from made-up beliefs and rides into
+    Settings (on a phone with a barometer, and Delete Shared Data) rendered from made-up
+    beliefs and rides into
     `app/build/screenshots/`, to look at.
 
   The first run downloads Robolectric's Android jars (about 200 MB) from Maven Central.
@@ -337,6 +351,12 @@ written so the Python pipeline reads them unchanged:
   `python -m app.compare [--causal | --exact] <out>/*.jsonl` (in `phone-sensor-fusion/`,
   after `python -m app.export`) compares features, speeds, legs and stations as for the
   iOS app.
+  With `-stats` it also writes what the app saves when a recording is stopped and shares
+  with its measurements, the Layer 1 sufficient statistics (`<out>/<id>.psf1.gz`) and the
+  smoothed trajectory (`<out>/<id>.measurement.json`), for
+  `python -m app.stats <out>/<id>.psf1.gz --trajectory <out>/<id>.measurement.json`, which
+  reads the file, reruns the filter and smoother from it alone and compares its speed with the
+  trajectory (on the made-up ride, to 0.005 m/s: the trajectory's rounding).
 - On a phone: `tools/replay-on-device [--causal | --exact] [<recording id> ...]` (the
   Android `bin/ios-sim-replay`).
 
@@ -374,7 +394,13 @@ What only a phone can tell (`crashes/` should stay empty throughout):
    level bars and spectra; the Belief tab's charts), and replay of that recording.
    Entering the car (and changing it from the Train tab), and overriding the trip from the
    trip sheet: the stops then take the override's schedule; after the ride, History's ride
-   screen shows the same stops (only those found), with the override.
-5. Uploads: with a recording, in the background, with the network off and on again.
+   screen shows the same stops (only those found), with the override. Stopping a long
+   recording: the header says "Saving…" while the ride is smoothed (how long, on that
+   phone?), then `meta.json`'s `inferred` has `model_hash` and the `trajectory`, and
+   the ride's sufficient statistics are in the app's internal storage until it's shared
+   (`adb shell run-as io.github.danielkarp.trainfusion ls files/posteriors`, on a debug build).
+5. Uploads: with a recording, in the background, with the network off and on again. Sharing
+   a ride's measurements also uploads its sufficient statistics (`posteriors/` empties); with
+   the network off, they're tried again at the next launch.
 6. Sign-in, once the backend is set up for Android (Google, email link), linking, deleting
    the account.

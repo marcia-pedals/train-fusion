@@ -14,10 +14,15 @@ import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import io.github.danielkarp.trainfusion.TrainFusionApp
 import io.github.danielkarp.trainfusion.core.recording.Ride
+import android.hardware.Sensor
+import android.hardware.SensorManager
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowSensor
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
@@ -44,7 +49,15 @@ class ScreensTest {
     }
 
     @Test
-    fun settings() = shot("settings") { SettingsScreen(ApplicationProvider.getApplicationContext<TrainFusionApp>()) }
+    fun settings() {
+        // a phone with a barometer, so that Settings has Record Barometer
+        val app = ApplicationProvider.getApplicationContext<TrainFusionApp>()
+        shadowOf(app.getSystemService(SensorManager::class.java)).addSensor(ShadowSensor.newInstance(Sensor.TYPE_PRESSURE))
+        shot("settings") { SettingsScreen(app) }
+        compose.onNodeWithText("Record Barometer").performClick()
+        compose.waitForIdle()
+        assertTrue(app.settings.recordBarometer)
+    }
 
     /** Made-up rides, written where the app keeps them: two on the phone, one only shared. */
     private fun rides(app: TrainFusionApp) {

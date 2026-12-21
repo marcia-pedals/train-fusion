@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import io.github.danielkarp.trainfusion.TrainFusionApp
 import io.github.danielkarp.trainfusion.core.backend.Api
 import io.github.danielkarp.trainfusion.core.backend.ApiError
+import io.github.danielkarp.trainfusion.core.backend.Posteriors
 import io.github.danielkarp.trainfusion.core.backend.Uploads
 import io.github.danielkarp.trainfusion.core.backend.bool
 import io.github.danielkarp.trainfusion.core.backend.number
@@ -200,7 +201,9 @@ class RideStore(private val app: TrainFusionApp) {
             app.settings.askToUpload -> Ride.Upload.UNDECIDED
             else -> Ride.Upload.DECLINED
         })
-        if (app.settings.takeShareOnce(id) || app.settings.shareMeasurements) ride = ride.copy(sharePending = true)
+        if (app.settings.takeShareOnce(id) || app.settings.shareMeasurements) {
+            ride = ride.copy(sharePending = true, posteriorPending = if (Storage.posterior(app, id).exists()) true else null)
+        }
         update(id) { ride }
         if (ride.sharePending == true) app.scope.launch { share(listOf(id)) }
         return ride
@@ -266,6 +269,7 @@ class RideStore(private val app: TrainFusionApp) {
     /** Deletes the ride from the phone: its recording and its timings. */
     fun delete(ride: Ride) {
         recordings[ride.id]?.dir?.deleteRecursively()
+        Storage.posterior(app, ride.id).delete()
         app.uploader.forget(ride.id)
         recordings = recordings - ride.id
         rides = rides.filter { it.id != ride.id }
@@ -318,34 +322,77 @@ class RideStore(private val app: TrainFusionApp) {
                 sharingNow = sharingNow + id
                 shareFailures = shareFailures - id
                 try {
+                    // first the measurements, so they're shared even if the sufficient statistics fail
                     withContext(Dispatchers.IO) {
                         app.account.api.call("PUT", "v1/measurements/$id", ride.apiBody(), Api.Auth.IF_SIGNED_IN, device = true,
                             query = if (undoDeletion) mapOf("undo_deletion" to "true") else emptyMap())
                     }
-                    update(id) { it.copy(sharedAt = System.currentTimeMillis() / 1000.0, sharePending = null, measurementsDeletionRequested = null) }
+                    val hasPosterior = Storage.posterior(app, id).exists()
+                    update(id) {
+                        it.copy(
+                            sharedAt = System.currentTimeMillis() / 1000.0, sharePending = null, measurementsDeletionRequested = null,
+                            posteriorPending = if (hasPosterior && it.posteriorBlob == null) true else it.posteriorPending,
+                        )
+                    }
                 } catch (e: ApiError) {
                     if (e.code == "deletion_pending") {
                         // waiting to be deleted: not shared again unless asked for
                         update(id) { it.copy(sharePending = null, sharedAt = null, measurementsDeletionRequested = true) }
-                    } else {
-                        // left pending (if it was): tried again when the app is next opened
-                        shareMessage = "Couldn't share: ${e.message}"
-                        shareFailures = shareFailures + (id to shareMessage!!)
-                        return
+                        continue
                     }
+                    // left pending (if it was): tried again when the app is next opened
+                    shareMessage = "Couldn't share: ${e.message}"
+                    shareFailures = shareFailures + (id to shareMessage!!)
+                    return
                 } finally {
                     sharingNow = sharingNow - id
                 }
+                // then the sufficient statistics, if they're on the phone: if that fails, it stays
+                // pending, to try again, and what's shared stays shared
+                uploadPosterior(id)
             }
         } finally {
             sharing = false
         }
     }
 
-    /** Rides that ended with sharing on but haven't been shared yet. */
+    /**
+     * Uploads the ride's Layer 1 sufficient statistics (`.psf1.gz`) once its measurements are
+     * shared (docs/api.md: `POST /v1/measurements/{id}/posterior`, the signed PUT, then
+     * `/complete`), then deletes them from the phone. Too large, or the measurements waiting
+     * to be deleted: given up on. Any other failure: left pending, tried again when the app is
+     * next opened.
+     */
+    private suspend fun uploadPosterior(id: String) {
+        val file = Storage.posterior(app, id)
+        if (!file.exists()) {
+            update(id) { it.copy(posteriorPending = null) }
+            return
+        }
+        if (file.length() <= 0) {
+            file.delete()
+            update(id) { it.copy(posteriorPending = null) }
+            return
+        }
+        when (val result = withContext(Dispatchers.IO) { Posteriors.upload(app.account.api, id, file) }) {
+            is Posteriors.Result.Uploaded -> {
+                update(id) { it.copy(posteriorBlob = result.blob, posteriorPending = null) }
+                file.delete()
+            }
+            Posteriors.Result.GaveUp -> update(id) { it.copy(posteriorPending = null) }
+            is Posteriors.Result.Failed -> {}  // still pending
+        }
+    }
+
+    /**
+     * Rides that ended with sharing on but haven't been shared yet, and shared rides whose
+     * sufficient statistics haven't finished uploading.
+     */
     suspend fun sharePendingMeasurements() {
-        if (!app.settings.shareMeasurements) return
-        share(rides.filter { it.sharePending == true && it.sharedAt == null }.map { it.id })
+        if (app.settings.shareMeasurements) share(rides.filter { it.sharePending == true && it.sharedAt == null }.map { it.id })
+        for (ride in rides) {
+            if (ride.sharedAt != null && ride.measurementsDeletionRequested != true && ride.posteriorPending == true) uploadPosterior(ride.id)
+        }
     }
 
     /**
@@ -437,9 +484,12 @@ class RideStore(private val app: TrainFusionApp) {
                 if (ride.id in sharingNow) return@map ride
                 // not listed: never shared, or deleted by the developers
                 val s = server[ride.id]
+                val blob = s?.body?.string("posterior_blob")  // its sufficient statistics arrived
                 ride.copy(
                     measurementsDeletionRequested = if (s?.marked == true) true else null,
                     sharedAt = s?.let { if (it.marked) null else it.body.number("shared_at_unix_s") ?: ride.sharedAt ?: now },
+                    posteriorBlob = blob ?: ride.posteriorBlob,
+                    posteriorPending = if (blob != null) null else ride.posteriorPending,
                 )
             }
 
