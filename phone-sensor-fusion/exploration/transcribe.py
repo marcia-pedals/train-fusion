@@ -10,7 +10,8 @@ Needs the model file (1.6 GB), once:
     curl -L --create-dirs -o ~/data/train-fusion/whisper/ggml-large-v3-turbo.bin \\
         https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
 
-    python -m exploration.transcribe
+    python -m exploration.transcribe                   # every recording without a transcript
+    python -m exploration.transcribe <recording-id> ...  # only these (each takes minutes on a CPU)
 
 Each 30 s window is decoded on its own (`-mc 0`). By default whisper.cpp prompts each
 window with the text of the previous one, and on hours of train noise that locks it into
@@ -27,10 +28,12 @@ from common import paths
 from common.recording import load_all
 
 
-def main():
+def main(only=()):
     model = paths.whisper("ggml-large-v3-turbo.bin")
     assert model.exists(), f"download the model first (see this file's docstring): {model}"
     for rec in load_all():
+        if only and rec.id not in only:
+            continue
         if paths.whisper(f"{rec.id}.csv").exists():
             continue  # delete the csv to redo one
         wav = paths.whisper(f"{rec.id}.16k.wav")
@@ -44,4 +47,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    main(sys.argv[1:])
