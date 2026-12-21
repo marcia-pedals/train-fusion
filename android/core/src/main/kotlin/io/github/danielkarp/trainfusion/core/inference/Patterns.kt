@@ -150,6 +150,32 @@ class Schedule(
     @Serializable class Change(val service: String, val added: Boolean)  // a calendar_dates row
 
     /**
+     * The service day of `unix` (the local date, less a day before the cutoff, 03:00): the
+     * services running that day, and its GTFS time 0 (Unix s: local noon less 12 h).
+     */
+    private fun serviceDay(unix: Double, model: Model): Pair<Set<String>, Double> {
+        val seconds = floor(unix)
+        val local = Instant.ofEpochSecond(seconds.toLong(), ((unix - seconds) * 1e9).toLong()).atZone(ZONE)
+        var noon = ZonedDateTime.of(local.toLocalDate(), LocalTime.NOON, ZONE)
+        if (local.hour < model.patterns.getValue("SERVICE_DAY_CUTOFF_HOURS").toInt()) noon = noon.minusDays(1)
+        val day = "%04d-%02d-%02d".format(noon.year, noon.monthValue, noon.dayOfMonth)
+        val weekday = noon.dayOfWeek.value - 1  // Monday 0
+        val active = calendar.filter { it.days[weekday] && it.start <= day && day <= it.end }.map { it.service }.toMutableSet()
+        for (e in calendar_dates[day] ?: emptyList()) if (e.added) active.add(e.service) else active.remove(e.service)
+        return active to noon.toEpochSecond() - 12.0 * 3600
+    }
+
+    /**
+     * The trip named `name` running on the service day of `unix`: its stations (indices into
+     * the track's) and when it is scheduled to leave each (Unix s); null if none is.
+     */
+    fun trip(named: String, unix: Double, model: Model): Pair<List<Int>, List<Double>>? {
+        val (active, origin) = serviceDay(unix, model)
+        val trip = trips.firstOrNull { it.name == named && it.service in active } ?: return null
+        return trip.stops to trip.times.map { origin + it }
+    }
+
+    /**
      * The timetable for a ride starting at `unix`. Its stop patterns are model/patterns.py's
      * (from_zip): the trips running that service day within the buffer either side, grouped by
      * the stations they serve, each group's prior its share of those trips (all together
@@ -159,18 +185,8 @@ class Schedule(
     fun timetable(unix: Double, model: Model): RideTimetable {
         val c = model.patterns
         val n = model.track.stations.size
-        // the service day: the local date, less a day before the cutoff (03:00)
-        val seconds = floor(unix)
-        val local = Instant.ofEpochSecond(seconds.toLong(), ((unix - seconds) * 1e9).toLong()).atZone(ZONE)
-        var noon = ZonedDateTime.of(local.toLocalDate(), LocalTime.NOON, ZONE)
-        if (local.hour < c.getValue("SERVICE_DAY_CUTOFF_HOURS").toInt()) noon = noon.minusDays(1)
-        val day = "%04d-%02d-%02d".format(noon.year, noon.monthValue, noon.dayOfMonth)
-        val weekday = noon.dayOfWeek.value - 1  // Monday 0
-        val origin = noon.toEpochSecond() - 12.0 * 3600  // GTFS time 0: local noon less 12 h
+        val (active, origin) = serviceDay(unix, model)
         val t = unix - origin
-
-        val active = calendar.filter { it.days[weekday] && it.start <= day && day <= it.end }.map { it.service }.toMutableSet()
-        for (e in calendar_dates[day] ?: emptyList()) if (e.added) active.add(e.service) else active.remove(e.service)
 
         // per pattern (stations, direction), in the order first seen: its trips, and theirs per route
         class Group(val stops: List<Int>, val direction: Int) {

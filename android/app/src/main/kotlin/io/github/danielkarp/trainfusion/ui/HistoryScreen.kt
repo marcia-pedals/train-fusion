@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -30,6 +32,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,8 +59,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.danielkarp.trainfusion.TrainFusionApp
+import io.github.danielkarp.trainfusion.core.inference.Belief
 import io.github.danielkarp.trainfusion.core.recording.RecordingID
 import io.github.danielkarp.trainfusion.core.recording.Ride
+import io.github.danielkarp.trainfusion.core.recording.RideInfo
 import io.github.danielkarp.trainfusion.core.recording.formatBytes
 import io.github.danielkarp.trainfusion.platform.BackendConfig
 import io.github.danielkarp.trainfusion.store.Recording
@@ -66,13 +73,15 @@ import kotlinx.coroutines.launch
 import java.text.DateFormatSymbols
 import java.text.SimpleDateFormat
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
  * The rides on the phone, newest first, then the rides that aren't on the phone any more but
  * still have something shared (`RideStore.elsewhere`), to unshare one by one. Each row: the
- * ride, its date, length and size, and whether its Train Measurements and full recording are
- * shared. Tap a row for the ride (play back, share or unshare either, delete).
+ * day and the ride, its time and size, and whether its Train Measurements and full recording
+ * are shared. Tap a row for the ride: its stops (and play back), and in Settings sharing or
+ * unsharing either, and deleting.
  *
  * What's shared is kept on the phone and brought up to date with the server when History
  * appears, when it's pulled down, and when the app comes to the front
@@ -125,7 +134,7 @@ fun HistoryScreen(
         BackHandler { open = null }
         val ride = store.ride(id)
         RideDetail(
-            app, id, uploadState = uploader.states[id],
+            app, id, initialTab = if (args.rideSettings) RideTab.SETTINGS else RideTab.TRIP, uploadState = uploader.states[id],
             replayProblem = replayProblem(store, id),
             isPlaying = playing == id, isRecording = isRecording,
             onBack = { open = null },
@@ -252,40 +261,77 @@ private fun activity(name: String, status: ShareStatus): Pair<String, Color>? = 
     else -> null
 }
 
-private val rowDateFormat: SimpleDateFormat
-    get() = SimpleDateFormat("MMM d h:mma", Locale.getDefault()).apply {  // Jan 5 9:05am
+private val timeFormat: SimpleDateFormat
+    get() = SimpleDateFormat("h:mm a", Locale.getDefault()).apply {  // 9:05 am
         dateFormatSymbols = DateFormatSymbols(Locale.getDefault()).apply { amPmStrings = arrayOf("am", "pm") }
     }
 
-/** 12:34, or 1:02:03; null if it wasn't stopped properly. */
-private fun duration(ride: Ride): String? {
-    val started = ride.started ?: return null
-    val ended = ride.ended ?: return null
-    if (!ride.stoppedProperly) return null
-    val s = (ended - started).roundToLong()
-    return if (s >= 3600) String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) else String.format(Locale.US, "%d:%02d", s / 60, s % 60)
-}
+/** The ride's start time (9:05 am), or its id. */
+private fun timeText(ride: Ride): String = RecordingID.date(ride.id)?.let { timeFormat.format(it) } ?: ride.id
 
-/** Date · length · size (while the recording is on the phone), for the row. */
+/** The day, as the phone writes it (Jan 5), then where the model heard the ride start and end. */
+internal val Ride.title: String
+    get() = title { SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "MMMd"), Locale.getDefault()).format(it) }
+
+/** Time · size (while the recording is on the phone), for the row (the date is in the title). */
 private fun summary(ride: Ride, recording: Recording?): String {
-    val parts = ArrayList<String>()
-    parts.add(RecordingID.date(ride.id)?.let { rowDateFormat.format(it) } ?: ride.id)
-    val d = duration(ride)
-    if (d != null) parts.add(d) else if (recording != null) parts.add("not stopped properly")
+    val parts = arrayListOf(timeText(ride))
+    if (recording != null && !ride.stoppedProperly) parts.add("not stopped properly")
     if (recording != null && !ride.isSample) parts.add(formatBytes(recording.bytes))  // nothing when it isn't on the phone
     return parts.joinToString(" · ")
 }
 
-private fun trainText(ride: Ride): String? =
-    ride.train?.let { "Trip ${it.trip} · Car ${it.car}" + if (it.position == "unspecified") "" else " · ${it.position}" }
+/** The car and where in it, for the ride's header; null with no car (the trip is in the stops table). */
+private fun trainText(ride: Ride): String? {
+    val t = ride.train ?: return null
+    val car = t.car ?: return null
+    return listOfNotNull(car.toString(), t.position.takeIf { it != "unspecified" }?.replaceFirstChar { it.uppercase() },
+        RideInfo.End.of(t.end)?.label).joinToString(" · ")
+}
+
+/**
+ * The Measure tab's stops table, from what the ride kept of the final belief: only the stops
+ * the model found, each with its own scheduled departure as saved (the override's, if there
+ * was one); the trip typed in, if any, in place of the inferred one, and not a button: it can't
+ * be changed here.
+ */
+@Composable
+private fun RideStops(ride: Ride, modifier: Modifier) {
+    val dayStart = RecordingID.date(ride.id)?.time
+    val start = ride.started?.let { (it * 1000).roundToLong() } ?: dayStart
+    val origin = ride.started ?: dayStart?.let { it / 1000.0 } ?: 0.0
+    fun second(unix: Double) = (unix - origin).roundToInt()
+    val log = ride.stops.mapNotNull { stop ->
+        // (older recordings have no stopped_uptime_s: from the doors)
+        val stood = stop.firstStationary ?: stop.doorsOpened ?: stop.doorsClosed ?: return@mapNotNull null
+        Belief.Stop(at = second(stood), stood = second(stood), opened = stop.doorsOpened?.let(::second),
+            closed = stop.doorsClosed?.let(::second), station = stop.station, left = stop.lastStationary?.let(::second))
+    }
+    StopsCard(
+        log, ride.stationConfidence ?: 0.0, second = ride.ended?.let(::second) ?: log.lastOrNull()?.stood ?: 0,
+        trip = ride.inferredTrip?.trip ?: Belief.Trip.Missing,
+        schedule = ride.stops.mapNotNull { s -> s.station?.let { st -> s.scheduledDeparture?.let { Belief.Scheduled(st, it) } } },
+        start = start, modifier = modifier, observedOnly = true, tripOverride = ride.train?.trip,
+    )
+}
 
 // MARK: one ride
 
+/** The ride screen's tabs. */
+enum class RideTab(val title: String) { TRIP("Trip"), SETTINGS("Settings") }
+
+/**
+ * One ride: over everything one line, its time and car (if typed in, with where in it), then
+ * two tabs, opening on Trip whenever a ride is opened. Trip: Play back while the recording is
+ * on the phone, then the stops. Settings: sharing, then the phone's data (deleting the
+ * recording, or the whole ride).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RideDetail(
     app: TrainFusionApp,
     id: String,
+    initialTab: RideTab,
     uploadState: Uploader.State?,
     replayProblem: String?,
     isPlaying: Boolean,
@@ -304,6 +350,8 @@ private fun RideDetail(
     val scope = rememberCoroutineScope()
     val ride = store.anyRide(id) ?: return  // gone (deleted, or nothing of it shared any more): on its way back to the list
     val recording = store.recordings[id]
+    /** Trip whenever a ride is opened. */
+    var tab by rememberSaveable(id) { mutableStateOf(initialTab) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmDeleteRecording by remember { mutableStateOf(false) }
     var confirmUnshare by remember { mutableStateOf<RideStore.Shared?>(null) }
@@ -311,48 +359,63 @@ private fun RideDetail(
     var mustStopRecording by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize().background(Palette.groupedBackground).statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(Palette.background).statusBarsPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FormTopBar(ride.title, back = "History", onBack = onBack)
-        PullToRefreshBox(refreshing, onRefresh = {
-            scope.launch { refreshing = true; try { store.syncSharing() } finally { refreshing = false } }
-        }, modifier = Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-                FormSection(null) {
-                    val date = RecordingID.date(ride.id)?.let {
-                        SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEMMMdjmm"), Locale.getDefault()).format(it)
-                    } ?: ride.id
-                    FormValueRow("Date", date)
-                    val d = duration(ride)
-                    if (d != null || recording != null) { FormDivider(); FormValueRow("Duration", d ?: "not stopped properly") }
-                    trainText(ride)?.let { FormDivider(); FormValueRow("Train", it) }
+        // one line over both tabs: time · the car (the date is in the title)
+        val header = buildList {
+            add(timeText(ride))
+            if (recording != null && !ride.stoppedProperly) add("not stopped properly")
+            trainText(ride)?.let { add("Car $it") }
+        }.joinToString(" · ")
+        FitText(header, 15.sp, Modifier.fillMaxWidth().padding(horizontal = 16.dp), minScale = 0.7f, color = Palette.secondary,
+            style = TextStyle(fontFeatureSettings = "tnum"))
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            val all = RideTab.entries
+            all.forEachIndexed { i, t ->
+                SegmentedButton(selected = tab == t, onClick = { tab = t }, shape = SegmentedButtonDefaults.itemShape(i, all.size), icon = {}) {
+                    Text(t.title, maxLines = 1, fontSize = 13.sp)
                 }
+            }
+        }
+        when (tab) {
+            RideTab.TRIP -> Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (recording != null) {  // only while there's something to play
-                    FormSection(null, footer = if (!isPlaying) replayProblem else null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (isPlaying) {
-                            IconButtonRow("Stop playback", Icons.Filled.Stop, enabled = true, onClick = onStopPlayback)
+                            BorderedButton("Stop playback", Icons.Filled.Stop, enabled = true, onClick = onStopPlayback)
                         } else {
-                            IconButtonRow("Play back", Icons.Filled.PlayArrow, enabled = replayProblem == null) {
+                            BorderedButton("Play back", Icons.Filled.PlayArrow, enabled = replayProblem == null) {
                                 if (isRecording) mustStopRecording = true else onReplay()
                             }
+                            replayProblem?.let { Text(it, fontSize = 13.sp, color = Palette.secondary) }
                         }
                     }
                 }
-                // freeing space (the ride stays) apart from deleting the ride (at the bottom)
-                if (onDeleteRecording != null && recording != null) {
-                    FormSection("Phone Data") {
-                        FormButtonRow("Delete Full Recording (${formatBytes(recording.bytes)})", destructive = true,
-                            detail = "Keeps the ride in History") { confirmDeleteRecording = true }
+                RideStops(ride, Modifier.weight(1f))
+            }
+            RideTab.SETTINGS -> PullToRefreshBox(refreshing, onRefresh = {
+                scope.launch { refreshing = true; try { store.syncSharing() } finally { refreshing = false } }
+            }, modifier = Modifier.fillMaxWidth().weight(1f).background(Palette.groupedBackground)) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 24.dp)) {
+                    if (!ride.isSample) {  // (made up: never shared)
+                        FormSection("Sharing") {
+                            SharingRow(RideStore.Shared.MEASUREMENTS, store.measurementsStatus(ride), onShareMeasurements) { confirmUnshare = it }
+                            FormDivider()
+                            SharingRow(RideStore.Shared.RECORDING, store.recordingStatus(ride, uploadState), onShareRecording) { confirmUnshare = it }
+                        }
                     }
-                }
-                if (!ride.isSample) {  // (made up: never shared)
-                    FormSection("Sharing") {
-                        SharingRow(RideStore.Shared.MEASUREMENTS, store.measurementsStatus(ride), onShareMeasurements) { confirmUnshare = it }
-                        FormDivider()
-                        SharingRow(RideStore.Shared.RECORDING, store.recordingStatus(ride, uploadState), onShareRecording) { confirmUnshare = it }
+                    // freeing space (the ride stays), then deleting the whole ride
+                    val deletable = if (onDeleteRecording != null) recording else null
+                    if (deletable != null || onDelete != null) {
+                        FormSection("Phone Data") {
+                            if (deletable != null) {
+                                FormButtonRow("Delete Full Recording (${formatBytes(deletable.bytes)})", destructive = true,
+                                    detail = "Keeps the ride in History") { confirmDeleteRecording = true }
+                            }
+                            if (deletable != null && onDelete != null) FormDivider()
+                            if (onDelete != null) FormButtonRow("Delete Ride", destructive = true) { confirmDelete = true }
+                        }
                     }
-                }
-                if (onDelete != null) {
-                    FormSection(null) { FormButtonRow("Delete Ride", destructive = true, centered = true) { confirmDelete = true } }
                 }
             }
         }
@@ -377,12 +440,15 @@ private fun RideDetail(
     }
 }
 
+/** A button the width of the screen, outlined in a tint of its colour (iOS's bordered button). */
 @Composable
-private fun IconButtonRow(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean, onClick: () -> Unit) {
+private fun BorderedButton(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean, onClick: () -> Unit) {
     val color = if (enabled) Palette.blue else Palette.blue.copy(alpha = 0.4f)
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(icon, null, tint = color, modifier = Modifier.size(20.dp))
+    FilledTonalButton(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth(),
+        colors = ButtonDefaults.filledTonalButtonColors(containerColor = Palette.blue.copy(alpha = 0.12f),
+            disabledContainerColor = Palette.gray5)) {
+        Icon(icon, null, tint = color, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
         Text(text, color = color)
     }
 }

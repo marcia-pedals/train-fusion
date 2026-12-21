@@ -112,11 +112,14 @@ data class LaunchArgs(
     val askUpload: Boolean = false,
     val askShare: Boolean = false,
     val editRide: Boolean = false,
-    val ride: String? = null,  // trip,car,position
+    val ride: String? = null,  // car,position,end
+    val trip: String? = null,  // the trip override
+    val editTrip: Boolean = false,  // the trip sheet open (StopsCard)
     val beliefTab: BeliefTab = BeliefTab.TRIP,  // the Measure screen's tab, for screenshots
     val account: Boolean = false,
     val record: Boolean = false,  // starts recording
     val openRide: Boolean = false,  // History: the newest ride's screen
+    val rideSettings: Boolean = false,  // History: a ride's screen opens on Settings
     val elsewhere: Boolean = false,  // History: "Shared, not on this phone" open, and its newest ride's screen
 )
 
@@ -234,6 +237,9 @@ private fun TrackScreen(app: TrainFusionApp, args: LaunchArgs, sample: Recording
     val replay = app.replay
     val units = Units(app.settings.metricUnits)
     var editingRide by remember { mutableStateOf(args.editRide) }
+    /** The trip override while replaying (not saved: only a recording in progress keeps one). */
+    var replayTrip by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(replay.recording?.id) { replayTrip = null }
     /** Asking about sharing Train Measurements, once the first recording has started. */
     var askingShare by remember { mutableStateOf(args.askShare) }
 
@@ -259,11 +265,15 @@ private fun TrackScreen(app: TrainFusionApp, args: LaunchArgs, sample: Recording
     }
 
     LaunchedEffect(Unit) {
-        // for screenshots from a computer: --es ride <trip>,<car>,<position>, --ez record true (starts recording)
+        // for screenshots from a computer: --es ride <car>,<position>,<end>, --es trip <trip> (the
+        // override), --ez record true (starts recording); and --ez edittrip true (StopsCard)
         val parts = args.ride?.split(",")
-        if (parts != null && parts.size == 3 && RideInfo.problem(parts[0], parts[1]) == null) {
-            RideInfo.Position.entries.firstOrNull { it.raw == parts[2] }?.let { recorder.setRide(RideInfo(parts[0].toInt(), parts[1].toInt(), it)) }
+        if (parts != null && parts.size == 3 && RideInfo.carProblem(parts[0]) == null) {
+            val position = RideInfo.Position.entries.firstOrNull { it.raw == parts[1] }
+            val end = RideInfo.End.of(parts[2])
+            if (position != null && end != null) recorder.setRide(RideInfo(car = parts[0].toInt(), position = position, end = end))
         }
+        args.trip?.takeIf { RideInfo.tripProblem(it) == null }?.let { recorder.setRide((recorder.ride ?: RideInfo()).copy(trip = it.toInt())) }
         if (args.record && !recorder.isRecording) record()
     }
 
@@ -298,12 +308,16 @@ private fun TrackScreen(app: TrainFusionApp, args: LaunchArgs, sample: Recording
                 if (replay.recording != null) {
                     BeliefView(replay.store.belief, replay.recording?.started?.time, replay.store.message,
                         "Loading the recording…", units, replay.store.dial, args.beliefTab,
-                        app.settings.rawSpectra, { app.settings.rawSpectra = it }, Modifier.weight(1f))
+                        app.settings.rawSpectra, { app.settings.rawSpectra = it }, Modifier.weight(1f),
+                        tripOverride = replayTrip, onSetTrip = { replayTrip = it }, editingTrip = args.editTrip)
                 } else {
-                    TrainRow(recorder.ride, onClick = { editingRide = true })
+                    if (recorder.ride?.car == null) CarButton(onClick = { editingRide = true })
                     BeliefView(recorder.inference.belief, recorder.startedAt, recorder.inference.message, "Listening…", units,
                         recorder.inference.dial, args.beliefTab,
-                        app.settings.rawSpectra, { app.settings.rawSpectra = it }, Modifier.weight(1f))
+                        app.settings.rawSpectra, { app.settings.rawSpectra = it }, Modifier.weight(1f),
+                        ride = recorder.ride, onEditRide = { editingRide = true },
+                        tripOverride = recorder.ride?.trip, onSetTrip = { trip -> recorder.setRide((recorder.ride ?: RideInfo()).copy(trip = trip)) },
+                        editingTrip = args.editTrip)
                     recorder.live.audio.error?.let { Text(it, fontSize = 13.sp, color = Palette.red) }
                 }
                 recorder.error?.let { Text(it, fontSize = 13.sp, color = Palette.red, textAlign = TextAlign.Center) }
@@ -365,22 +379,14 @@ private fun PermissionBanner(icon: ImageVector, text: String) {
 }
 
 /**
- * The first row while recording: the train this is (typed in), tap to enter or edit. Blue,
- * like a button, until it's filled in; plain text after (still tappable).
+ * The first row while recording, until a car is saved: tap to enter it. After that the Train
+ * tab shows it, with a way back here.
  */
 @Composable
-private fun TrainRow(ride: RideInfo?, onClick: () -> Unit) {
+private fun CarButton(onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.card).clickable(onClick = onClick)
         .padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Icon(Icons.Outlined.Tram, null, tint = if (ride == null) Palette.blue else Palette.secondary, modifier = Modifier.size(20.dp))
-        Box(Modifier.weight(1f)) {
-            if (ride != null) {
-                FitText("Trip ${ride.trip} · Car ${ride.car}" + if (ride.position == RideInfo.Position.UNSPECIFIED) "" else " · ${ride.position.raw}",
-                    15.sp, minScale = 0.7f, style = TextStyle(fontFeatureSettings = "tnum"))
-            } else {
-                FitText("Enter trip and car number", 15.sp, minScale = 0.7f, color = Palette.blue)
-            }
-        }
+        Text("Enter car number", fontSize = 15.sp, color = Palette.blue, maxLines = 1, modifier = Modifier.weight(1f))
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Palette.tertiary, modifier = Modifier.size(20.dp))
     }
 }
@@ -452,56 +458,74 @@ private fun ReplayHeader(app: TrainFusionApp, recording: Recording) {
     }
 }
 
-/** Trip number, car number and where in the car. Save refuses bad numbers; Clear forgets what was saved. */
+/**
+ * Car number and where in the car. Save refuses a bad number; Clear forgets what was saved.
+ * (The trip override, set in the trip sheet, is kept as it is.)
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RideSheet(ride: RideInfo?, onSave: (RideInfo?) -> Unit, onDismiss: () -> Unit) {
-    var trip by remember { mutableStateOf(ride?.trip?.toString() ?: "") }
-    var car by remember { mutableStateOf(ride?.car?.toString() ?: "") }
-    var position by remember { mutableStateOf(ride?.position ?: RideInfo.Position.UNSPECIFIED) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    val tripFocus = remember { FocusRequester() }
-    val carFocus = remember { FocusRequester() }
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = Palette.background) {
+        RideSheetContent(ride, onSave, onDismiss)
+    }
+}
+
+/** The car sheet's content (apart from the sheet, for screenshots). */
+@Composable
+internal fun RideSheetContent(saved: RideInfo?, onSave: (RideInfo?) -> Unit, onDismiss: () -> Unit) {
+    var car by remember { mutableStateOf(saved?.car?.toString() ?: "") }
+    var position by remember { mutableStateOf(saved?.position ?: RideInfo.Position.UNSPECIFIED) }
+    var end by remember { mutableStateOf(saved?.end ?: RideInfo.End.UNSPECIFIED) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val carFocus = remember { FocusRequester() }
     fun save() {
-        val t = trip.trim()
         val c = car.trim()
-        problem = RideInfo.problem(t, c)
+        problem = RideInfo.carProblem(c)
         if (problem == null) {
-            onSave(RideInfo(t.toInt(), c.toInt(), position))
+            onSave(RideInfo(saved?.trip, c.toInt(), position, end))
             onDismiss()
         }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = Palette.background) {
-        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 16.dp).navigationBarsPadding().imePadding(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onDismiss) { Text("Cancel") }
-                Text("This train", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
-                TextButton(onClick = { save() }) { Text("Save", fontWeight = FontWeight.SemiBold) }
+    Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 16.dp).navigationBarsPadding().imePadding(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+            Text("This car", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+            TextButton(onClick = { save() }) { Text("Save", fontWeight = FontWeight.SemiBold) }
+        }
+        OutlinedTextField(car, { car = it }, label = { Text("Car number") }, placeholder = { Text("312") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth().focusRequester(carFocus))
+        problem?.let { Text(it, color = Palette.red, fontSize = 13.sp) }
+        Text("Level", fontSize = 13.sp, color = Palette.secondary)
+        Segments(RideInfo.Position.entries, position, { position = it }) {
+            if (it == RideInfo.Position.UNSPECIFIED) "Unset" else it.raw.replaceFirstChar { c -> c.uppercase() }
+        }
+        Text("Side", fontSize = 13.sp, color = Palette.secondary)
+        // (shorter than End.label: "Northern side" doesn't fit a segment)
+        Segments(RideInfo.End.entries, end, { end = it }) {
+            when (it) {
+                RideInfo.End.UNSPECIFIED -> "Unset"
+                RideInfo.End.NORTH -> "North"
+                RideInfo.End.MIDDLE -> "Middle"
+                RideInfo.End.SOUTH -> "South"
             }
-            OutlinedTextField(trip, { new ->
-                val old = trip
-                trip = new
-                // a full trip number moves on to the car
-                if (new.length == 3 && old.length == 2) carFocus.requestFocus()
-            }, label = { Text("Trip number") }, placeholder = { Text("123") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth().focusRequester(tripFocus))
-            OutlinedTextField(car, { car = it }, label = { Text("Car number") }, placeholder = { Text("312") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth().focusRequester(carFocus))
-            problem?.let { Text(it, color = Palette.red, fontSize = 13.sp) }
-            Text("Where in the car", fontSize = 13.sp, color = Palette.secondary)
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                val all = RideInfo.Position.entries
-                all.forEachIndexed { i, p ->
-                    SegmentedButton(selected = position == p, onClick = { position = p }, shape = SegmentedButtonDefaults.itemShape(i, all.size), icon = {}) {
-                        Text(if (p == RideInfo.Position.UNSPECIFIED) "Unset" else p.raw.replaceFirstChar { it.uppercase() }, maxLines = 1, fontSize = 13.sp)
-                    }
-                }
-            }
-            if (ride != null) {
-                TextButton(onClick = { onSave(null); onDismiss() }, modifier = Modifier.fillMaxWidth()) { Text("Clear", color = Palette.red) }
+        }
+        if (saved?.car != null) {
+            TextButton(onClick = { onSave(RideInfo(trip = saved.trip)); onDismiss() }, modifier = Modifier.fillMaxWidth()) { Text("Clear", color = Palette.red) }
+        }
+    }
+    LaunchedEffect(Unit) { if (car.isEmpty()) runCatching { carFocus.requestFocus() } }
+}
+
+/** A choice of one of `all`, as segments. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun <T> Segments(all: List<T>, selected: T, onSelect: (T) -> Unit, label: (T) -> String) {
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        all.forEachIndexed { i, x ->
+            SegmentedButton(selected = selected == x, onClick = { onSelect(x) }, shape = SegmentedButtonDefaults.itemShape(i, all.size), icon = {}) {
+                Text(label(x), maxLines = 1, fontSize = 13.sp)
             }
         }
     }
-    LaunchedEffect(Unit) { if (trip.isEmpty()) runCatching { tripFocus.requestFocus() } }
 }

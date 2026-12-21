@@ -49,7 +49,7 @@ class BackendClientTest {
         assumeTrue("set TRAIN_FUSION_TEST_BACKEND to a fake backend's URL", base != null)
 
         // measurements, without an account
-        val ride = Ride(id(), started = 1.0, ended = 2.0, appVersion = "test", stops = listOf(Ride.Stop("Example", 1.5)))
+        val ride = Ride(id(), started = 1.0, ended = 2.0, appVersion = "test", stops = listOf(Ride.Stop("Example", doorsOpened = 1.5)))
         api.call("PUT", "v1/measurements/${ride.id}", ride.apiBody(), Api.Auth.IF_SIGNED_IN, device = true)
         api.call("PUT", "v1/measurements/${ride.id}", ride.apiBody(), Api.Auth.IF_SIGNED_IN, device = true)  // replaced
         val listed = api.call("GET", "v1/measurements", device = true)["measurements"]!!.jsonArray.map { it as JsonObject }

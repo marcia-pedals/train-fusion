@@ -66,7 +66,8 @@ class RecorderTest {
         Robolectric.buildService(RecordingService::class.java, started).create().startCommand(0, 1)
 
         Thread.sleep(2500)
-        recorder.setRide(io.github.danielkarp.trainfusion.core.recording.RideInfo(123, 312, io.github.danielkarp.trainfusion.core.recording.RideInfo.Position.UPPER))
+        recorder.setRide(io.github.danielkarp.trainfusion.core.recording.RideInfo(car = 312, position = io.github.danielkarp.trainfusion.core.recording.RideInfo.Position.UPPER,
+            end = io.github.danielkarp.trainfusion.core.recording.RideInfo.End.SOUTH))
         runBlocking { recorder.stop() }
         shadowOf(Looper.getMainLooper()).idle()
 
@@ -85,7 +86,7 @@ class RecorderTest {
         // the ride, and the question about uploading it
         val ride = app.store.ride(id)!!
         assertTrue(ride.stoppedProperly)
-        assertEquals(Ride.Train(123, 312, "upper"), ride.train)
+        assertEquals(Ride.Train(null, 312, "upper", "south"), ride.train)
         assertEquals(Ride.Upload.UNDECIDED, ride.upload)
         assertEquals(id, app.consent?.rideID)
 

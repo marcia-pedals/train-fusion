@@ -85,17 +85,23 @@ class RecordingFormatTest {
 
     @Test
     fun rideInfoProblems() {
-        assertNull(RideInfo.problem("123", "312"))
-        assertNull(RideInfo.problem("901", "3012"))
-        assertNull(RideInfo.problem("401", "312"))  // limited
-        assertNull(RideInfo.problem("502", "312"))  // express
-        assertNull(RideInfo.problem("601", "312"))  // weekend local
-        assertNotNull(RideInfo.problem("805", "312"))  // South County: outside the project
-        assertNotNull(RideInfo.problem("223", "312"))
-        assertNotNull(RideInfo.problem("312", "312"))  // a car number in the trip's place
-        assertNotNull(RideInfo.problem("12", "312"))
-        assertNotNull(RideInfo.problem("123", "412"))
-        assertNotNull(RideInfo.problem("１２３", "312"))  // not ASCII digits
+        assertNull(RideInfo.tripProblem("123"))
+        assertNull(RideInfo.tripProblem("901"))
+        assertNull(RideInfo.tripProblem("401"))  // limited
+        assertNull(RideInfo.tripProblem("502"))  // express
+        assertNull(RideInfo.tripProblem("601"))  // weekend local
+        assertNull(RideInfo.tripProblem("312"))  // as the iOS app allows
+        assertNotNull(RideInfo.tripProblem("805"))  // South County: outside the project
+        assertNotNull(RideInfo.tripProblem("223"))
+        assertNotNull(RideInfo.tripProblem("12"))
+        assertNotNull(RideInfo.tripProblem("１２３"))  // not ASCII digits
+        assertNull(RideInfo.carProblem("312"))
+        assertNull(RideInfo.carProblem("3012"))
+        assertNotNull(RideInfo.carProblem("412"))
+        assertNotNull(RideInfo.carProblem("31"))
+        // nothing set is no ride
+        assertNull(RideInfo().orNull)
+        assertEquals(RideInfo(trip = 123), RideInfo(trip = 123).orNull)
     }
 
     @Test
@@ -109,31 +115,42 @@ class RecordingFormatTest {
         )
         File(dir, "meta.json").writeText(
             """{"started_uptime_s": 100.0, "started_unix_s": 1000.0, "ended_uptime_s": 700.0, "complete": true,
-               "app_version": "0.1 (1)", "ride": {"trip_number": 123, "car_number": 312, "car_position": "upper"},
+               "app_version": "0.1 (1)", "ride": {"trip_number": null, "car_number": 312, "car_position": "upper", "car_end": "north"},
                "inferred": {"direction": "southbound", "station_confidence": 0.95, "stops": [
-                 {"station": "Example", "doors_opened_uptime_s": 200.0, "doors_closed_uptime_s": 230.0},
-                 {"station": "Other", "doors_opened_uptime_s": 400.0, "doors_closed_uptime_s": null}]}}""",
+                 {"station": "Example", "stopped_uptime_s": 195.0, "left_uptime_s": 235.0, "doors_opened_uptime_s": 200.0,
+                  "doors_closed_uptime_s": 230.0, "scheduled_departure_unix_s": 1130.0},
+                 {"station": "Other", "doors_opened_uptime_s": 400.0, "doors_closed_uptime_s": null}],
+               "trip": {"status": "found", "name": "101"}}}""",
         )
         val ride = Ride.read(dir, "20000102T030405Z")
         assertEquals(1000.25, ride.started!!, 1e-9)  // 100 + (1002 + 0.25 - 102)
         assertEquals(1600.25, ride.ended!!, 1e-9)
         assertTrue(ride.stoppedProperly)
-        assertEquals(Ride.Train(123, 312, "upper"), ride.train)
-        assertEquals(1100.25, ride.stops[0].doorsOpened, 1e-9)
+        assertEquals(Ride.Train(null, 312, "upper", "north"), ride.train)
+        assertEquals(1095.25, ride.stops[0].firstStationary!!, 1e-9)
+        assertEquals(1135.25, ride.stops[0].lastStationary!!, 1e-9)
+        assertEquals(1100.25, ride.stops[0].doorsOpened!!, 1e-9)
+        assertEquals(1130.0, ride.stops[0].scheduledDeparture!!, 1e-9)  // (unix already)
         assertNull(ride.stops[1].doorsClosed)
-        assertEquals("Example → Other", ride.title)
+        assertNull(ride.stops[1].firstStationary)  // (from before it was saved)
+        assertEquals(io.github.danielkarp.trainfusion.core.inference.Belief.Trip.Named("101"), ride.inferredTrip?.trip)
+        assertEquals("Example → Other", ride.place)
+        assertEquals("Jan 2 · Example → Other", ride.title { "Jan 2" })
         val body = ride.apiBody()
         assertEquals("southbound", body["direction"]!!.jsonPrimitive.content)
         assertEquals(JsonNull, body["stops"]!!.jsonArray[1].jsonObject["doors_closed_unix_s"])
         assertEquals(312, body["train"]!!.jsonObject["car_number"]!!.jsonPrimitive.content.toInt())
+        assertEquals(JsonNull, body["train"]!!.jsonObject["trip_number"])
+        assertEquals("north", body["train"]!!.jsonObject["car_end"]!!.jsonPrimitive.content)
         // and it survives rides.json
         assertEquals(listOf(ride), Ride.decodeList(Ride.encodeList(listOf(ride))))
-        assertEquals("Unknown ride", Ride("x").title)
-        assertEquals("Sample ride", Ride("x", sample = true).title)
+        assertEquals("Unknown ride", Ride("x").place)
+        assertEquals("Unknown ride", Ride("x").title { "never" })  // (an id that isn't a date: no day)
+        assertEquals("Sample ride", Ride("x", sample = true).place)
         // the short names, as History shows them
         assertEquals("San Francisco → San Jose", Ride("x", stationConfidence = 0.95,
-            stops = listOf(Ride.Stop("San Francisco 4th & King Street", 1.0), Ride.Stop("San Jose Diridon", 2.0))).title)
-        assertEquals("A (unsure)", Ride("x", stops = listOf(Ride.Stop("A", 1.0)), stationConfidence = 0.5).title)
+            stops = listOf(Ride.Stop("San Francisco 4th & King Street", doorsOpened = 1.0), Ride.Stop("San Jose Diridon", doorsOpened = 2.0))).place)
+        assertEquals("A (unsure)", Ride("x", stops = listOf(Ride.Stop("A", doorsOpened = 1.0)), stationConfidence = 0.5).place)
         dir.deleteRecursively()
     }
 

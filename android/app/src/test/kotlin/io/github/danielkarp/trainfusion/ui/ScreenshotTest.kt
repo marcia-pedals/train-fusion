@@ -18,6 +18,7 @@ import io.github.danielkarp.trainfusion.core.inference.Belief
 import io.github.danielkarp.trainfusion.core.inference.Quat
 import io.github.danielkarp.trainfusion.core.inference.Vec2
 import io.github.danielkarp.trainfusion.core.inference.Vec3
+import io.github.danielkarp.trainfusion.core.recording.RideInfo
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -158,6 +159,29 @@ class ScreenshotTest {
     @Test
     fun sensorsCleaned() = shot("measure-sensors-cleaned") {
         BeliefView(moving, started, null, "", Units(false), initialTab = BeliefTab.SENSORS, rawSpectra = false)
+    }
+
+    @Test
+    fun train() = shot("measure-train") {
+        BeliefView(moving, started, null, "", Units(false), initialTab = BeliefTab.TRAIN,
+            ride = RideInfo(car = 312, position = RideInfo.Position.UPPER, end = RideInfo.End.NORTH), onEditRide = {})
+    }
+
+    @Test
+    fun tripOverride() = shot("measure-trip-override") {
+        BeliefView(moving, started, null, "", Units(false), ride = RideInfo(trip = 123), onEditRide = {}, tripOverride = 123, onSetTrip = {})
+    }
+
+    @Test
+    fun carSheet() = shot("sheet-car") {
+        RideSheetContent(RideInfo(trip = 123, car = 312, position = RideInfo.Position.UPPER, end = RideInfo.End.NORTH), {}, {})
+    }
+
+    @Test
+    fun tripSheet() = shot("sheet-trip") {
+        Column(Modifier.background(Palette.groupedBackground)) {
+            TripSheetContent(Belief.Trip.Named("101"), 123, known = { false }, onSave = {}, onDismiss = {})
+        }
     }
 
     @Test

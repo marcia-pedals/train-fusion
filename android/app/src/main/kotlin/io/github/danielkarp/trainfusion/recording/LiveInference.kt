@@ -57,6 +57,18 @@ object SharedModel {
     fun schedule(context: Context): Schedule? = (schedule ?: synchronized(this) {
         schedule ?: runCatching<Schedule?> { Schedule.load(context.assets.open("gtfs.json")) }.also { schedule = it }
     }).getOrNull()
+
+    /**
+     * The GTFS trip named `trip` on the service day of a ride that started at `startedUnix`: its
+     * stations and when it is scheduled to leave each (Unix s), in travel order; null if there
+     * is none.
+     */
+    fun departures(context: Context, trip: Int, startedUnix: Double): List<Belief.Scheduled>? {
+        val schedule = schedule(context) ?: return null
+        val model = get(context).getOrNull() ?: return null
+        val (stops, departures) = schedule.trip(trip.toString(), startedUnix, model) ?: return null
+        return stops.zip(departures) { s, t -> Belief.Scheduled(model.track.stations[s], t) }
+    }
 }
 
 /**

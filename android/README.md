@@ -241,8 +241,11 @@ What can't be replicated cleanly, and what the Android app does instead:
   starts at frame 0 on either app's recordings and there is nothing to correct.
 - **Smaller things:** the testing launch arguments are intent extras
   (`adb shell am start … --es autoreplay <id> --es replayspeed max --ez dump true`, with
-  `--ez causal true` or `--ez exact true` as iOS's `-causal` / `-exact`, and `--ez sensors
-  true` or `--ez belief true` for the Measure screen's tab, as `-sensors` / `-belief`); a
+  `--ez causal true` or `--ez exact true` as iOS's `-causal` / `-exact`, `--ez sensors
+  true`, `--ez belief true` or `--ez train true` for the Measure screen's tab, as `-sensors` /
+  `-belief` / `-train`, `--es ride <car>,<position>,<end>`, `--es trip <trip>` and `--ez
+  edittrip true` as `-ride`, `-trip` and `-edittrip`, and `--ez ridesettings true` as
+  `-ridesettings`); a
   privacy manifest has no Android equivalent (Play's Data safety form is filled in on the
   console); `app_version` is `0.1-android (<version code>)`, so shared data says which app,
   and which build, made it; crashes are written to a file for testers
@@ -288,8 +291,9 @@ written so the Python pipeline reads them unchanged:
 
 - `core`: the features and engine on made-up sensor data; the sample ride through the
   engine (every stop heard, every station named); the recording format (gzip files cut
-  short, rides from meta.json and NTP, recording ids, sizes, trip numbers); the .m4a writer
-  checked with ffmpeg (frame 0 first; skipped without ffmpeg).
+  short, rides from meta.json and NTP, recording ids, sizes, trip and car numbers); looking a
+  trip up by its name in the timetable the app is built with; the .m4a writer checked with
+  ffmpeg (frame 0 first; skipped without ffmpeg).
 - **The backend client against the real backend code**, with its in-memory fakes and a
   fake bucket that takes the signed PUTs as GCS does (`tools/fake_backend.py`; needs
   `pip install fastapi uvicorn`): sharing, an upload cut off half way and resumed, sign-in
@@ -306,9 +310,10 @@ written so the Python pipeline reads them unchanged:
     AAC encoder: the files are there, `meta.json` is complete, the ride and the upload
     question follow (`RecorderTest`; on version code 1's code it fails where that build
     crashed, `meta.json` asking the encoder for its name);
-  - the Measure screen's three tabs and idle screen, the consent questions, History (with rides only
-    shared, and a ride's screen) and Settings (and Delete Shared Data) rendered from made-up
-    beliefs and rides into `app/build/screenshots/`, to look at.
+  - the Measure screen's tabs (and a trip override) and idle screen, the car and trip sheets,
+    the consent questions, History (with rides only shared, and a ride's screen, both tabs) and
+    Settings (and Delete Shared Data) rendered from made-up beliefs and rides into
+    `app/build/screenshots/`, to look at.
 
   The first run downloads Robolectric's Android jars (about 200 MB) from Maven Central.
   Where that's blocked, download `android-all-instrumented` by hand and point
@@ -367,6 +372,9 @@ What only a phone can tell (`crashes/` should stay empty throughout):
 4. The model while riding (status card, the Trip tab's stops with their departure, delay
    and dwell, and the trip; the Sensors tab's dial following the phone as it turns, its
    level bars and spectra; the Belief tab's charts), and replay of that recording.
+   Entering the car (and changing it from the Train tab), and overriding the trip from the
+   trip sheet: the stops then take the override's schedule; after the ride, History's ride
+   screen shows the same stops (only those found), with the override.
 5. Uploads: with a recording, in the background, with the network off and on again.
 6. Sign-in, once the backend is set up for Android (Google, email link), linking, deleting
    the account.

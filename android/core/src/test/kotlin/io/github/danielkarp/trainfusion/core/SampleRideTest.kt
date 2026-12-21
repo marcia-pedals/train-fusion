@@ -70,8 +70,8 @@ class SampleRideTest {
         assertTrue(Replay.isSample(dir))
         val ride = Ride.read(dir, dir.name)
         assertTrue(ride.isSample)
-        assertEquals("Sample: San Francisco → Palo Alto", ride.title)
-        assertEquals(1_000_000.0 + sample.stops[1].opened, ride.stops[1].doorsOpened, 1e-9)
+        assertEquals("Sample: San Francisco → Palo Alto", ride.place)
+        assertEquals(1_000_000.0 + sample.stops[1].opened, ride.stops[1].doorsOpened!!, 1e-9)
         // and plays it, to the end, without a single file but meta.json
         class Done : Exception()
         var seconds = 0

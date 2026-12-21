@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -92,7 +93,9 @@ import io.github.danielkarp.trainfusion.core.inference.Replay
 import io.github.danielkarp.trainfusion.core.inference.StopPattern
 import io.github.danielkarp.trainfusion.core.inference.Vec2
 import io.github.danielkarp.trainfusion.core.inference.times
+import io.github.danielkarp.trainfusion.core.recording.RideInfo
 import io.github.danielkarp.trainfusion.core.recording.stationShortName
+import io.github.danielkarp.trainfusion.recording.SharedModel
 import android.text.format.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -109,13 +112,14 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** The tabs under the status card. */
-enum class BeliefTab(val title: String) { TRIP("Trip"), SENSORS("Sensors"), BELIEF("Belief") }
+enum class BeliefTab(val title: String) { TRIP("Trip"), SENSORS("Sensors"), BELIEF("Belief"), TRAIN("Train") }
 
 /**
  * What the model believes, for someone glancing at their phone on a train: what the train is
- * doing, and under it three tabs: the trip (where the train is, and where it has stopped),
- * the sensors (what they measure) and the localiser's belief (where the train last stopped,
- * and which stop pattern it runs, as probabilities) (ios/TrainRecorder/BeliefView.swift).
+ * doing, and under it tabs: the trip (where the train is, and where it has stopped), the
+ * sensors (what they measure), the localiser's belief (where the train last stopped, and
+ * which stop pattern it runs, as probabilities) and, while recording, the train (the car typed
+ * in, with a way to change it) (ios/TrainRecorder/BeliefView.swift).
  *
  * Fills the height it is given: what doesn't fit scrolls, in the Trip tab only the stops,
  * the rest of the screen staying put.
@@ -123,6 +127,9 @@ enum class BeliefTab(val title: String) { TRIP("Trip"), SENSORS("Sensors"), BELI
  * `dial`: the acceleration dial between beliefs; `initialTab`: for screenshots.
  * `rawSpectra`: the Sensors tab's spectra as measured rather than as the combs read them
  * (Settings keeps it; `onRawSpectra` changes it, and without it the view keeps its own).
+ * `ride`, `onEditRide`: the car typed in, and how to change it: the Train tab, shown only with
+ * onEditRide. `tripOverride`, `onSetTrip`: the trip typed in over the inferred one, and how to
+ * change it (the trip sheet).
  */
 @Composable
 fun BeliefView(
@@ -136,8 +143,14 @@ fun BeliefView(
     rawSpectra: Boolean = true,
     onRawSpectra: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    ride: RideInfo? = null,
+    onEditRide: (() -> Unit)? = null,
+    tripOverride: Int? = null,
+    onSetTrip: ((Int?) -> Unit)? = null,
+    editingTrip: Boolean = false,  // (the trip sheet open, for screenshots)
 ) {
     val b = belief ?: Belief()
+    val context = LocalContext.current
     var tab by rememberSaveable { mutableStateOf(initialTab) }
     var ownRaw by rememberSaveable { mutableStateOf(rawSpectra) }
     val raw = if (onRawSpectra != null) rawSpectra else ownRaw
@@ -145,7 +158,7 @@ fun BeliefView(
         if (message != null) Text(message, style = MaterialTheme.typography.bodySmall, color = Palette.red)
         StatusCard(b, if (belief == null) waiting else null, units)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            val all = BeliefTab.entries
+            val all = BeliefTab.entries.filter { it != BeliefTab.TRAIN || onEditRide != null }
             all.forEachIndexed { i, t ->
                 SegmentedButton(selected = tab == t, onClick = { tab = t }, shape = SegmentedButtonDefaults.itemShape(i, all.size), icon = {}) {
                     Text(t.title, maxLines = 1, fontSize = 13.sp)
@@ -156,8 +169,11 @@ fun BeliefView(
             BeliefTab.TRIP -> {
                 PlaceCard(b, units)
                 HorizontalDivider(color = Palette.separator, thickness = 0.5.dp)
+                // the belief's schedule, or the trip override's
+                val overridden = remember(tripOverride, start) { tripOverride?.let { scheduled(context, it, start) ?: emptyList() } }
                 StopsCard(
-                    b.stopLog, b.place?.confidence ?: 0.0, b.second, b.trip, b.schedule, start, Modifier.weight(1f),
+                    b.stopLog, b.place?.confidence ?: 0.0, b.second, b.trip, overridden ?: b.schedule, start, Modifier.weight(1f),
+                    tripOverride = tripOverride, onSetTrip = onSetTrip, editingTrip = editingTrip,
                 )
             }
             BeliefTab.SENSORS -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
@@ -169,9 +185,38 @@ fun BeliefView(
                 LocaliserCard(b)
                 PatternsCard(b)
             }
+            BeliefTab.TRAIN -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                TrainCard(ride, onEdit = onEditRide ?: {})
+                Card {
+                    Text("We can probably measure some interesting stuff about the train and show it here, but I haven't implemented that yet.",
+                        color = Palette.secondary, modifier = Modifier.padding(8.dp))
+                }
+            }
         }
     }
 }
+
+/** The car typed in and where in it, on one line, and Edit (the sheet that asked for it). */
+@Composable
+private fun TrainCard(ride: RideInfo?, onEdit: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        val car = ride?.car
+        if (car != null) {
+            Text(listOfNotNull(car.toString(), ride.position.takeIf { it != RideInfo.Position.UNSPECIFIED }?.raw?.replaceFirstChar { it.uppercase() },
+                ride.end.label).joinToString(" · "), style = Mono, modifier = Modifier.weight(1f))
+        } else {
+            Text("No car entered", color = Palette.secondary, modifier = Modifier.weight(1f))
+        }
+        TextButton(onClick = onEdit) { Text(if (car == null) "Enter" else "Edit") }
+    }
+}
+
+/**
+ * The GTFS trip named `trip` on the service day of a ride that started at `start` (ms): its
+ * stations and when it is scheduled to leave each, in travel order; null if there is none.
+ */
+private fun scheduled(context: android.content.Context, trip: Int, start: Long?): List<Belief.Scheduled>? =
+    start?.let { SharedModel.departures(context, trip, it / 1000.0) }
 
 /** Miles and mph, or kilometres and km/h (Settings). */
 data class Units(val metric: Boolean) {
@@ -559,9 +604,15 @@ private fun RowScope.Cells(
  * Columns: when the train left (departure, a clock time as the phone shows them), how far that
  * was off the schedule (delay; only with a trip) and how long it stood with its doors open
  * (dwell), as [timing] makes them. A stop still to come shows only when it is scheduled to
- * leave, in grey. The trip ([short]) heads the stops' column, with a button to the trip sheet.
+ * leave, in grey. The trip ([short], or the override) heads the stops' column, with onSetTrip
+ * a button to the trip sheet.
  *
- * `stopLog`, `confidence` (Place.confidence), `second`, `trip` and `schedule` are the belief's.
+ * A trip override replaces the inferred trip: its schedule is the GTFS trip of that name on the
+ * ride's service day, or, if there is none, no schedule (no delays, no stops to come).
+ *
+ * `stopLog`, `confidence` (Place.confidence), `second` and `trip` are the belief's; `schedule`
+ * is the one the delays are against (the trip override's, if there is one). Shown live (from
+ * the belief), and for a ride in History (from what its `Ride` kept of the final belief).
  * `observedOnly`: only the stops the model found: no stops still to come, and no "Stop 1"
  * before the first (for a finished ride).
  */
@@ -575,8 +626,12 @@ internal fun StopsCard(
     start: Long?,
     modifier: Modifier,
     observedOnly: Boolean = false,
+    tripOverride: Int? = null,
+    onSetTrip: ((Int?) -> Unit)? = null,
+    editingTrip: Boolean = false,  // (the trip sheet open at first, for screenshots)
 ) {
-    var editingTrip by remember { mutableStateOf(false) }
+    var editingTrip by remember { mutableStateOf(editingTrip && onSetTrip != null) }
+    val context = LocalContext.current
     val clock = rememberClock()
     val template = remember(clock) { depTemplate(clock) }
     fun clockTime(s: Int): String =
@@ -600,9 +655,15 @@ internal fun StopsCard(
             // the trip over the stops, the columns' names over theirs
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(Modifier.weight(1f)) {
-                    Row(Modifier.clickable { editingTrip = true }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(trip.short, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        Icon(Icons.Filled.UnfoldMore, contentDescription = null, tint = Palette.secondary, modifier = Modifier.size(16.dp))
+                    val name = tripOverride?.let { "Trip $it" } ?: trip.short
+                    // (a button to the trip sheet only where the trip can be changed)
+                    if (onSetTrip != null) {
+                        Row(Modifier.clickable { editingTrip = true }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Icon(Icons.Filled.UnfoldMore, contentDescription = null, tint = Palette.secondary, modifier = Modifier.size(16.dp))
+                        }
+                    } else {
+                        Text(name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
                 // (each label in the header's size, over a column as wide as the rows')
@@ -651,7 +712,9 @@ internal fun StopsCard(
             }
         }
     }
-    if (editingTrip) TripSheet(trip, onDismiss = { editingTrip = false })
+    if (editingTrip && onSetTrip != null) {
+        TripSheet(trip, tripOverride, known = { scheduled(context, it, start) != null }, onSave = onSetTrip, onDismiss = { editingTrip = false })
+    }
 }
 
 @Composable
@@ -677,19 +740,56 @@ val Belief.Trip.long: String
         Belief.Trip.Missing -> "not available - schedule data missing"
     }
 
-/** The trip, behind the stops card's button: what the engine makes of it. (Entering the trip comes here later.) */
+/**
+ * The trip, behind the stops card's button: what the engine makes of it, and an override. Save
+ * refuses a malformed trip number, and warns of, but takes, one that isn't a GTFS trip on the
+ * ride's service day (`known`); empty, it clears the override.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TripSheet(trip: Belief.Trip, onDismiss: () -> Unit) {
+private fun TripSheet(trip: Belief.Trip, override: Int?, known: (Int) -> Boolean, onSave: (Int?) -> Unit, onDismiss: () -> Unit) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = Palette.groupedBackground) {
-        Column(Modifier.padding(bottom = 16.dp).navigationBarsPadding()) {
-            Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Spacer(Modifier.width(64.dp))
-                Text("Trip", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
-                TextButton(onClick = onDismiss, modifier = Modifier.width(64.dp)) { Text("Done", fontWeight = FontWeight.SemiBold) }
+        TripSheetContent(trip, override, known, onSave, onDismiss)
+    }
+}
+
+/** The trip sheet's content (apart from the sheet, for screenshots). */
+@Composable
+internal fun TripSheetContent(trip: Belief.Trip, override: Int?, known: (Int) -> Boolean, onSave: (Int?) -> Unit, onDismiss: () -> Unit) {
+    var text by remember { mutableStateOf(override?.toString() ?: "") }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val typed = text.trim()
+    /** A well-formed trip number that no GTFS trip that day has. */
+    val unknown = RideInfo.tripProblem(typed) == null && typed.toIntOrNull()?.let { !known(it) } ?: false
+    fun save() {
+        if (typed.isEmpty()) {
+            onSave(null)
+        } else {
+            problem = RideInfo.tripProblem(typed)
+            val t = typed.toIntOrNull()
+            if (problem != null || t == null) return
+            onSave(t)
+        }
+        onDismiss()
+    }
+    Column(Modifier.padding(bottom = 16.dp).navigationBarsPadding().imePadding()) {
+        Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onDismiss, modifier = Modifier.width(80.dp)) { Text("Cancel") }
+            Text("Trip", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+            TextButton(onClick = { save() }, modifier = Modifier.width(80.dp)) { Text("Save", fontWeight = FontWeight.SemiBold) }
+        }
+        FormSection(null) { FormValueRow("Inferred", trip.long) }
+        Column(Modifier.padding(bottom = 8.dp)) {
+            FormSection(null) {
+                FormTextFieldRow("Override", text, { text = it; problem = null }, placeholder = "123")
             }
-            FormSection(null) { FormValueRow("Trip", trip.long) }
+            Column(Modifier.padding(horizontal = 32.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val p = problem
+                if (p != null) Text(p, fontSize = 13.sp, color = Palette.red)
+                else if (unknown) Text("Trip does not match known GTFS trips.", fontSize = 13.sp, color = Palette.orange)
+                Text("The app tries to figure out your trip, but please override it if it's wrong.", fontSize = 13.sp, color = Palette.secondary)
+            }
         }
     }
 }

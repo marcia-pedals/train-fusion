@@ -50,14 +50,19 @@ class ScreensTest {
     private fun rides(app: TrainFusionApp) {
         val rides = listOf(
             Ride("20000102T030405Z", started = 946_782_245.0, ended = 946_784_000.0, stoppedProperly = true, appVersion = "test",
-                stops = listOf(Ride.Stop("Millbrae", 946_782_400.0), Ride.Stop("Mountain View", 946_783_900.0)), stationConfidence = 0.97,
-                upload = Ride.Upload.UPLOADED, sharedAt = 946_784_100.0, train = Ride.Train(123, 312, "upper")),
+                stops = listOf(
+                    Ride.Stop("Millbrae", 946_782_390.0, 946_782_440.0, 946_782_400.0, 946_782_436.0, 946_782_420.0),
+                    Ride.Stop("Hillsdale", 946_782_800.0, 946_782_830.0, scheduledDeparture = 946_782_780.0),  // (no doors heard)
+                    Ride.Stop("Mountain View", 946_783_890.0, null, 946_783_900.0, null, 946_783_850.0),
+                ), stationConfidence = 0.97, inferredTrip = Ride.SavedTrip("found", "101"),
+                upload = Ride.Upload.UPLOADED, sharedAt = 946_784_100.0, train = Ride.Train(123, 312, "upper", "north")),
             Ride("20000101T030405Z", started = 946_695_845.0, ended = 946_696_500.0, stoppedProperly = true, appVersion = "test",
                 upload = Ride.Upload.DECLINED),
         )
         val elsewhere = listOf(
             Ride("19991231T030405Z", started = 946_609_445.0, ended = 946_611_000.0, stoppedProperly = true,
-                stops = listOf(Ride.Stop("Palo Alto", 946_609_600.0), Ride.Stop("San Jose Diridon", 946_610_900.0)), stationConfidence = 0.95,
+                stops = listOf(Ride.Stop("Palo Alto", doorsOpened = 946_609_600.0), Ride.Stop("San Jose Diridon", doorsOpened = 946_610_900.0)),
+                stationConfidence = 0.95,
                 upload = Ride.Upload.DECLINED, sharedAt = 946_611_100.0),
         )
         File(app.filesDir, "rides.json").writeText(Ride.encodeList(rides))
@@ -74,10 +79,10 @@ class ScreensTest {
         }
         compose.onNodeWithText("On this phone").assertExists()
         compose.onNodeWithText("Shared: Measurements, Recording").assertExists()
-        compose.onNodeWithText("Palo Alto → San Jose").assertDoesNotExist()  // folded away at first
+        compose.onNodeWithText("Palo Alto → San Jose", substring = true).assertDoesNotExist()  // folded away at first
         compose.onNodeWithText("Shared, not on this phone").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("Palo Alto → San Jose").assertExists()
+        compose.onNodeWithText("Palo Alto → San Jose", substring = true).assertExists()
         save("history")
     }
 
@@ -86,7 +91,7 @@ class ScreensTest {
         val app = ApplicationProvider.getApplicationContext<TrainFusionApp>()
         rides(app)
         shot("history-elsewhere") {
-            HistoryScreen(app, LaunchArgs(elsewhere = true), isRecording = false, playing = null, onReplay = {}, onStopPlayback = {}, onUpload = {})
+            HistoryScreen(app, LaunchArgs(elsewhere = true, rideSettings = true), isRecording = false, playing = null, onReplay = {}, onStopPlayback = {}, onUpload = {})
         }
         compose.onNodeWithText("Unshare").assertExists()  // its measurements
         compose.onNodeWithText("Delete Ride").assertDoesNotExist()  // not on the phone
@@ -99,9 +104,15 @@ class ScreensTest {
         shot("history-ride") {
             HistoryScreen(app, LaunchArgs(openRide = true), isRecording = false, playing = null, onReplay = {}, onStopPlayback = {}, onUpload = {})
         }
+        compose.onNodeWithText("Car 312 · Upper · Northern side", substring = true).assertExists()
+        compose.onNodeWithText("Trip 123").assertExists()  // the override, in place of the inferred trip, and not a button
+        compose.onNodeWithText("Millbrae → Mountain View", substring = true).assertExists()
+        compose.onNodeWithText("Train Measurements").assertDoesNotExist()  // in Settings
+        compose.onNodeWithText("Settings").performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("Train Measurements").assertExists()
-        compose.onNodeWithText("Trip 123 · Car 312 · upper").assertExists()
         compose.onNodeWithText("Delete Ride").assertExists()
+        save("history-ride-settings")
     }
 
     @Test

@@ -74,10 +74,18 @@ class MainActivity : ComponentActivity() {
             askShare = e.getBoolean("askshare"),
             editRide = e.getBoolean("editride"),
             ride = e.getString("ride"),
-            beliefTab = if (e.getBoolean("sensors")) BeliefTab.SENSORS else if (e.getBoolean("belief")) BeliefTab.BELIEF else BeliefTab.TRIP,
+            trip = e.getString("trip"),
+            editTrip = e.getBoolean("edittrip"),
+            beliefTab = when {
+                e.getBoolean("sensors") -> BeliefTab.SENSORS
+                e.getBoolean("belief") -> BeliefTab.BELIEF
+                e.getBoolean("train") -> BeliefTab.TRAIN
+                else -> BeliefTab.TRIP
+            },
             account = e.getBoolean("account"),
             record = e.getBoolean("record"),
             openRide = e.getBoolean("openride"),
+            rideSettings = e.getBoolean("ridesettings"),
             elsewhere = e.getBoolean("elsewhere"),
         )
     }

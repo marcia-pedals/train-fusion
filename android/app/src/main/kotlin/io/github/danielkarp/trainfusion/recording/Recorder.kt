@@ -63,7 +63,10 @@ class Recorder(private val app: TrainFusionApp) {
     /** Microphone access was refused: nothing can be recorded (the Measure screen says so, with a way to Settings). */
     var microphoneDenied by mutableStateOf(false)
         private set
-    /** Trip and car of the recording in progress (or, typed in before starting, of the next one). Set with `setRide`. */
+    /**
+     * Car (and where in it) of the recording in progress (or, typed in before starting, of the
+     * next one), and the trip override. Set with `setRide`.
+     */
     var ride by mutableStateOf<RideInfo?>(null)
         private set
     /** What the model believes about the recording in progress. */
@@ -149,7 +152,7 @@ class Recorder(private val app: TrainFusionApp) {
 
     @JvmName("changeRide")  // (the property's own setter is setRide)
     fun setRide(ride: RideInfo?) {
-        this.ride = ride
+        this.ride = ride?.orNull
         writeMeta(ended = null)  // nothing happens if no recording is in progress yet
     }
 
@@ -190,12 +193,19 @@ class Recorder(private val app: TrainFusionApp) {
 
     /**
      * What the model believed when the recording was stopped: the stops it found, when the
-     * train stood and the doors opened and closed at each (the start of each chime), and its
-     * best guess at the stations. Null if it never ran.
+     * train stood, left, and the doors opened and closed at each (the start of each chime), its
+     * best guess at the stations and when the trip was scheduled to leave each, and the trip.
+     * Null if it never ran.
+     *
+     * Each stop's scheduled departure is from the trip typed in over the inferred one, if there
+     * is one (as the stops table shows it), else from the inferred trip.
      */
     private fun inferred(): JsonElement {
         val belief = inference.belief ?: return JsonNull
         val best = belief.stations.firstOrNull()
+        val schedule = ride?.trip?.let { SharedModel.departures(app, it, started.second) ?: emptyList() } ?: belief.schedule
+        val scheduled = HashMap<String, Double>()
+        for (s in schedule) scheduled.putIfAbsent(s.station, s.time)
         return buildJsonObject {
             put("direction", best?.let { JsonPrimitive(if (it.southbound) "southbound" else "northbound") } ?: JsonNull)
             put("station_confidence", best?.let { JsonPrimitive(it.p) } ?: JsonNull)  // of the last stop's station and the direction
@@ -204,10 +214,16 @@ class Recorder(private val app: TrainFusionApp) {
                     add(buildJsonObject {
                         put("station", stop.station?.let(::JsonPrimitive) ?: JsonNull)
                         put("stopped_uptime_s", started.first + stop.stood)
+                        put("left_uptime_s", stop.left?.let { JsonPrimitive(started.first + it) } ?: JsonNull)
                         put("doors_opened_uptime_s", stop.opened?.let { JsonPrimitive(started.first + it) } ?: JsonNull)
                         put("doors_closed_uptime_s", stop.closed?.let { JsonPrimitive(started.first + it) } ?: JsonNull)
+                        put("scheduled_departure_unix_s", stop.station?.let { scheduled[it] }?.let(::JsonPrimitive) ?: JsonNull)
                     })
                 }
+            })
+            put("trip", buildJsonObject {
+                put("status", belief.trip.status)
+                put("name", belief.trip.name?.let(::JsonPrimitive) ?: JsonNull)
             })
         }
     }
@@ -245,7 +261,14 @@ class Recorder(private val app: TrainFusionApp) {
             "motion" to (motion?.meta ?: JsonObject(emptyMap())),
             "inferred" to (if (ended == null) JsonNull else inferred()),
             // typed in by the rider; null if they didn't
-            "ride" to (ride?.let { buildJsonObject { put("trip_number", it.trip); put("car_number", it.car); put("car_position", it.position.raw) } } ?: JsonNull),
+            "ride" to (ride?.let {
+                buildJsonObject {
+                    put("trip_number", it.trip?.let(::JsonPrimitive) ?: JsonNull)
+                    put("car_number", it.car?.let(::JsonPrimitive) ?: JsonNull)
+                    put("car_position", it.position.raw)
+                    put("car_end", it.end.raw)
+                }
+            } ?: JsonNull),
         )
         val text = pretty.encodeToString(JsonElement.serializer(), JsonObject(fields))
         val tmp = File(dir, ".meta.json.tmp")
