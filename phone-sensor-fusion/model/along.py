@@ -204,8 +204,7 @@ def estimate(h: np.ndarray, turning: np.ndarray, turn: np.ndarray, dv: np.ndarra
 # step, with u and b summed out), and takes up what the reading says about u and b given
 # those speed changes, each weighed by how likely it now is.
 DIRS = 24
-AXIS_WALK = 0.01  # rad per sqrt(s): how fast u may turn while resting (frame yaw drift; curves use dq)
-AXIS_WALK_FREE = 0.02  # rad per sqrt(s): when not resting (no dq), u must follow track curves on its own
+AXIS_WALK = 0.01  # rad per sqrt(s): how fast u may turn (curves use dq while resting)
 # What is believed of u is given up (spread over every direction again) by the share of a
 # step that the model's belief jumped in (it had been following something that wasn't the
 # train, and so had u), and by AXIS_RESET of the share of a reading that fits no speed
@@ -227,7 +226,7 @@ KNOWN = 0.9  # u counts as known where the belief's resultant length is above th
 # (with cross-track variance (CROSS_REL_SD * v * w)^2 for track cant and speed uncertainty).
 # Modelling this per direction works even before u is KNOWN (r <= 0.9) and turns curves into
 # a direction cue instead of fake along-track acceleration. When not resting, u follows
-# curves through AXIS_WALK_FREE; sideways acceleration / speed is still reported as a yaw
+# curves through AXIS_WALK; sideways acceleration / speed is still reported as a yaw
 # rate for the station layer above CROSS_MIN_V.
 CROSS_GAIN = 0.85  # share of v x w felt laterally (track superelevation/cant cancels ~15%)
 CROSS_REL_SD = 0.25  # relative cross-track uncertainty of v x w (cant variation + speed error)
@@ -334,7 +333,6 @@ class Live:
         self._ang_base = 2 * np.pi * self._idx / DIRS
         bin_rad = 2 * np.pi / DIRS
         self._mix = AXIS_WALK**2 / (2 * bin_rad**2)
-        self._mix_free = AXIS_WALK_FREE**2 / (2 * bin_rad**2)
         self.turned = 0.0  # how far the directions have been turned with the track, rad
         self._directions()
         self.p = np.full(DIRS, 1.0 / DIRS)
@@ -371,7 +369,7 @@ class Live:
         c.real_idx, c.dv_real, c.dv2_real = self.real_idx, self.dv_real, self.dv2_real
         c.eps, c.sd_out = self.eps, self.sd_out
         c._idx, c._r1, c._rm1, c._rflip = self._idx, self._r1, self._rm1, self._rflip
-        c._ang_base, c._mix, c._mix_free = self._ang_base, self._mix, self._mix_free
+        c._ang_base, c._mix = self._ang_base, self._mix
         c.turned = self.turned
         c.n = self.n.copy()
         c.p = self.p.copy()
@@ -516,7 +514,7 @@ class Live:
         self.P[0, 0] += walk
         self.P[1, 1] += walk
         move_scale = 1.0 - still_p
-        mix = (self._mix if dq is not None else self._mix_free) * move_scale
+        mix = self._mix * move_scale
         sf = SIGN_FORGET * move_scale
         self.p = (1 - 2 * mix) * self.p + mix * (self.p[self._r1] + self.p[self._rm1])
         self.p = (1 - sf) * self.p + sf * self.p[self._rflip]

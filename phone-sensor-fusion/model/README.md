@@ -137,8 +137,8 @@ a resting phone's gyro and labelled speeds it is 0.9 of v × w (r 0.93-0.96 on m
   subtracts its own sideways acceleration (`CROSS_GAIN` × v × w, with cross-track variance
   for track cant and speed uncertainty) before updating the direction and the zero—so curves
   work even before the direction is known and actively help identify it;
-- when not resting, the direction follows curves through a wider random walk
-  (`AXIS_WALK_FREE`), while both the random walk and end-for-end forgetting (`SIGN_FORGET`)
+- when not resting, the direction follows curves through the angular random walk
+  (`AXIS_WALK`), while both the random walk and end-for-end forgetting (`SIGN_FORGET`)
   freeze while the train stands with its doors open; the sideways reading over the believed
   speed above 10 m/s is still reported as a yaw rate that needs no resting phone
   (`Result.yaw_cross`), which the station layer takes where the gyro's can't be used
