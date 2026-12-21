@@ -258,29 +258,11 @@ def _quat_rot1(q: np.ndarray, v: np.ndarray) -> np.ndarray:
                      vz + qw * tz + (qx * ty - qy * tx)])
 
 
-def _log_gauss2(P: np.ndarray, var: float, y: np.ndarray, n: np.ndarray, dv: np.ndarray,
-                dv2: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """([DIRS, len(dv)] log N(y - dv * n; 0, P + var I) up to -log(2 pi), inv(P + var I),
-    n @ inv @ y, diag(n @ inv @ n.T))."""
-    a, b, c = float(P[0, 0] + var), float(P[0, 1]), float(P[1, 1] + var)
-    det = a * c - b * b
-    inv_det = 1.0 / det
-    i00, i01, i11 = c * inv_det, -b * inv_det, a * inv_det
-    inv = np.array([[i00, i01], [i01, i11]])
-    y0, y1 = float(y[0]), float(y[1])
-    iy0, iy1 = i00 * y0 + i01 * y1, i01 * y0 + i11 * y1
-    yiy = y0 * iy0 + y1 * iy1
-    n0, n1 = n[:, 0], n[:, 1]
-    ny = n0 * iy0 + n1 * iy1
-    nn = i00 * n0 * n0 + 2.0 * i01 * n0 * n1 + i11 * n1 * n1
-    quad = yiy - 2.0 * ny[:, None] * dv[None, :] + nn[:, None] * dv2[None, :]
-    return -0.5 * quad - 0.5 * math.log(det), inv, ny, nn
-
-
-def _log_gauss2_perdir(P: np.ndarray, var: float, y_k: np.ndarray, n: np.ndarray, dv: np.ndarray,
-                       dv2: np.ndarray, var_cross: float = 0.0) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Per-direction variant of `_log_gauss2`: y_k [DIRS, 2] and optional cross-track variance
-    `var_cross` along across_k = [-n1, n0] (for track cant and speed uncertainty on curves).
+def _log_gauss2(P: np.ndarray, var: float, y_k: np.ndarray, n: np.ndarray, dv: np.ndarray,
+                dv2: np.ndarray, var_cross: float = 0.0) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Per-direction 2-D Gaussian log density N(y_k - dv * n_k; 0, P + var I + var_cross across_k across_k^T)
+    up to -log(2 pi), with optional cross-track variance `var_cross` along across_k = [-n1, n0]
+    (for track cant and speed uncertainty on curves).
     Returns ([DIRS, len(dv)] log density, inv_k [DIRS, 2, 2], ny [DIRS], nn [DIRS])."""
     n0, n1 = n[:, 0], n[:, 1]
     a = float(P[0, 0] + var) + var_cross * (n1 * n1)
@@ -404,24 +386,23 @@ class Live:
         # the curve: with a resting phone, turn u with the phone's attitude in the frame and
         # subtract each candidate direction's sideways acceleration CROSS_GAIN * v * turn_u
         turn_u = 0.0
-        has_curve = False
         if dq is not None:
             e1_then = _quat_rot1(dq, self.e1)
-            turn_u = math.atan2(float(e1_then @ e2), float(e1_then @ self.e1))
-            if abs(turn_u) < CROSS_MAX_TURN:
-                has_curve = True
+            tu = math.atan2(float(e1_then @ e2), float(e1_then @ self.e1))
+            if abs(tu) < CROSS_MAX_TURN:
+                turn_u = tu
 
-        if has_curve:
+        if turn_u:
             c_lat = CROSS_GAIN * v * turn_u
             var_cross = (CROSS_REL_SD * v * turn_u) ** 2
             y_k = y[None, :] - c_lat * np.c_[-self.n[:, 1], self.n[:, 0]]
+        else:
+            var_cross = 0.0
+            y_k = np.broadcast_to(y, (DIRS, 2))
 
         dv_use, dv2_use = (self.dv, self.dv2) if all_dv else (self.dv_real, self.dv2_real)
         var_l = ACCEL_SD**2 + (ACCEL_SD_PER_RAD_S * turning) ** 2
-        if has_curve:
-            logl, _, _, _ = _log_gauss2_perdir(self.P, var_l, y_k, self.n, dv_use, dv2_use, var_cross)
-        else:
-            logl, _, _, _ = _log_gauss2(self.P, var_l, y, self.n, dv_use, dv2_use)
+        logl, _, _, _ = _log_gauss2(self.P, var_l, y_k, self.n, dv_use, dv2_use, var_cross)
         logo, _ = _log_gauss2_zero(self.P, self.sd_out**2, y)
         top = max(float(logl.max()), logo)
         L, Lo = np.exp(logl - top), math.exp(logo - top)
@@ -437,10 +418,7 @@ class Live:
         # hundredths of a m/s^2 of a cruise steer u about, and the braking that follows reads
         # as across the track
         var_c = ACCEL_SD**2 + (ZERO_SD_PER_RAD_S * turning) ** 2 + ZERO_DV_SD**2
-        if has_curve:
-            logc, inv_k, ny, nn = _log_gauss2_perdir(self.P, var_c, y_k, self.n, dv_use, dv2_use, var_cross)
-        else:
-            logc, inv, ny, nn = _log_gauss2(self.P, var_c, y, self.n, dv_use, dv2_use)
+        logc, inv_k, ny, nn = _log_gauss2(self.P, var_c, y_k, self.n, dv_use, dv2_use, var_cross)
         # ... except for a train that stands with its doors open: no speed change, exactly,
         # whichever way it faces, so the reading is the zero. This is what pins the zero at
         # every stop. Not so with the doors shut, before they open or after they close: the
@@ -452,10 +430,7 @@ class Live:
         # would beat dv_real, include the full dv grid in top so w_none keeps the exact same scale
         logc_max = float(logc.max())
         if not all_dv and float(np.max(np.abs(ny / nn))) > MAX_DV:
-            if has_curve:
-                logc_full, _, _, _ = _log_gauss2_perdir(self.P, var_c, y_k, self.n, self.dv, self.dv2, var_cross)
-            else:
-                logc_full, _, _, _ = _log_gauss2(self.P, var_c, y, self.n, self.dv, self.dv2)
+            logc_full, _, _, _ = _log_gauss2(self.P, var_c, y_k, self.n, self.dv, self.dv2, var_cross)
             logc_max = float(logc_full.max())
         top = max(logc_max, logo, logs)
         w_use = w if all_dv else w[self.real_idx]
@@ -484,25 +459,15 @@ class Live:
             ks_y = Ks @ y
             w1 = real @ self.dv_real
             w2 = real @ self.dv2_real
-            if not has_curve:
-                K = self.P @ inv
-                m_n = w1 @ self.n
-                mean = K @ (r_sum * y - m_n) + still * ks_y
-                ym = np.outer(y, m_n)
-                ee = r_sum * np.outer(y, y) - ym - ym.T + (self.n * w2[:, None]).T @ self.n
-                second = K @ ee @ K.T + still * np.outer(ks_y, ks_y)
-                self.P = (r_sum * (self.P - K @ self.P) + still * (self.P - Ks @ self.P) + (rest - still) * self.P
-                          + second - np.outer(mean, mean))
-            else:
-                K_k = np.einsum("ij,kjl->kil", self.P, inv_k)
-                res1 = w0[:, None] * y_k - w1[:, None] * self.n
-                mean = np.einsum("kij,kj->i", K_k, res1) + still * ks_y
-                yy = w0[:, None, None] * (y_k[:, :, None] * y_k[:, None, :])
-                yn = w1[:, None, None] * (y_k[:, :, None] * self.n[:, None, :] + self.n[:, :, None] * y_k[:, None, :])
-                nn_t = w2[:, None, None] * (self.n[:, :, None] * self.n[:, None, :])
-                second = np.einsum("kij,kjl,kml->im", K_k, yy - yn + nn_t, K_k) + still * np.outer(ks_y, ks_y)
-                kp_avg = np.einsum("k,kij,jl->il", w0, K_k, self.P)
-                self.P = self.P - kp_avg - still * (Ks @ self.P) + second - np.outer(mean, mean)
+            K_k = np.einsum("ij,kjl->kil", self.P, inv_k)
+            res1 = w0[:, None] * y_k - w1[:, None] * self.n
+            mean = np.einsum("kij,kj->i", K_k, res1) + still * ks_y
+            yy = w0[:, None, None] * (y_k[:, :, None] * y_k[:, None, :])
+            yn = w1[:, None, None] * (y_k[:, :, None] * self.n[:, None, :] + self.n[:, :, None] * y_k[:, None, :])
+            nn_t = w2[:, None, None] * (self.n[:, :, None] * self.n[:, None, :])
+            second = np.einsum("kij,kjl,kml->im", K_k, yy - yn + nn_t, K_k) + still * np.outer(ks_y, ks_y)
+            kp_avg = np.einsum("k,kij,jl->il", w0, K_k, self.P)
+            self.P = self.P - kp_avg - still * (Ks @ self.P) + second - np.outer(mean, mean)
             self.P = (self.P + self.P.T) * 0.5
             # ... kept by tilting the vertical, and carrying the basis along
             up = self.up + (float(mean[0]) * self.e1 + float(mean[1]) * e2) / G

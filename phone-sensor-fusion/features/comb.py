@@ -318,41 +318,37 @@ def apply(p: dict | None, spec, f, v_grid, pooled_bins: int = 0) -> np.ndarray:
 # A line at a steady speed (a cruise) is removed too: the dynamics carry the speed through
 # it. Leave-one-out against no subtraction: 90th-percentile leg distance error 11.1 -> 4.8 %
 # filtered, 4.2 -> 2.2 % smoothed; worst leg (smoothed) 304 -> 63 %.
-BACKGROUND = {"tone_spec": (10, 3, "p80"), "accel_spec": (30, 5, "p80")}  # window s, gap s, statistic
+BACKGROUND = {"tone_spec": (10, 3, 80.0), "accel_spec": (30, 5, 80.0)}  # window s, gap s, percentile
 
 
-def subtract_background(spec: np.ndarray, window: int, gap: int, stat: str) -> np.ndarray:
+def subtract_background(spec: np.ndarray, window: int, gap: int, pct: float) -> np.ndarray:
     """[T, F] line prominence (dB above the spectral floor, features/frames.py) -> the same
     with what was steady over the recent past taken out: per bin, the excess power over the
-    floor minus its mean (`stat` "mean") or a percentile ("p80") over the `window` frames
-    ending `gap` frames before (fewer at the start), clipped at 0, back to dB. Causal."""
+    floor minus its `pct`-th percentile over the `window` frames ending `gap` frames before
+    (fewer at the start), clipped at 0, back to dB. Causal."""
     e = np.maximum(10 ** (np.asarray(spec, dtype=np.float32) / 10) - 1, 0)
     T = len(e)
     hi = np.maximum(np.arange(T) - gap + 1, 0)  # the background of frame t is frames [hi - window, hi)
     lo = np.maximum(hi - window, 0)
-    if stat == "mean":
-        c = np.r_[np.zeros((1, e.shape[1]), np.float64), np.cumsum(e, axis=0, dtype=np.float64)]
-        bg = (c[hi] - c[lo]) / np.maximum(hi - lo, 1)[:, None]
-    else:
-        q = float(stat.removeprefix("p"))
-        bg = np.zeros_like(e)
-        full_start = window + gap - 1
-        for t in range(gap, min(full_start, T)):
-            bg[t] = np.percentile(e[lo[t]:hi[t]], q, axis=0)
-        if T > full_start:
-            win = np.lib.stride_tricks.sliding_window_view(e, window, axis=0)[:T - full_start]
-            pos = (q / 100.0) * (window - 1)
-            k0, k1 = int(np.floor(pos)), int(np.ceil(pos))
-            frac = np.float32(pos - k0)
-            chunk = 256
-            for start in range(0, T - full_start, chunk):
-                w_c = win[start:start + chunk]
-                dst = bg[full_start + start:full_start + start + len(w_c)]
-                if k0 == k1:
-                    dst[:] = np.partition(w_c, k0, axis=-1)[..., k0]
-                else:
-                    part = np.partition(w_c, (k0, k1), axis=-1)
-                    dst[:] = (np.float32(1.0) - frac) * part[..., k0] + frac * part[..., k1]
+    q = float(pct)
+    bg = np.zeros_like(e)
+    full_start = window + gap - 1
+    for t in range(gap, min(full_start, T)):
+        bg[t] = np.percentile(e[lo[t]:hi[t]], q, axis=0)
+    if T > full_start:
+        win = np.lib.stride_tricks.sliding_window_view(e, window, axis=0)[:T - full_start]
+        pos = (q / 100.0) * (window - 1)
+        k0, k1 = int(np.floor(pos)), int(np.ceil(pos))
+        frac = np.float32(pos - k0)
+        chunk = 256
+        for start in range(0, T - full_start, chunk):
+            w_c = win[start:start + chunk]
+            dst = bg[full_start + start:full_start + start + len(w_c)]
+            if k0 == k1:
+                dst[:] = np.partition(w_c, k0, axis=-1)[..., k0]
+            else:
+                part = np.partition(w_c, (k0, k1), axis=-1)
+                dst[:] = (np.float32(1.0) - frac) * part[..., k0] + frac * part[..., k1]
     return (10 * np.log10(1 + np.maximum(e - bg, 0))).astype(spec.dtype)
 
 
