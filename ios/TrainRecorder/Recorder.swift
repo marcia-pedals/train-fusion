@@ -33,8 +33,8 @@ struct RideInfo: Equatable {
     /// What's wrong with a typed trip number, or nil.
     static func problem(trip: String) -> String? {
         let digits = !trip.isEmpty && trip.allSatisfy { $0.isASCII && $0.isNumber }
-        guard digits, trip.count == 3, "13569".contains(trip.first!) else {
-            return "A trip number has 3 digits and starts with 1, 3, 5, 6 or 9."
+        guard digits, trip.count == 3, "134569".contains(trip.first!) else {
+            return "A trip number has 3 digits and starts with 1, 3, 4, 5, 6 or 9."
         }
         return nil
     }
