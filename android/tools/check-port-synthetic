@@ -1,0 +1,19 @@
+#!/bin/sh
+# Checks the Kotlin port of the model (core/) against phone-sensor-fusion on a made-up
+# ride (tools/synthetic_recording.py): replays it through the Kotlin model as it is, with
+# -causal and with -exact, and compares each with the pipeline run the same way
+# (`python -m app.compare`: features, the filter, the acceleration's tracker, stops, the
+# station layer and its stop patterns). Needs no recordings or labels, only ffmpeg and
+# phone-sensor-fusion's Python: run it in the repo's nix shell, from anywhere.
+#   android/tools/check-port-synthetic
+set -e
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+id=20000101T000000Z  # made up
+python tools/synthetic_recording.py ../ios/TrainRecorder/model.json "$tmp/raw/$id"
+for m in "" -causal -exact; do
+  ./gradlew -q :core:replay --args="$m $tmp/raw/$id $tmp/dump$m"
+done
+python tools/compare_synthetic.py "$tmp/raw" "$id" "$tmp/derived" \
+  "$tmp/dump/$id.jsonl" --causal "$tmp/dump-causal/$id.jsonl" --exact "$tmp/dump-exact/$id.jsonl" 2>&1 | grep -v "^warning"

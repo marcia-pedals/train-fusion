@@ -1,0 +1,38 @@
+#!/bin/sh
+# The Android version of bin/ios-sim-replay: install the app on the phone or emulator adb
+# sees, copy recordings from recordings/raw in the shared data directory (~/data/train-fusion)
+# onto it, replay each flat out through the app's model (dump on), pull the dumps and compare
+# them with the Python pipeline (python -m app.compare: features, then speed, legs and
+# stations against the labels and the map).
+#   android/tools/replay-on-device                      # every recording
+#   android/tools/replay-on-device <recording id> ...   # some
+#   android/tools/replay-on-device --causal [...]       # without the gyro's yaw rate, against the
+#                                                       # pipeline the same (app/compare.py)
+#   android/tools/replay-on-device --exact [...]        # without acceleration, yaw and heading, likewise
+# Needs adb, and once `cd phone-sensor-fusion && python -m app.export` (the reference features).
+set -e
+cd "$(dirname "$0")/../.."
+REC=${TRAIN_FUSION_SHARED:-$HOME/data/train-fusion}/recordings
+PKG=io.github.danielkarp.trainfusion
+FILES=/sdcard/Android/data/$PKG/files  # (Android 11+; on Android 10 the app keeps them internally)
+MODE=
+case "$1" in --exact|--causal) MODE=$1; shift;; esac
+(cd android && ./gradlew -q :app:installDebug)
+out=$(mktemp -d)
+[ $# -gt 0 ] || set -- $(cd "$REC/raw" && ls)
+adb shell rm -rf "$FILES/replay_dump"
+for r in "$@"; do
+  adb shell "[ -d $FILES/recordings/$r ]" || adb push "$REC/raw/$r" "$FILES/recordings/$r" >/dev/null
+  adb shell am force-stop $PKG
+  adb shell am start -n $PKG/.MainActivity --es autoreplay "$r" --es replayspeed max --ez dump true \
+    ${MODE:+--ez ${MODE#--} true} >/dev/null
+  f="$FILES/replay_dump/$r.jsonl"; prev=-1
+  while :; do  # done when the dump stops growing
+    sleep 3; n=$(adb shell "wc -l < $f 2>/dev/null || echo 0" | tr -d '\r')
+    [ "$n" = "$prev" ] && [ "$n" -gt 5 ] && break; prev=$n
+  done
+  # (the spectra app.compare reads beside each dump)
+  for x in jsonl tone.f32 accel.f32; do adb pull "$FILES/replay_dump/$r.$x" "$out/$r.$x" >/dev/null; done
+done
+adb shell am force-stop $PKG
+bin/psf-dev python -m app.compare $MODE "$out"/*.jsonl 2>&1 | grep -v "^warning"

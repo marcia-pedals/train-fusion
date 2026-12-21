@@ -54,6 +54,11 @@ filter in Swift. For now:
 Recordings (the files a recording consists of, `docs/recorder.md`) are different: those
 are data we keep, and their format should only grow.
 
+The Android app (`android/`) ports the same inference to Kotlin (`android/core/`) under the
+same rules: it reads the same `model.json` and `gtfs.json` (copied from `ios/` at build
+time), shares no code with the Python model, and is checked with `python -m app.compare` too
+(`android/README.md`). Its recordings are in the same format.
+
 ## Caltrain car numbers in recording metadata
 
 `meta.json`'s `ride.car_number` is always the exact car number: 3-digit numbers are end
@@ -94,6 +99,8 @@ In files git sees:
   tells which ride it was or how many there are.
 - **No quotes from transcripts**, of announcements or of people.
 - **No figures made from a recording.** Say which command draws it instead.
+- **No crash reports from the Android app as they are** (`android/README.md`): their file
+  paths can name a recording. Take the ids out first.
 - Only `phone-sensor-fusion/params/all.json` is checked in: it is fitted on every ride
   and names none.
 
