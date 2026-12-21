@@ -154,17 +154,24 @@ def _fit_table_detail(items: list, f: np.ndarray, r: float) -> tuple[list, dict]
                 off += np.bincount(vbi[okd] * nz + np.digitize(zd[okd], Z_EDGES), minlength=nv * nz).reshape(nv, nz)
                 z_off_sum += np.bincount(vbi[okd], weights=zd[okd], minlength=nv)
                 z_off_cnt += np.bincount(vbi[okd], minlength=nv)
-    p_on = (on + SMOOTH) / (on + SMOOTH).sum(axis=1, keepdims=True)
+    # `off` collects len(DETUNE) detuned samples per frame while `on` collects one, so
+    # scale `on`'s pseudo-count down by the band's off/on sample ratio (keeping SMOOTH on
+    # `off`): empty tail cells then have p_on == p_off (raw LLR 0) instead of +log(8).
+    band_cnt = on.sum(axis=1)
+    off_cnt = off.sum(axis=1)
+    scale = np.where((band_cnt > 0) & (off_cnt > 0),
+                     off_cnt / np.maximum(band_cnt, 1.0), float(len(DETUNE)))[:, None]
+    s_on = SMOOTH / scale
+    p_on = (on + s_on) / (on + s_on).sum(axis=1, keepdims=True)
     p_off = (off + SMOOTH) / (off + SMOOTH).sum(axis=1, keepdims=True)
     raw = np.log(p_on / p_off)
     # more prominence can't be less evidence: per speed band, the non-decreasing
     # table closest to the raw log-ratios (weighted by how many frames each cell has),
     # then shifted so that a spectrum without the partial averages a ratio of 1
-    llr = np.stack([_isotonic(raw[b], on[b] + off[b] / len(DETUNE) + SMOOTH)
+    llr = np.stack([_isotonic(raw[b], on[b] + off[b] / scale[b, 0] + s_on[b, 0])
                     for b in range(nv)])
     llr -= np.log(np.sum(p_off * np.exp(llr), axis=1, keepdims=True))
     # a speed band with hardly any data says nothing
-    band_cnt = on.sum(axis=1)
     llr[band_cnt < 30] = 0.0
     llr_clipped = np.clip(llr, *LLR_CLIP)
     table = llr_clipped.round(3).tolist()

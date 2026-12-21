@@ -49,7 +49,9 @@ out, against no subtraction: 90th-percentile leg distance error 11.1 → 4.8 % f
 **Speed from lines** (`comb.py`). Fitted from speed labels: (1) the ratios frequency ÷ speed
 at which lines appear (the peaks of the ratio spectrum; 26.4, 52.7 and 58.1 Hz per m/s for
 audio), and (2) per ratio and speed band, a table of log p(prominence | partial here) −
-log p(prominence | no partial), made non-decreasing in prominence by isotonic regression.
+log p(prominence | no partial), with `on`'s pseudo-count scaled down by the band's `off / on`
+sample ratio (`len(DETUNE)`) so empty high-prominence tail cells sit at 0 rather than
+`+log(len(DETUNE))`, made non-decreasing in prominence by isotonic regression.
 Applied, it sums the tables at ratio × v for every candidate speed v. Where a partial is
 never visible (the motor tone below 10 m/s) the table comes out flat by itself.
 

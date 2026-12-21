@@ -420,6 +420,7 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
         hz = motion.horizontal(f)
         h, turning = along.steps(hz["h"][:T], 10.0 ** f["gyro_rms"][:T].astype(float))
         turn = along.turned(f["frame_q"][:T])
+        turn_u = along.resting_turn(f["frame_q"][:T], hz["e1"][:T], hz["e2"][:T], phone == phone_state.RESTING)
     if "accel" in use or use_rumble:
         for _ in range(N_REFINE):
             ar_arg = None
@@ -428,8 +429,9 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
                 log_b, ar_arg = _rumble_inputs(rumble_offset)
             factors = None
             if "accel" in use:
-                dv = np.r_[np.diff(gamma @ states.V), 0.0] / states.DT
-                al = along.estimate(h, turning, turn, dv, None if al is None else al.zero)
+                v_cur = gamma @ states.V
+                dv = np.r_[np.diff(v_cur), 0.0] / states.DT
+                al = along.estimate(h, turning, turn, dv, None if al is None else al.zero, turn_u=turn_u, v=v_cur)
                 factors = emissions.accel_factor(al.a[:, None], al.sd[:, None], dv_u[None, :])
             trans = _Trans(base, heard_smooth, factors, None if al is None else al.used, ar=ar_arg)
             msgs = hmm.messages(log_b, trans, prior)

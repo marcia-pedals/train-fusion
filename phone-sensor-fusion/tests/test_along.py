@@ -376,3 +376,39 @@ def test_live_preserves_heading_during_long_stand():
     for _ in range(180):  # 3-minute stand at a station with doors open
         live.step(acc[0], 0.006, 0.0, 0.0, np.zeros(len(grid)), 1.0, 0.0)
     assert live.u[1]  # still known after 3-minute stand
+
+
+def test_estimate_tracks_resting_curve_without_fake_braking():
+    """Hindsight along.estimate() with resting_turn() rotates u through a sharp 45-deg
+    approach curve (0.07 rad/s) and removes lateral centripetal acceleration from rest,
+    avoiding the fake braking that a 300 s window in the gyro frame otherwise produces."""
+    rng = np.random.default_rng(14)
+    T = 400
+    v = np.zeros(T)
+    dv = np.zeros(T)
+    dv[20:45] = 0.6  # accelerate to 15 m/s
+    dv[280:305] = -0.6  # brake to stop
+    for t in range(T - 1):
+        v[t + 1] = max(v[t] + dv[t], 0.0)
+    # 11 s curve at 0.07 rad/s (~44 deg total turn) while cruising at 15 m/s
+    w = np.zeros(T)
+    w[140:151] = 0.07
+    th = np.r_[0.0, np.cumsum(w[:-1])]
+    # Quaternion rotating phone axes about +z (matches e1=[1,0,0], e2=[0,1,0])
+    frame_q = np.column_stack([np.zeros(T), np.zeros(T), np.sin(th / 2), np.cos(th / 2)])
+    e1 = np.tile([1.0, 0.0, 0.0], (T, 1))
+    e2 = np.tile([0.0, 1.0, 0.0], (T, 1))
+    tu = along.resting_turn(frame_q, e1, e2, np.ones(T, bool))
+    assert np.allclose(tu[140:151], 0.07, atol=1e-6)
+
+    u_true = np.column_stack([np.cos(th), np.sin(th)])
+    c_vec = (along.CROSS_GAIN * v * w)[:, None] * np.column_stack([u_true[:, 1], -u_true[:, 0]])
+    h = -dv[:, None] * u_true + c_vec + 0.01 * rng.standard_normal((T, 2))
+    turning, turn = np.full(T, 0.005), np.abs(w)
+
+    al = along.estimate(h, turning, turn, dv, turn_u=tu, v=v)
+    al = along.estimate(h, turning, turn, dv, al.zero, turn_u=tu, v=v)
+    # Without fake braking during the curve, along-track accel stays near 0
+    assert np.abs(al.a[140:151]).max() < 0.05
+    # Heading rotated cleanly with the 44-deg curve
+    assert (al.u[200] @ u_true[200]) > 0.995

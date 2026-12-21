@@ -74,11 +74,16 @@ For the smoothed estimates, `infer.py` runs once without the acceleration, then 
 each time first finding:
 
 - the direction: the horizontal acceleration regressed on the believed change of speed, in
-  a window of some minutes around each moment. The slope's length says how much of the
+  a window of some minutes around each moment (after un-rotating resting-phone curve yaw
+  from `resting_turn()`, then rotating back, so sharp curves turn `u` immediately rather
+  than smearing across the 5-minute window). The slope's length says how much of the
   believed speed change shows (0.98–1.0 with the phone resting or in a hand); where it is
   under 0.3 the acceleration isn't used;
-- the zero: what is left after the believed speed change, smoothed as a random walk (a
-  Kalman smoother) that may step by 0.05 m/s² per radian the phone was turned. Seconds in
+- the zero: what is left after the believed speed change (and resting-phone lateral curve
+  acceleration `CROSS_GAIN` × v × w), smoothed as a random walk (a
+  Kalman smoother) that may step by 0.05 m/s² per radian the phone was turned, with a wider
+  believed-acceleration uncertainty (`ZERO_DV_SD_INIT`) on the first un-accelerated pass so
+  a first-pass speed error doesn't bend the zero. Seconds in
   which the phone is being turned say little about it: there the first pass is least
   reliable, and a zero fitted to them takes a train's braking for tilt (as when a rider
   gets up while the train brakes into a stop).

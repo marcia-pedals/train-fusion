@@ -161,6 +161,20 @@ def test_isotonic():
     assert np.allclose(comb._isotonic(np.array([1.0, 3.0, 2.0, 4.0]), np.ones(4)), [1, 2.5, 2.5, 4])
 
 
+def test_comb_empty_high_z_tail_has_zero_llr():
+    """With symmetric on/off smoothing, an absent partial in a speed band must keep empty
+    high-prominence tail cells near 0 instead of jumping to +log(len(DETUNE))."""
+    rng = np.random.default_rng(7)
+    f = np.arange(0, 60, 0.05)
+    v = rng.uniform(1.2, 4.8, 600)  # all in band 0 (< 5 m/s)
+    # Pure noise bounded below 8 dB: high-z tail cells (>= 14 dB) are empty in both on and off
+    spec = rng.uniform(0.0, 7.0, size=(len(v), len(f))).astype(np.float32)
+    items, _ = comb._prepare_items([spec], [v], [np.ones(len(v), bool)])
+    table, detail = comb._fit_table_detail(items, f, 0.7)
+    assert max(table[0]) < 0.25
+    assert abs(detail["raw_llr"][0][-1]) < 1e-3
+
+
 def test_phone_state_classify_thresholds():
     from features import phone_state
     f = {"gyro_rms": np.array([-2.2, -1.71, -1.7, -1.1, -0.61, -0.6, 0.1])}

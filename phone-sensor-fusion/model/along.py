@@ -37,6 +37,8 @@ import math
 
 import numpy as np
 
+from common.dsp import quat_conj, quat_mul, quat_rotate
+
 G = 9.80665
 
 # sd (m/s^2) of a second's reading about the train's acceleration: ACCEL_SD with the phone
@@ -62,6 +64,7 @@ ZERO_WALK_PER_RAD = 0.05
 # tilt: the zero is then carried over from the still seconds on either side instead.
 ZERO_SD_PER_RAD_S = 1.0
 ZERO_DV_SD = 0.15
+ZERO_DV_SD_INIT = 0.25  # wider on the first pass, when dv has no accelerometer input yet
 AXIS_S = 300.0  # sd of the Gaussian window the direction is fitted over
 AXIS_STEP_S = 30  # ... at centres this far apart, interpolated between
 # A believed speed change beyond this (m/s^2) is no train's: the belief jumping (before the
@@ -128,19 +131,55 @@ def turned(frame_q: np.ndarray) -> np.ndarray:
     return np.r_[2 * np.arccos(np.abs((q[:-1] * q[1:]).sum(axis=1)).clip(0, 1)), 0.0]
 
 
-def estimate(h: np.ndarray, turning: np.ndarray, turn: np.ndarray, dv: np.ndarray, zero: np.ndarray | None = None) -> Along:
+def _rot2(v: np.ndarray, ang: np.ndarray) -> np.ndarray:
+    """Rotate [T, 2] vectors `v` by angles `ang` (rad) in the (e1, e2) plane."""
+    c, s = np.cos(ang), np.sin(ang)
+    return np.stack([c * v[:, 0] - s * v[:, 1], s * v[:, 0] + c * v[:, 1]], axis=1)
+
+
+def resting_turn(frame_q: np.ndarray, e1: np.ndarray, e2: np.ndarray, resting: np.ndarray) -> np.ndarray:
+    """[T] signed vertical yaw turn (rad) over each step t -> t + 1 while the phone rests
+    on the train, on the horizontal basis (e1, e2); 0 outside resting pairs or above
+    CROSS_MAX_TURN."""
+    T = len(resting)
+    out = np.zeros(T)
+    if T < 2:
+        return out
+    fq = frame_q[:T].astype(float)
+    dq = quat_mul(fq[1:], quat_conj(fq[:-1]))
+    e1_s, e2_s = e1[:T - 1], e2[:T - 1]
+    e1_then = quat_rotate(dq, e1_s)
+    tu = np.arctan2((e1_then * e2_s).sum(axis=1), (e1_then * e1_s).sum(axis=1))
+    ok = resting[:-1] & resting[1:] & (np.abs(tu) < CROSS_MAX_TURN)
+    out[:-1] = np.where(ok, tu, 0.0)
+    return out
+
+
+def estimate(h: np.ndarray, turning: np.ndarray, turn: np.ndarray, dv: np.ndarray,
+             zero: np.ndarray | None = None, turn_u: np.ndarray | None = None,
+             v: np.ndarray | None = None) -> Along:
     """One round: the direction and the zero from the speed changes `dv` ([T], frame t to
     t + 1, m/s^2) the model believes for now, and with them the reading. h, turning: from
     steps(); turn: from turned(). zero: the last round's, if any (taken out before fitting
-    the direction)."""
+    the direction). turn_u: optional [T] resting-phone curve yaw per step (resting_turn());
+    un-rotated before fitting the slowly varying axis so sharp curves don't smear across
+    AXIS_S, and with speed `v` used to remove lateral centripetal acceleration from `rest`."""
     sd = np.hypot(ACCEL_SD, ACCEL_SD_PER_RAD_S * turning)
-    slope = axis(h if zero is None else h - zero, dv, sd)
+    h_in = h if zero is None else h - zero
+    if turn_u is not None:
+        theta = np.r_[0.0, np.cumsum(turn_u[:-1])]
+        slope = _rot2(axis(_rot2(h_in, -theta), dv, sd), theta)
+    else:
+        slope = axis(h_in, dv, sd)
     gain = np.linalg.norm(slope, axis=1)
     u = -slope / np.maximum(gain, 1e-9)[:, None]
-    r = ACCEL_SD**2 + (ZERO_SD_PER_RAD_S * turning) ** 2 + ZERO_DV_SD**2
+    z_dv = ZERO_DV_SD_INIT if zero is None else ZERO_DV_SD
+    r = ACCEL_SD**2 + (ZERO_SD_PER_RAD_S * turning) ** 2 + z_dv**2
     q = ZERO_WALK**2 + (ZERO_WALK_PER_RAD * turn) ** 2
     r = np.where(np.abs(dv) <= MAX_DV, r, 1e6)  # as good as missing
-    rest = h + u * dv[:, None]
+    c_vec = ((CROSS_GAIN * v * turn_u)[:, None] * np.c_[u[:, 1], -u[:, 0]]
+             if (turn_u is not None and v is not None) else 0.0)
+    rest = h - c_vec + u * dv[:, None]
     zero = np.stack([smooth_walk(rest[:, k], r, q) for k in range(2)], axis=1)
     used = gain >= MIN_GAIN
     used[-1] = False  # no step out of the last frame
@@ -193,7 +232,7 @@ KNOWN = 0.9  # u counts as known where the belief's resultant length is above th
 CROSS_GAIN = 0.85  # share of v x w felt laterally (track superelevation/cant cancels ~15%)
 CROSS_REL_SD = 0.25  # relative cross-track uncertainty of v x w (cant variation + speed error)
 CROSS_MIN_V = 10.0  # m/s
-CROSS_MAX_TURN = 0.05  # rad/s: no curve here turns a train faster
+CROSS_MAX_TURN = 0.10  # rad/s: sharp approach curves reach ~0.07 rad/s; handling is much faster
 
 
 @dataclass
