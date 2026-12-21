@@ -308,3 +308,71 @@ def test_gyro_ac_rms_invariant_to_dc_bias_and_steady_yaw():
     # Short input pads the tail cleanly to T frames
     short = frames.gyro_ac_rms(jitter[:n - 37], T)
     assert short.shape == (T,) and np.all(np.isfinite(short))
+
+
+def test_live_gyro_rate_ignores_single_frame_startup_spike():
+    """A single noisy first quiet second (> LIVE_BIAS_JUMP off) must not lock out the bias
+    tracker when subsequent quiet seconds settle on the true bias."""
+    T = 40
+    n = T * FS
+    true_bias = np.array([-0.003, 0.0005, -0.005])
+    g = np.tile(true_bias, (n, 1))
+    rot = np.zeros((n, 3))
+    # First qualifying quiet second (t=1) has a +0.6 mrad/s spike (> LIVE_BIAS_JUMP = 0.4 mrad/s)
+    rot[1 * FS:2 * FS, 1] -= 0.0006
+    out = frames.live_gyro_rate(g, rot)
+    # After LIVE_BIAS_INIT quiet seconds complete, the median ignores the t=1 spike
+    assert np.abs(out[(frames.LIVE_BIAS_INIT + 2) * FS:]).max() < 1e-9
+
+
+def test_live_handles_curve_before_direction_is_known():
+    """With a resting phone (`dq`), a curve at steady speed when u is completely unknown
+    must neither read as along-track acceleration nor leave u unknown: centripetal force
+    identifies the forward direction (axis and sign)."""
+    rng = np.random.default_rng(12)
+    grid = np.round(np.arange(-1.5, 1.51, 0.1), 2)
+    T = 40
+    v = 16.0
+    w = 0.03  # rad/s left turn -> 0.48 m/s^2 lateral
+    th = 1.1 + np.arange(T) * w
+    across = np.c_[-np.sin(th), np.cos(th)]
+    h = (along.CROSS_GAIN * v * w) * across + rng.normal(0, 0.01, (T, 2))
+    acc = np.c_[h / along.G, -np.ones(T)]
+    live = along.Live(grid, acc[0], (0.05, 1.0))
+    dq = np.array([0.0, 0.0, np.sin(w / 2), np.cos(w / 2)])
+    # Zero speed change known from other sensors, zero initial direction knowledge
+    w_dv = np.zeros(len(grid))
+    w_dv[np.argmin(np.abs(grid - 0.0))] = 1.0
+    # Pin zero first on 10 standing seconds, then enter the curve
+    for _ in range(10):
+        live.step(np.array([0.0, 0.0, -1.0]), 0.005, 0.0, 0.0, np.zeros(len(grid)), 1.0, 0.0)
+    reads = []
+    for t in range(T):
+        f = live.step(acc[t], 0.005, 0.0, v, w_dv, 0.0, 0.0, dq=dq)
+        reads.append(grid[f.argmax()])
+    # Never reads the 0.48 m/s^2 curve as large along-track acceleration
+    assert max(abs(x) for x in reads[5:]) <= 0.1 + 1e-9
+    # Curve breaks both axis and 180-deg sign ambiguity
+    u_vec, known = live.u
+    n_true = np.array([np.cos(th[-1] + w), np.sin(th[-1] + w)])
+    assert known
+    assert (-u_vec @ np.array([live.e1, np.cross(live.up, live.e1)]))[:2] @ n_true > 0.95
+
+
+def test_live_preserves_heading_during_long_stand():
+    """Once u is known, a 3-minute station stop with doors open must not decay r below KNOWN."""
+    rng = np.random.default_rng(13)
+    dv, acc, _ = _stops_and_starts(rng)
+    grid = np.round(np.arange(-1.5, 1.51, 0.1), 2)
+    live = along.Live(grid, acc[0], (0.05, 1.0))
+    v = 0.0
+    for t in range(60):  # 30s doors open, then 30s departure
+        w = np.zeros(len(grid))
+        if t >= 30:
+            w[np.argmin(np.abs(grid - dv[t]))] = 1.0
+        live.step(acc[t], 0.006, 0.0, v, w, float(t < 20), float(20 <= t < 30))
+        v += dv[t]
+    assert live.u[1]  # known after departure
+    for _ in range(180):  # 3-minute stand at a station with doors open
+        live.step(acc[0], 0.006, 0.0, 0.0, np.zeros(len(grid)), 1.0, 0.0)
+    assert live.u[1]  # still known after 3-minute stand

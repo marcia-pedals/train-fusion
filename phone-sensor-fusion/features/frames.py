@@ -102,11 +102,12 @@ ACC_POOL_BINS = 2
 
 RUMBLE_BAND = (20.0, 70.0)  # below the pitch of voices
 NEWEST = "live_ok"  # a cache without this array was written by older code: rebuilt (_needs)
-FRAMES_VERSION = 5  # bump when an existing cached array's definition changes (_needs)
+FRAMES_VERSION = 6  # bump when an existing cached array's definition changes (_needs)
 GYRO_QUIET = 0.3  # the gyro's bias is its median over this share of the seconds, those it turned least in
 GYRO_STILL = 0.02  # still_bias: a second with less rotation than this (rad/s rms) shows the bias
 GYRO_STILL_MIN = 10  # ... and after this many of them the bias is known well enough to use the frame
 LIVE_QUIET_RMS = 0.05  # live_gyro_rate: rad/s rms of device_motion["rot"] below which a second is quiet
+LIVE_BIAS_INIT = 5  # ... quiet seconds collected for the initial median bias (avoids single-frame startup spikes)
 LIVE_BIAS_JUMP = 4e-4  # ... ignore a step larger than this (rad/s): false OS recalibration plateau
 LIVE_BIAS_SLEW = 3e-6  # ... max change per quiet second (rad/s): follows thermal drift, damps noise
 VIB_BAND = (2.0, 10.0)
@@ -203,8 +204,10 @@ def live_gyro_rate(g: np.ndarray, rot: np.ndarray) -> np.ndarray:
         post-handling filter tails and startup edge clamping at t = 0.
       - Updates are capped at LIVE_BIAS_SLEW per quiet second and gated by LIVE_BIAS_JUMP,
         following slow thermal drift while rejecting discrete OS bias steps.
-      - Falls back to `rot` until the first qualifying quiet second; updates take effect on
-        the following second so every sample depends strictly on completed past seconds.
+      - Initializes from the component-wise median of the first LIVE_BIAS_INIT quiet seconds
+        so a single transient startup reading cannot lock out the jump gate, falling back to
+        `rot` until initialized; updates take effect on the following second so every sample
+        depends strictly on completed past seconds.
     """
     n = min(len(g), len(rot))
     ns = n // IMU_FS
@@ -219,12 +222,15 @@ def live_gyro_rate(g: np.ndarray, rot: np.ndarray) -> np.ndarray:
     quiet[1:] = q1[1:] & q1[:-1]
 
     cur = None
+    init_buf: list[np.ndarray] = []
     for t in range(ns):
         if cur is not None:
             out[t * IMU_FS:(t + 1) * IMU_FS] = g_s[t] - cur
         if quiet[t]:
             if cur is None:
-                cur = b_os[t].copy()
+                init_buf.append(b_os[t])
+                if len(init_buf) >= LIVE_BIAS_INIT:
+                    cur = np.median(init_buf, axis=0)
             else:
                 diff = b_os[t] - cur
                 if float(np.linalg.norm(diff)) <= LIVE_BIAS_JUMP:

@@ -304,12 +304,14 @@ def apply(p: dict | None, spec, f, v_grid, pooled_bins: int = 0) -> np.ndarray:
 #          after one). Gap 3 s: the spectrum is pooled +-6 Hz, and under gentle traction
 #          the tone's first partial moves ~4 Hz/s, so the last two seconds still overlap
 #          this one's line and would take a slowly changing tone out with them.
-#   wheel  the mean. Gap 5 s: an accel frame's 5 s window is centred on it, so the four
-#          before it share samples with it.
+#   wheel  the 80th percentile over 30 s, gap 5 s: an accel frame's 5 s window is centred on
+#          it (so the four before it share samples), and the longer percentile window removes
+#          constant-frequency car-body/HVAC vibration lines that pulse on a 10-20 s cycle
+#          without touching wheel lines that move during traction or braking.
 # A line at a steady speed (a cruise) is removed too: the dynamics carry the speed through
 # it. Leave-one-out against no subtraction: 90th-percentile leg distance error 11.1 -> 4.8 %
 # filtered, 4.2 -> 2.2 % smoothed; worst leg (smoothed) 304 -> 63 %.
-BACKGROUND = {"tone_spec": (10, 3, "p80"), "accel_spec": (10, 5, "mean")}  # window s, gap s, statistic
+BACKGROUND = {"tone_spec": (10, 3, "p80"), "accel_spec": (30, 5, "p80")}  # window s, gap s, statistic
 
 
 def subtract_background(spec: np.ndarray, window: int, gap: int, stat: str) -> np.ndarray:

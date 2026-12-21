@@ -81,6 +81,7 @@ TERMINUS_TOL_M = 200.0  # distance floor (m) for open-tail overshoot checks at a
 YAW_SD = 0.004  # rad/s: gyro noise and the bias left after removing the stretch median
 YAW_OUTLIER = 0.05  # share of yaw readings that aren't the track (a nudge of the phone)
 YAW_WEIGHT = 0.2  # consecutive seconds of yaw residual are correlated: count 1 in 5
+YAW_FREE_FALLBACK = 0.05  # share of leg weight kept yaw-free (for severely misaligned outlier legs)
 MIN_YAW_SPEED = 5.0  # m/s; below this v x curvature is too small to matter
 YAW_CROSS_SD = 0.008  # rad/s: that yaw rate's error (7 mrad/s against the map, in a hand)
 # heading (recordings with fused attitude): on most rides it is within 20 degrees of the
@@ -232,29 +233,33 @@ def _span_obs(tr, dist, v, meas, use, t0, t1, d, n_false, pre_line):
     np.fill_diagonal(lcore_obs, -np.inf)
     np.fill_diagonal(lout_obs, -np.inf)
 
-    lcore_base = lcore_obs + log_trans_base
-    lout_base = lout_obs + log_trans_base
-    total_line = float(_lse(np.logaddexp(lcore_base, lout_base), axis=None))
+    ldist_obs = np.logaddexp(lcore_obs, lout_obs)
+    ldist_base = ldist_obs + log_trans_base
+    total_line = float(_lse(ldist_base, axis=None))
     if not np.isfinite(total_line):  # nothing explains it: its distance anywhere on the line
-        lw_obs = np.logaddexp(lcore_obs, lout_obs)
-        np.fill_diagonal(lw_obs, -np.inf)
-        return lw_obs, -math.log(tr.length_m)
+        np.fill_diagonal(ldist_obs, -np.inf)
+        return ldist_obs, -math.log(tr.length_m)
 
-    lw_core_obs = lcore_obs
-    if "yaw" in use:
-        mask = lcore_obs >= lcore_obs.max() - LEG_PRUNE
-        a, b = np.nonzero(mask)
-        if len(a):
-            ls_vals = _leg_yaw_ll(tr, dist, v, meas, t0, t1, a, b, d)
-            ls = np.full((n, n), float(ls_vals.min()))
-            ls[a, b] = ls_vals
-            np.fill_diagonal(ls, -np.inf)
-            core_total = float(_lse(lcore_base, axis=None))
-            if np.isfinite(core_total):
-                c_yaw = core_total - float(_lse(lcore_base + ls, axis=None))
-                lw_core_obs = lcore_obs + ls + c_yaw
+    if "yaw" not in use:
+        np.fill_diagonal(ldist_obs, -np.inf)
+        return ldist_obs, total_line
 
-    lw_obs = np.logaddexp(lw_core_obs, lout_obs)
+    # Score yaw across all plausible station pairs (both core and moderate-error Laplace legs,
+    # e.g. slow curvy legs at 2-5% distance error whose curves still align cleanly), keeping a
+    # small yaw-free fallback so severely stretched outlier legs survive. Both terms normalize
+    # to `total_line` so yaw never biases p_real.
+    mask = ldist_obs >= ldist_obs.max() - LEG_PRUNE
+    a, b = np.nonzero(mask)
+    if not len(a):
+        np.fill_diagonal(ldist_obs, -np.inf)
+        return ldist_obs, total_line
+    ls_vals = _leg_yaw_ll(tr, dist, v, meas, t0, t1, a, b, d)
+    ls = np.full((n, n), float(ls_vals.min()))
+    ls[a, b] = ls_vals
+    np.fill_diagonal(ls, -np.inf)
+    c_yaw = total_line - float(_lse(ldist_base + ls, axis=None))
+    lw_obs = np.logaddexp(math.log1p(-YAW_FREE_FALLBACK) + ldist_obs + ls + c_yaw,
+                          math.log(YAW_FREE_FALLBACK) + ldist_obs)
     np.fill_diagonal(lw_obs, -np.inf)
     return lw_obs, total_line
 
