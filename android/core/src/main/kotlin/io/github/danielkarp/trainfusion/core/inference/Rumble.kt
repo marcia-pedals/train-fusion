@@ -11,9 +11,8 @@ import kotlin.math.sqrt
  * The rumble's gain offset, followed causally (model/emissions.py, RumbleLive; a port of
  * ios/TrainRecorder/Inference/Rumble.swift). Phones and microphone modes differ by about 10 dB
  * in level, and seats and pockets by several more, so the rumble is fitted relative to
- * standing and each recording's offset is learnt as it goes: from seconds a filter without
- * the rumble (so it can't confirm itself) is sure of, in a door cycle or cruising fast. Before
- * it has locked on, the rumble says nothing.
+ * standing and each recording's offset is learnt as it goes: from seconds the filter is sure
+ * of, in a door cycle or cruising fast. Before it has locked on, the rumble says nothing.
  *
  * With an AR(1) residual (`ar_phi` > 0) the rumble weighs the transitions instead of each
  * second: [factor] gives that weight per edge of the transition matrix.
@@ -78,7 +77,7 @@ class RumbleLive private constructor(
         return ((1 - outlier) * exp(-0.5 * z * z) + outlier * floor).pow(q.ar_weight!!)
     }
 
-    /** Learn from second's reading `x`, given the belief `post` of the filter without the rumble. */
+    /** Learn from second's reading `x`, given the filter's belief `post` about that second. */
     fun update(x: Double, post: DoubleArray, v: DoubleArray) {
         if (!x.isFinite()) return
         var inDoor = 0.0

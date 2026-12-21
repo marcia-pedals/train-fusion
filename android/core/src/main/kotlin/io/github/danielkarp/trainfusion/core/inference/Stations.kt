@@ -19,8 +19,7 @@ import kotlin.math.sqrt
  * possible leg a -> b is weighed by its length and (where there is one) the yaw rate measured
  * along it against the map; any stop may be false (not at a station: a hold at a signal), and
  * the leg then runs on to the next. After that HMM, the latest stop's belief is updated once by
- * the compass: the heading the train left the stop before on and the one it arrived on,
- * against the track's at each station. [run] is the whole layer over the stops so far, as the
+ * the compass: the heading the train arrived on, against the track's at each station. [run] is the whole layer over the stops so far, as the
  * pipeline runs it causally at each stop. A port of ios/TrainRecorder/Inference/Stations.swift.
  *
  * `patterns`: null, only the all-stations fallback.
@@ -165,7 +164,6 @@ class StationLayer(model: Model, given: List<StopPattern>? = null) {
     class Measured(
         val dist: DoubleArray,  // m run by the start of each second (none while standing)
         val v: DoubleArray,  // m/s
-        val stand: BooleanArray,
         val yaw: Array<Double?>,  // rad/s, positive = turning left
         val yawSd: DoubleArray,
         val heading: DoubleArray?,  // compass degrees of travel, NaN where not known
@@ -318,77 +316,17 @@ class StationLayer(model: Model, given: List<StopPattern>? = null) {
         return (1 - p) * like * exp(k("HEADING_VS_ANY")) + p
     }
 
-    private class HeadingLegs(val first: DoubleArray?, val legs: Map<Int, DoubleArray>)
-
     /**
-     * The compass at stop j, on the whole line (stations.py, _heading_leg_ratios): at the first
-     * stop the heading around it; later, for every way into stop j from an earlier stop k, the
-     * heading the train left k on and the one it arrived on (their geometric mean). null when
-     * there is no heading at all.
+     * [p][u] what the compass makes of stop j within each pattern p, as a likelihood ratio to
+     * multiply its belief by: the heading the train arrived on (the half minute before the
+     * stop, not before the stop before) against the track's at each station of the pattern
+     * (stations.py, _filtered_at). null when there is no heading then.
      */
-    private fun headingLegs(j: Int, ts: IntArray, m: Measured, spans: List<Int>): HeadingLegs? {
+    private fun headingRatios(j: Int, ts: IntArray, m: Measured): List<DoubleArray>? {
         val h = m.heading ?: return null
-        val n = nS
         val tj = ts[j]
-        val first = stationLike(circularMean(h, max(tj - 30, if (j > 0) ts[j - 1] else max(tj - 15, 0)), tj + 15))
-            ?.let { arr -> DoubleArray(arr.size) { bounded(arr[it]) } }
-        if (j == 0) return first?.let { HeadingLegs(it, emptyMap()) }
-        var used = first != null
-        val legs = HashMap<Int, DoubleArray>()  // [(a * n + b) * 2 + d] log ratio
-        for (kk in spans) {
-            val tk = ts[kk]
-            val arr = stationLike(circularMean(h, max(tj - 30, tk), tj + 15))
-            var dep = tk
-            for (t in tk..min(tj, m.stand.size - 1)) if (!m.stand[t]) { dep = t; break }
-            val depLike = stationLike(circularMean(h, max(tk, dep - 5), min(dep + 30, tj + 1)))
-            if (depLike == null && arr == null) continue
-            used = true
-            val out = DoubleArray(n * n * 2)
-            for (a in 0 until n) for (b in 0 until n) for (d in 0..1) {
-                val like = if (depLike != null && arr != null) sqrt(depLike[2 * a + d] * arr[2 * b + d])
-                else depLike?.get(2 * a + d) ?: arr!![2 * b + d]
-                out[(a * n + b) * 2 + d] = ln(bounded(like))
-            }
-            legs[kk] = out
-        }
-        return if (used) HeadingLegs(first, legs) else null
-    }
-
-    /** [u] what the compass makes of stop j within pattern p, as a likelihood ratio to multiply its belief by (stations.py, _pattern_heading_ratio). */
-    private fun headingRatio(
-        p: Int, j: Int, pre: HeadingLegs, la: List<DoubleArray>, logw: Map<Int, DoubleArray>, head: DoubleArray, J: Int,
-    ): DoubleArray {
-        val s = patterns[p].stops
-        val k = s.size
-        val d = patterns[p].direction
-        val n = nS
-        if (j == 0) return DoubleArray(k) { u -> pre.first?.get(2 * s[u] + d) ?: 1.0 }
-        val lReal = ln1p(-k("P_FALSE"))
-        val logK = ln(k.toDouble())
-        val first = DoubleArray(k) { u ->
-            val i = 2 * s[u] + d
-            val fromBefore = pre.first?.let { ln(it[i]) } ?: 0.0
-            head[i] + lReal - logK + fromBefore
-        }
-        val terms = arrayListOf(first)
-        val each = DoubleArray(k)
-        for (kk in 0 until j) {
-            val w = logw[kk * J + j] ?: continue
-            val legL = pre.legs[kk]
-            val next = DoubleArray(k)
-            for (v in 0 until k) {
-                for (u in 0 until k) {
-                    val leg = legL?.get((s[u] * n + s[v]) * 2 + d) ?: 0.0
-                    each[u] = la[kk][u] + w[u * k + v] + leg
-                }
-                next[v] = logSumExp(each)
-            }
-            terms.add(next)
-        }
-        return DoubleArray(k) { u ->
-            val with = logSumExp(DoubleArray(terms.size) { terms[it][u] })
-            if (!la[j][u].isFinite() || !with.isFinite()) 1.0 else exp(min(max(with - la[j][u], -20.0), 20.0))
-        }
+        val like = stationLike(circularMean(h, max(tj - 30, if (j > 0) ts[j - 1] else max(tj - 15, 0)), tj + 15)) ?: return null
+        return patterns.map { p -> DoubleArray(p.stops.size) { bounded(like[2 * p.stops[it] + p.direction]) } }
     }
 
     // MARK: the layer
@@ -481,9 +419,7 @@ class StationLayer(model: Model, given: List<StopPattern>? = null) {
         var lastLj = -1
         if (m.heading != null) {
             for (jj in j downTo 0) {
-                val spans = (0 until jj).filter { pFalse > 0 || it == jj - 1 }
-                val pre = headingLegs(jj, ts, m, spans) ?: continue
-                lastL = List(M) { headingRatio(it, jj, pre, la[it], logw[it], heads[jj], J) }
+                lastL = headingRatios(jj, ts, m) ?: continue
                 lastLj = jj
                 break
             }
@@ -639,6 +575,47 @@ class StationLayer(model: Model, given: List<StopPattern>? = null) {
 
     /** The station of every stop in the most likely explanation, null where it was no station. */
     fun pathNames(): List<String?> = path.map { if (it >= 0) tr.stations[it] else null }
+
+    /**
+     * Track position (metres along the travel direction's profile, increasing southwards) for
+     * each second in `dist`, anchored to every real stop in `path` and scaled between
+     * consecutive real stops. null when the layer has no station path.
+     */
+    fun positions(stopTimes: List<Int>, dist: DoubleArray): DoubleArray? {
+        val dir = pathDirection ?: return null
+        if (dist.isEmpty()) return null
+        val step = if (dir == 0) 1.0 else -1.0
+        val at = tr.profiles[usual(step)].station_s
+        if (at.isEmpty()) return null
+        val loS = at.first()
+        val hiS = at.last()
+        class Anchor(val t: Int, val s: Double, val d: Double)
+        val anchors = ArrayList<Anchor>()
+        for (k in 0 until min(path.size, stopTimes.size)) {
+            if (path[k] < 0) continue
+            val t = stopTimes[k]
+            if (t >= 0 && t < dist.size) anchors.add(Anchor(t, at[path[k]], dist[t]))
+        }
+        if (anchors.isEmpty()) return null
+        val out = DoubleArray(dist.size)
+        var j = 0
+        for (t in dist.indices) {
+            while (j + 1 < anchors.size && t >= anchors[j + 1].t) j += 1
+            val pos = if (t <= anchors[0].t) {
+                anchors[0].s - step * (anchors[0].d - dist[t])
+            } else if (j + 1 >= anchors.size) {
+                anchors[j].s + step * (dist[t] - anchors[j].d)
+            } else {
+                val a = anchors[j]
+                val b = anchors[j + 1]
+                val span = b.d - a.d
+                val frac = if (span > 0) (dist[t] - a.d) / span else 0.0
+                a.s + (b.s - a.s) * frac
+            }
+            out[t] = min(max(pos, loS), hiS)
+        }
+        return out
+    }
 
     private class Segment(val last: Int, val next: Int?, val from: Double, val to: Double?)
 

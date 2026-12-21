@@ -50,9 +50,9 @@ class InferenceEngineTest {
         // the first stop is counted once the chime has been heard for a second
         assertTrue("counted at the chime: ${last.stopLog[0].at}", last.stopLog[0].at in 20..23)
         // the phone is lying still
-        assertTrue("resting: ${last.phoneP.toList()}", last.phoneP[0] > 0.9)
+        assertEquals("resting", 0, last.phoneState)
         // probabilities are probabilities
         assertEquals(1.0, last.modeP.sum(), 1e-6)
-        assertEquals(1.0, last.phoneP.sum(), 1e-6)
+        assertEquals(1.0, last.speedP.sum(), 1e-6)
     }
 }

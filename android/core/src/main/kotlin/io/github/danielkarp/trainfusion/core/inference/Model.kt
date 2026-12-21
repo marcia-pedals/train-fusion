@@ -61,20 +61,7 @@ class Model(
         val extra: Int,  // extra max-pooling (bins each side) before the lookup
     )
 
-    /**
-     * Two partials close enough to collide (the wheel's 1x line and the bogie's wheelbase),
-     * scored together through one 2-D table.
-     */
-    @Serializable
-    class Joint(
-        val bin1: IntArray, val bin2: IntArray,  // per speed state: spectrum bin of each, -1 = off the end
-        val band: IntArray,  // per speed state: first index of `table`
-        val z_edges: DoubleArray,  // prominence bins of this table (coarser than the comb's)
-        val table: List<List<DoubleArray>>,  // [speed band][bin of partial 1][bin of partial 2] log-likelihood ratio
-        val extra1: Int, val extra2: Int,
-    )
-
-    @Serializable class Comb(val partials: List<Partial>, val z_edges: DoubleArray, val joints: List<Joint>? = null)
+    @Serializable class Comb(val partials: List<Partial>, val z_edges: DoubleArray)
 
     @Serializable
     class Level(
@@ -86,8 +73,12 @@ class Model(
 
     @Serializable class Accel(val outlier: Double, val sd_outlier: Double)
 
+    /**
+     * The phone's state from each second's log10 gyro RMS: resting below `resting_max`,
+     * held below `held_max`, else handled (features/phone_state.py).
+     */
     @Serializable
-    class Phone(val mean: DoubleArray, val sd: DoubleArray, val `switch`: Double)
+    class Phone(val resting_max: Double, val held_max: Double)
 
     @Serializable class Bins(val `in`: IntArray, val side: IntArray)
 
@@ -120,7 +111,7 @@ class Model(
         val tone: LineDSP,
         val accel: LineDSP,
         val rumble_sos: List<DoubleArray>,
-        val vib_sos: List<List<DoubleArray>>,
+        val vib_sos: List<DoubleArray>,
     )
 
     /**
@@ -159,12 +150,11 @@ data class Belief(
     var second: Int = 0,  // recording time this belief is about: the latest second that is complete
     var speedMean: Double = 0.0,  // m/s
     var speedSd: Double = 0.0,
-    /** braking, coasting, accelerating at part / at full traction: P(regime | moving) */
-    var regimeP: DoubleArray = DoubleArray(0),
+    var regimeP: DoubleArray = DoubleArray(0),  // braking, coasting, accelerating: P(regime | moving)
     var speedHist: FloatArray = FloatArray(0),  // P(speed in [k, k+1) m/s), moving states only
     var pStanding: Double = 0.0,
     var modeP: DoubleArray = DoubleArray(0),  // moving, stopped before doors, door-open chime, doors open, door-close chime, stopped after doors
-    var phoneP: DoubleArray = DoubleArray(0),  // resting, held, handled
+    var phoneState: Int = 0,  // resting, held, handled (phoneNames)
     var distanceSinceStop: Double = 0.0,  // m, since the latest stop (any, real or not)
     var stops: Int = 0,  // 0 until a door chime has been heard: before that nothing is shown
     var legs: List<Double> = emptyList(),  // m, distance into each stop after the first, as measured when it was counted
@@ -187,7 +177,38 @@ data class Belief(
      */
     var toneEvidence: Double? = null,
     var wheelEvidence: Double? = null,
+    var speedP: DoubleArray = DoubleArray(0),  // P(speed = k dv), standing at k = 0 (with nothing moving that slowly)
+    var speedStep: Double = 0.25,  // m/s between entries of speedP
+    var speedMoving: Double = 0.0,  // m/s, mean speed given moving
+    var levels: List<Level> = emptyList(),  // the vibration (2..10 Hz), the rumble
+    var tone: Spectrum? = null,
+    var wheel: Spectrum? = null,
 ) {
+    /** A level measurement of the latest second (dB) and the level the belief expects. */
+    data class Level(
+        val name: String,
+        val x: Double,
+        val expected: Double?,  // null: no expectation (the rumble before its offset has locked on)
+        val sd: Double,
+        val used: Boolean,  // whether the filter weighed it this second
+        val range: ClosedFloatingPointRange<Double>,  // what a bar of it spans
+    )
+
+    /**
+     * A line spectrum the filter weighed (dB over the floor, steady lines out) and where the
+     * comb expects its lines at the speed believed for the second it describes.
+     */
+    class Spectrum(
+        val second: Int,
+        val db: FloatArray,
+        val raw: FloatArray,  // the power spectrum it was made from (dB), before the floor and the steady lines were taken out
+        val hzPerBin: Double,
+        val lines: List<Double>,  // Hz
+        val speed: Double,  // m/s, given moving, that the lines are for
+        val moving: Double,  // P(moving) in that second
+        val used: Boolean,  // false: not weighed (the wheel lines while the phone is handled)
+    )
+
     data class Station(val name: String, val southbound: Boolean, val p: Double) {
         val id: String get() = name + if (southbound) "S" else "N"
     }
@@ -217,6 +238,7 @@ data class Belief(
         var opened: Int? = null,  // the leading edge of the door-open chime, if one was heard
         var closed: Int? = null,  // ... and of the door-close chime
         var station: String? = null,  // in the most likely explanation of the stops so far; null: not at a station
+        var left: Int? = null,  // when the train was first moving again after it; null while still there
     ) {
         val id: Int get() = at
     }
@@ -236,7 +258,30 @@ data class Belief(
         data object NotYetKnown : Trip  // the position isn't confident yet
         data object UnknownPattern : Trip  // confident, but only the all-stations fallback is a likely stop pattern
         data object NoneFits : Trip  // confident, but no trip of a likely stop pattern fits the door times
-        data class Named(val name: String) : Trip  // its name, e.g. "101"
+        data class Named(override val name: String) : Trip  // its name, e.g. "101"
+
+        /** meta.json's `inferred.trip`: `status`, and `name` with "found". */
+        val status: String
+            get() = when (this) {
+                is Named -> "found"
+                Missing -> "missing"
+                NotYetKnown -> "not_yet_known"
+                UnknownPattern -> "unknown_pattern"
+                NoneFits -> "none_fits"
+            }
+
+        val name: String? get() = null  // (Named's own)
+
+        companion object {
+            fun from(status: String?, name: String?): Trip? = when (status) {
+                "found" -> name?.let { Named(it) }
+                "missing" -> Missing
+                "not_yet_known" -> NotYetKnown
+                "unknown_pattern" -> UnknownPattern
+                "none_fits" -> NoneFits
+                else -> null
+            }
+        }
     }
 
     /** A station of the trip and when it is scheduled to leave it (Unix s). */

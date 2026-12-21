@@ -458,7 +458,7 @@ class ReplayDump(folder: File, id: String) : Closeable {
         val f = engine.lastFrame ?: return
         val o = buildJsonObject {
             put("n", b.second); put("v", b.speedMean); put("v_sd", b.speedSd)
-            put("mode", nums(b.modeP)); put("phone", nums(b.phoneP))
+            put("mode", nums(b.modeP)); put("phone", b.phoneState)
             put("dist", b.distanceSinceStop); put("stops", b.stops)
             put("legs", buildJsonArray { b.legs.forEach { add(JsonPrimitive(it)) } })
             put("p_real", b.pReal?.let(::JsonPrimitive) ?: JsonNull)
@@ -476,7 +476,7 @@ class ReplayDump(folder: File, id: String) : Closeable {
                 }
             })
             put("open_chime", f.openChime); put("close_chime", f.closeChime); put("rumble_db", f.rumbleDb)
-            put("vib_low", f.vibDb[0]); put("vib_high", f.vibDb[1]); put("gyro_rms", f.gyroRms)
+            put("vib_db", f.vibDb); put("gyro_rms", f.gyroRms)
             put("acc_mean", nums(f.accMean.x, f.accMean.y, f.accMean.z))
             put("acc_live", nums(f.accLive.x, f.accLive.y, f.accLive.z))
             put("live_q", nums(f.liveQ.x, f.liveQ.y, f.liveQ.z, f.liveQ.w))

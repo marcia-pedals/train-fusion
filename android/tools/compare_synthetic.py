@@ -40,7 +40,7 @@ frames.extract(Recording(rid))
 f = frames.load(rid)
 p = json.loads((paths.PARAMS / "all.json").read_text())
 ref = {"open_chime": r(f["open_chime"], 3), "close_chime": r(f["close_chime"], 3), "rumble_db": r(f["rumble_db"], 2),
-       "vib_low": r(f["vib_db"][:, 0], 2), "vib_high": r(f["vib_db"][:, 1], 2), "gyro_rms": r(f["gyro_rms"], 3),
+       "vib_db": r(f["vib_db"], 2), "gyro_rms": r(f["gyro_rms"], 3),
        "acc_mean": r(f["acc_mean"], 4), "acc_live": r(f["acc_live"], 5), "live_q": r(f["live_q"], 5),
        "tone_spec": {str(b): r(f["tone_spec"][:, b], 2) for b in (150, 300, 475, 700)},
        "accel_spec": {str(b): r(f["accel_spec"][:, b], 2) for b in (100, 250, 500)}}

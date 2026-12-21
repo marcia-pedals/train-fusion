@@ -207,12 +207,12 @@ private fun StatusCard(belief: Belief, waiting: String?, units: Units) {
         else -> Look("Train stopped", Icons.Filled.Tram, Palette.teal)
     }
     // what the train is doing with its speed, the most likely of braking, coasting and
-    // accelerating (at part or full traction alike), as an arrow
+    // accelerating, as an arrow
     val p = belief.regimeP
-    val regime = if (p.size != 4) null else listOf(
+    val regime = if (p.size != 3) null else listOf(
         Look("Braking", Icons.Filled.SouthEast, Palette.red) to p[0],
         Look("Coasting", Icons.Filled.East, Palette.blue) to p[1],
-        Look("Accelerating", Icons.Filled.NorthEast, Palette.green) to p[2] + p[3],
+        Look("Accelerating", Icons.Filled.NorthEast, Palette.green) to p[2],
     ).let { options -> options[DoubleArray(options.size) { options[it].second }.argmax()].first }
     Card {
         // the same height whatever it says, so nothing below jumps
@@ -273,7 +273,7 @@ private fun previous(b: Belief, p: Belief.Place): String? {
 
 private fun phase(b: Belief, p: Belief.Place): PlacePhase {
     if (previous(b, p) == null || b.modeP.isEmpty()) return PlacePhase.BETWEEN
-    // Only once the latest stop has been counted (the train has stood for 10 s or so) and
+    // Only once the latest stop has been counted (the train has stood for 5 s or so) and
     // taken to be at this station: until then `p` is still the leg being finished.
     if (b.stopLog.lastOrNull()?.station != p.last || b.distanceSinceStop >= 50) return PlacePhase.BETWEEN
     // standing, and after that until the train is clearly moving

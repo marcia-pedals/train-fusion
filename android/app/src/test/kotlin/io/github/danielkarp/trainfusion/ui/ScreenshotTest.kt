@@ -63,8 +63,8 @@ class ScreenshotTest {
     private fun at(second: Int) = started / 1000.0 + second
 
     private val moving = Belief(
-        second = 1234, speedMean = 24.6, speedSd = 1.1, stops = 3, regimeP = doubleArrayOf(0.1, 0.2, 0.6, 0.1),
-        modeP = doubleArrayOf(0.97, 0.01, 0.0, 0.0, 0.0, 0.02), phoneP = doubleArrayOf(0.95, 0.04, 0.01),
+        second = 1234, speedMean = 24.6, speedSd = 1.1, stops = 3, regimeP = doubleArrayOf(0.1, 0.2, 0.7),
+        modeP = doubleArrayOf(0.97, 0.01, 0.0, 0.0, 0.0, 0.02), phoneState = 0,
         speedHist = FloatArray(39) { k -> if (k in 22..26) 0.2f else 0f }, pStanding = 0.03,
         distanceSinceStop = 1800.0, legs = listOf(2900.0, 3100.0),
         stopLog = listOf(

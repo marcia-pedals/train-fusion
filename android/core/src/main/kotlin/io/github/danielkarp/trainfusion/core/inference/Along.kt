@@ -186,6 +186,16 @@ class AlongLive private constructor(
             return U(-m / max(r, 1e-9), r > k("KNOWN"))
         }
 
+    /**
+     * The direction believed as a unit vector in the gyro frame, null while not known
+     * (model/along.py, Live.u_frame): what the station layer's compass reads.
+     */
+    val uFrame: Vec3?
+        get() {
+            val u2 = u
+            return if (u2.known) u2.u.x * e1 + u2.u.y * e2 else null
+        }
+
     /** The belief for showing ([AccelDial]). attitude: the phone's in the gyro frame at `time`, seconds into the recording. */
     fun dial(attitude: Quat, time: Double): AccelDial {
         var axisOut: Vec2? = null
@@ -284,22 +294,16 @@ class AlongLive private constructor(
     ): DoubleArray {
         var y = Vec2(g * (acc dot e1), g * (acc dot e2))
         this.y = y
-        // the curve: how far u turns over this step, and with a resting phone the sideways
-        // acceleration that goes with it, taken out
-        val m = mean
-        val r = m.length
-        val across = Vec2(-m.y, m.x) / max(r, 1e-9)
-        val maxTurn = k("CROSS_MAX_TURN")
+        // the curve: with a resting phone, turn u with the phone's attitude in the frame and
+        // take out the sideways acceleration that goes with it, v x w (otherwise u follows
+        // curves only through its random walk)
         var turnU = 0.0
-        var other: BooleanArray? = null
         if (dq != null) {
             val then = dq.rotate(e1)
             turnU = atan2(then dot e2, then dot e1)
-            if (r > k("KNOWN") && abs(turnU) < maxTurn) y -= across * (v * turnU)
-        } else if (v > k("CROSS_MIN_V") && r > k("SIGN_SURE") && axis > k("KNOWN")) {
-            // the likelier end of the axis; the other turns the other way (below)
-            turnU = max(-maxTurn, min(maxTurn, (y dot across) / v))
-            other = BooleanArray(dirs) { n0[it] * m.x + n1[it] * m.y < 0 }
+            val m = mean
+            val r = m.length
+            if (r > k("KNOWN") && abs(turnU) < k("CROSS_MAX_TURN")) y -= Vec2(-m.y, m.x) / r * (v * turnU)
         }
 
         val dvUse = if (allDv) dv else dvReal
@@ -417,15 +421,6 @@ class AlongLive private constructor(
         val forget = k("SIGN_FORGET")
         for (k in 0 until dirs) p[k] = (1 - forget) * q[k] + forget * q[(k + dirs / 2) % dirs]
         if (turnU != 0.0) {
-            if (other != null) {
-                // the end of the axis taken for the back turns the other way
-                val bins = -2 * turnU / (2 * PI / dirs)
-                val k = floor(bins).toInt()
-                val frac = bins - floor(bins)
-                val moved = DoubleArray(dirs) { if (other[it]) p[it] else 0.0 }
-                fun at(i: Int) = moved[((i % dirs) + dirs) % dirs]
-                for (i in 0 until dirs) p[i] = (if (other[i]) 0.0 else p[i]) + (1 - frac) * at(i - k) + frac * at(i - k - 1)
-            }
             turned += turnU
             directions()
         }

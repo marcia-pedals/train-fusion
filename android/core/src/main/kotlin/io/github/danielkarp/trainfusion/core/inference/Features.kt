@@ -14,8 +14,9 @@ class Frame(val second: Int) {
     var openChime = 0f
     var closeChime = 0f  // fraction of the second each chime is present
     var toneSpec = FloatArray(0)  // audio line spectrum, dB over the local floor
+    var toneRaw = FloatArray(0)  // the audio's power spectrum (dB), averaged over the second: for display only
     var rumbleDb = 0f
-    var vibDb = floatArrayOf(0f, 0f)
+    var vibDb = 0f  // |acceleration| level in 2..10 Hz, dB
     var gyroRms = 0f  // log10 rad/s
     var accMean = Vec3()  // g
     var gyroMean = Vec3()  // rad/s
@@ -109,12 +110,19 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
     private var stillBias = doubleArrayOf(0.0, 0.0, 0.0)
     private val mag = FloatBuf(4096)  // |accel|, aligned with accel.out
     private var firstMag: Float? = null
-    private val vib = d.vib_sos.map { SOSFilter(it) }
-    private val vibSum = listOf(ArrayList<Double>(), ArrayList<Double>())
+    private val vib = SOSFilter(d.vib_sos)
+    private val vibSum = ArrayList<Double>()
     private val accelSpec = SegmentSpectrum(d.accel.window, d.accel.nfft, 100f)
     private val accDb = FloatArray(d.accel.bins)
     private val accMed = FloatArray(d.accel.bins)
     private val accSeg = FloatArray(d.accel.nwin)
+
+    /**
+     * The accelerometer's power spectrum (dB) behind the latest [makeAccelSpec], before the
+     * local floor was taken out: for display only.
+     */
+    var accelRaw = FloatArray(0)
+        private set
 
     /**
      * Called with each accelerometer and rotation-rate sample as it is fed (for a replay's
@@ -197,11 +205,9 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
             if (firstMag == null) firstMag = m.toFloat()
             mag.append(m.toFloat())
             val k = accel.base + i
-            for (b in 0..1) {
-                val y = vib[b].step(m)
-                if (k / 100 >= vibSum[b].size) vibSum[b].add(0.0)
-                vibSum[b][k / 100] = vibSum[b][k / 100] + y * y
-            }
+            val y = vib.step(m)
+            if (k / 100 >= vibSum.size) vibSum.add(0.0)
+            vibSum[k / 100] = vibSum[k / 100] + y * y
         }
     }
 
@@ -244,7 +250,7 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
         chimes(n, f)
         tone(n, f)
         f.rumbleDb = (10 * log10(rumbleSum[n] / fs + 1e-16)).toFloat()
-        for (b in 0..1) f.vibDb[b] = (10 * log10(vibSum[b][n] / 100 + 1e-16)).toFloat()
+        f.vibDb = (10 * log10(vibSum[n] / 100 + 1e-16)).toFloat()
 
         // the gyro frame (features/frames.py, gyro_frame): each accelerometer sample turned
         // back by the rotation integrated up to it
@@ -360,6 +366,7 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
             accSeg[i] = if (k < 0) (firstMag ?: 1f) else mag[maxOf(k, accel.base) - accel.base]
         }
         accelSpec.db(accSeg, 0, accDb)
+        accelRaw = accDb.copyOf()
         Filters.median(accDb, d.accel.median, accMed)
         for (i in accDb.indices) accDb[i] -= accMed[i]
         val out = FloatArray(accDb.size)
@@ -416,16 +423,19 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
         val hop = t.hop!!
         val per = fs / hop
         val spec = FloatArray(t.bins)
+        val raw = FloatArray(t.bins)
         for (i in (per * n) until (per * n + per)) {
             val s = i * hop - a16Base
             toneSpec.db(a16.data, s, toneDb)
+            for (k in raw.indices) raw[k] += toneDb[k]
             Filters.median(toneDb, t.median, toneMed)
             for (k in toneDb.indices) toneDb[k] -= toneMed[k]
             Filters.maximum(toneDb, t.pool, tonePool)
             for (k in spec.indices) spec[k] += tonePool[k]
         }
         val scale = 1f / per
-        for (k in spec.indices) spec[k] *= scale
+        for (k in spec.indices) { spec[k] *= scale; raw[k] *= scale }
         f.toneSpec = spec
+        f.toneRaw = raw
     }
 }

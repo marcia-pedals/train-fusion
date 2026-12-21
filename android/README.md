@@ -320,7 +320,12 @@ written so the Python pipeline reads them unchanged:
   the audio, the phone lying still, at a time the timetable has trains) through the Kotlin
   model as it is, with `-causal` and with `-exact`, against phone-sensor-fusion run the same
   way, with `app.compare`'s tolerances: features, the filter, the acceleration's tracker,
-  stops, the station layer and its stop patterns. Needs no recordings.
+  stops, the station layer and its stop patterns. Needs no recordings. Its "current speed"
+  and "current P(moving)" lines (the belief shown, before the wheel lines of the latest
+  seconds are in) can read DIFFERENT: replay feeds each second's audio and IMU together, so
+  both apps have their latest 2 seconds unsettled where the pipeline's `v_now` assumes 3
+  (`WHEEL_LAG`). The iOS app's replay is the same. With `infer.WHEEL_LAG = 2` they agree to
+  rounding.
 - On real recordings, on a laptop (the Android `bin/ios-replay-cli`):
   `./gradlew :core:replay --args="[-causal | -exact] <recording dir | sample> <out>"` writes
   the same dump as the app's replay (`<out>/<id>.jsonl`, `.tone.f32`, `.accel.f32`), then
