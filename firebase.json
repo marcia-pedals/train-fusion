@@ -85,7 +85,7 @@
     ],
     "redirects": [
       {
-        "source": "/beta-android",
+        "source": "/android-beta.apk",
         "destination": "https://storage.googleapis.com/train-fusion-android-builds/train-fusion.apk",
         "type": 302
       }
