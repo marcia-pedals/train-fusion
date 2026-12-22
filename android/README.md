@@ -102,7 +102,7 @@ A tester needs an APK (the Play bundle below doesn't install by itself):
 
 To install, open the APK on the phone (letting the browser or file manager install unknown
 apps), or `adb install -r app-release.apk`. `just android-upload` (where `gcloud` is logged
-in) puts it at **https://train-fusion.web.app/android**, a link that downloads the latest
+in) puts it at **https://train-fusion.web.app/beta-android**, a link that downloads the latest
 uploaded build: a public bucket (`infra/android.tf`), so anyone with the link can install it.
 
 ### Setting up sign-in
