@@ -494,3 +494,30 @@ def test_open_head_bound_rejects_pre_terminus_travel_and_allows_small_jitter():
     loc_big = stations._localise(tr, meas, (), t_stop, dist_big, v, p_false=stations.P_FALSE, full=True)
     assert loc_small.filt[1, 0, 0] > 0.01
     assert loc_big.filt[1, 0, 0] < 1e-6
+
+
+def test_yaw_disambiguates_moderate_error_curvy_leg_and_preserves_p_real():
+    """A curvy leg with a +3.5% distance error (outside the 0.3% Gaussian core, inside the
+    Laplace tail) must still be scored by yaw so its curvature signature beats straighter
+    station pairs that match the measured distance more closely, without shifting p_real."""
+    tr = trackmod.load()
+    # Tamien (25) -> San Jose Diridon (24) northbound: strong S-curve, ~2814 m
+    i_tam, i_sjd = tr.stations.index("Tamien"), tr.stations.index("San Jose Diridon")
+    _, res, f = _ride([i_tam, i_sjd], {})
+    T = len(res.v)
+    t_stop = stations.stops(res, f, causal=False)
+    t0, t1 = int(t_stop[0]), int(t_stop[1])
+    stand = stations.standing(res, False)
+    # Stretch odometry by +3.5% (so distance falls outside LEG_SD=0.003 core)
+    v_stretched = res.v * 1.035
+    dist = np.r_[0, np.cumsum(np.where(stand, 0.0, v_stretched) * stations.DT)]
+    d = float(dist[t1] - dist[t0])
+    pos = (dist[t0:t1] - dist[t0]) * float(tr.leg_m(i_tam, i_sjd)) / d
+    yaw = np.full(T, np.nan)
+    yaw[t0:t1] = res.v[t0:t1] * tr.curvature_on_leg([i_tam], [i_sjd], pos)[0]
+    meas = {"yaw": yaw, "yaw_sd": np.full(T, stations.YAW_SD), "heading": None}
+    loc_no = stations._localise(tr, meas, (), t_stop, dist, v_stretched, stations.P_FALSE)
+    loc_yaw = stations._localise(tr, meas, ("yaw",), t_stop, dist, v_stretched, stations.P_FALSE)
+    assert loc_yaw.smooth[1, i_sjd, 1] > 0.80
+    assert loc_yaw.smooth[1, i_sjd, 1] > loc_no.smooth[1, i_sjd, 1] + 0.5
+    assert np.allclose(loc_yaw.p_real, loc_no.p_real, rtol=0, atol=1e-9)

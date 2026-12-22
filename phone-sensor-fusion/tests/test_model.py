@@ -161,6 +161,20 @@ def test_isotonic():
     assert np.allclose(comb._isotonic(np.array([1.0, 3.0, 2.0, 4.0]), np.ones(4)), [1, 2.5, 2.5, 4])
 
 
+def test_comb_empty_high_z_tail_has_zero_llr():
+    """With symmetric on/off smoothing, an absent partial in a speed band must keep empty
+    high-prominence tail cells near 0 instead of jumping to +log(len(DETUNE))."""
+    rng = np.random.default_rng(7)
+    f = np.arange(0, 60, 0.05)
+    v = rng.uniform(1.2, 4.8, 600)  # all in band 0 (< 5 m/s)
+    # Pure noise bounded below 8 dB: high-z tail cells (>= 14 dB) are empty in both on and off
+    spec = rng.uniform(0.0, 7.0, size=(len(v), len(f))).astype(np.float32)
+    items, _ = comb._prepare_items([spec], [v], [np.ones(len(v), bool)])
+    table, detail = comb._fit_table_detail(items, f, 0.7)
+    assert max(table[0]) < 0.25
+    assert abs(detail["raw_llr"][0][-1]) < 1e-3
+
+
 def test_phone_state_classify_thresholds():
     from features import phone_state
     f = {"gyro_rms": np.array([-2.2, -1.71, -1.7, -1.1, -0.61, -0.6, 0.1])}
@@ -200,8 +214,8 @@ def test_steady_lines_removed():
     spec[::2, 10] = 12  # on every other second
     t = np.arange(T)
     spec[t, 15 + t // 3] = 12  # moving one bin every 3 s (beyond the gap: survives)
-    for window, gap, stat in comb.BACKGROUND.values():
-        out = comb.subtract_background(spec, window, gap, stat)
+    for window, gap, pct in comb.BACKGROUND.values():
+        out = comb.subtract_background(spec, window, gap, pct)
         assert (out <= spec + 1e-3).all() and (out >= 0).all()
         late = slice(window + gap + 5, None)
         assert out[late, 5].max() < 0.5
@@ -518,8 +532,8 @@ def test_chunked_subtract_background_matches_reference():
     rng = np.random.default_rng(22)
     T, F = 600, 16
     spec = rng.uniform(0.0, 20.0, (T, F)).astype(np.float16)
-    window, gap, stat = comb.BACKGROUND["tone_spec"]
-    got = comb.subtract_background(spec, window, gap, stat)
+    window, gap, pct = comb.BACKGROUND["tone_spec"]
+    got = comb.subtract_background(spec, window, gap, pct)
     e = np.maximum(10 ** (spec.astype(np.float32) / 10) - 1, 0)
     hi = np.maximum(np.arange(T) - gap + 1, 0)
     lo = np.maximum(hi - window, 0)

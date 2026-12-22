@@ -83,8 +83,8 @@ def comb_tables(p, f, pooled):
 
 
 def steady(key):
-    window, gap, stat = comb.BACKGROUND[key]
-    return {"window": window, "gap": gap, "percentile": None if stat == "mean" else float(stat.removeprefix("p"))}
+    window, gap, pct = comb.BACKGROUND[key]
+    return {"window": window, "gap": gap, "percentile": float(pct)}
 
 
 def top(p, k=4):

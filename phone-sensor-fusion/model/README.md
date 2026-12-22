@@ -74,11 +74,16 @@ For the smoothed estimates, `infer.py` runs once without the acceleration, then 
 each time first finding:
 
 - the direction: the horizontal acceleration regressed on the believed change of speed, in
-  a window of some minutes around each moment. The slope's length says how much of the
+  a window of some minutes around each moment (after un-rotating resting-phone curve yaw
+  from `resting_turn()`, then rotating back, so sharp curves turn `u` immediately rather
+  than smearing across the 5-minute window). The slope's length says how much of the
   believed speed change shows (0.98–1.0 with the phone resting or in a hand); where it is
   under 0.3 the acceleration isn't used;
-- the zero: what is left after the believed speed change, smoothed as a random walk (a
-  Kalman smoother) that may step by 0.05 m/s² per radian the phone was turned. Seconds in
+- the zero: what is left after the believed speed change (and resting-phone lateral curve
+  acceleration `CROSS_GAIN` × v × w), smoothed as a random walk (a
+  Kalman smoother) that may step by 0.05 m/s² per radian the phone was turned, with a wider
+  believed-acceleration uncertainty (`ZERO_DV_SD_INIT`) on the first un-accelerated pass so
+  a first-pass speed error doesn't bend the zero. Seconds in
   which the phone is being turned say little about it: there the first pass is least
   reliable, and a zero fitted to them takes a train's braking for tilt (as when a rider
   gets up while the train brakes into a stop).
@@ -128,12 +133,16 @@ a resting phone's gyro and labelled speeds it is 0.9 of v × w (r 0.93-0.96 on m
 0.03 m/s² left over). The tracker uses it (`along.py`, Curves):
 
 - with the phone resting, the gyro has w itself: the direction is kept fixed in the phone's
-  own axes (turned as the phone's attitude in the frame turns), and v × w is taken out of
-  the reading before the zero sees it;
-- when not resting, the direction follows curves through its random walk (`AXIS_WALK`),
-  while the sideways reading over the believed speed above 10 m/s is still reported as a
-  yaw rate that needs no resting phone (`Result.yaw_cross`), which the station layer takes
-  where the gyro's can't be used (`stations.YAW_CROSS_SD`).
+  own axes (turned as the phone's attitude in the frame turns), and each candidate direction
+  subtracts its own sideways acceleration (`CROSS_GAIN` × v × w, with cross-track variance
+  for track cant and speed uncertainty) before updating the direction and the zero—so curves
+  work even before the direction is known and actively help identify it;
+- when not resting, the direction follows curves through the angular random walk
+  (`AXIS_WALK`), while both the random walk and end-for-end forgetting (`SIGN_FORGET`)
+  freeze while the train stands with its doors open; the sideways reading over the believed
+  speed above 10 m/s is still reported as a yaw rate that needs no resting phone
+  (`Result.yaw_cross`), which the station layer takes where the gyro's can't be used
+  (`stations.YAW_CROSS_SD`).
 
 Taken out again, each for changing nothing or for the worse when removed one at a time: a
 term for the curves as noise across the track, a loosening of the zero at readings that fit
@@ -210,11 +219,10 @@ A leg's relative distance error d / map − 1 is π N(0, σ²) + (1 − π) Lapl
 π = 0.7, σ = 0.3 % and b = 4 % (`LEG_CORE`, `LEG_SD`, `LEG_OUTLIER_B`): a core of legs
 measured well and a few far off. A Gaussian alone is far too narrow in the tails. The
 shape is the one the viewer's leg errors page fits; the values are set by hand. Yaw
-only shares out the core's weight: it compares the track with positions
-from the odometry stretched onto the leg, which a leg measured badly puts in the wrong
-places, so each pair's outlier weight is what the distance alone gives it. The heavy tails
-give every station pair some weight; yaw is only worked out for
-the pairs within `LEG_PRUNE` (20 nats) of the best by distance.
+shares out the full distance weight (both core and moderate-error Laplace legs, within
+`LEG_PRUNE` = 20 nats of the best by distance), keeping a small yaw-free fallback
+(`YAW_FREE_FALLBACK` = 5 %) so severely stretched outlier legs whose curves misalign still
+survive; both terms normalize to the distance total so yaw never biases `p_real`.
 
 A leg that fits no pair of stations for another reason (a wrong distance) doesn't wipe the
 belief out either: with probability 10⁻⁶ a leg is "unexplained" and may be any hop ahead.

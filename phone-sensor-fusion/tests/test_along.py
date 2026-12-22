@@ -308,3 +308,107 @@ def test_gyro_ac_rms_invariant_to_dc_bias_and_steady_yaw():
     # Short input pads the tail cleanly to T frames
     short = frames.gyro_ac_rms(jitter[:n - 37], T)
     assert short.shape == (T,) and np.all(np.isfinite(short))
+
+
+def test_live_gyro_rate_ignores_single_frame_startup_spike():
+    """A single noisy first quiet second (> LIVE_BIAS_JUMP off) must not lock out the bias
+    tracker when subsequent quiet seconds settle on the true bias."""
+    T = 40
+    n = T * FS
+    true_bias = np.array([-0.003, 0.0005, -0.005])
+    g = np.tile(true_bias, (n, 1))
+    rot = np.zeros((n, 3))
+    # First qualifying quiet second (t=1) has a +0.6 mrad/s spike (> LIVE_BIAS_JUMP = 0.4 mrad/s)
+    rot[1 * FS:2 * FS, 1] -= 0.0006
+    out = frames.live_gyro_rate(g, rot)
+    # After LIVE_BIAS_INIT quiet seconds complete, the median ignores the t=1 spike
+    assert np.abs(out[(frames.LIVE_BIAS_INIT + 2) * FS:]).max() < 1e-9
+
+
+def test_live_handles_curve_before_direction_is_known():
+    """With a resting phone (`dq`), a curve at steady speed when u is completely unknown
+    must neither read as along-track acceleration nor leave u unknown: centripetal force
+    identifies the forward direction (axis and sign)."""
+    rng = np.random.default_rng(12)
+    grid = np.round(np.arange(-1.5, 1.51, 0.1), 2)
+    T = 40
+    v = 16.0
+    w = 0.03  # rad/s left turn -> 0.48 m/s^2 lateral
+    th = 1.1 + np.arange(T) * w
+    across = np.c_[-np.sin(th), np.cos(th)]
+    h = (along.CROSS_GAIN * v * w) * across + rng.normal(0, 0.01, (T, 2))
+    acc = np.c_[h / along.G, -np.ones(T)]
+    live = along.Live(grid, acc[0], (0.05, 1.0))
+    dq = np.array([0.0, 0.0, np.sin(w / 2), np.cos(w / 2)])
+    # Zero speed change known from other sensors, zero initial direction knowledge
+    w_dv = np.zeros(len(grid))
+    w_dv[np.argmin(np.abs(grid - 0.0))] = 1.0
+    # Pin zero first on 10 standing seconds, then enter the curve
+    for _ in range(10):
+        live.step(np.array([0.0, 0.0, -1.0]), 0.005, 0.0, 0.0, np.zeros(len(grid)), 1.0, 0.0)
+    reads = []
+    for t in range(T):
+        f = live.step(acc[t], 0.005, 0.0, v, w_dv, 0.0, 0.0, dq=dq)
+        reads.append(grid[f.argmax()])
+    # Never reads the 0.48 m/s^2 curve as large along-track acceleration
+    assert max(abs(x) for x in reads[5:]) <= 0.1 + 1e-9
+    # Curve breaks both axis and 180-deg sign ambiguity
+    u_vec, known = live.u
+    n_true = np.array([np.cos(th[-1] + w), np.sin(th[-1] + w)])
+    assert known
+    assert (-u_vec @ np.array([live.e1, np.cross(live.up, live.e1)]))[:2] @ n_true > 0.95
+
+
+def test_live_preserves_heading_during_long_stand():
+    """Once u is known, a 3-minute station stop with doors open must not decay r below KNOWN."""
+    rng = np.random.default_rng(13)
+    dv, acc, _ = _stops_and_starts(rng)
+    grid = np.round(np.arange(-1.5, 1.51, 0.1), 2)
+    live = along.Live(grid, acc[0], (0.05, 1.0))
+    v = 0.0
+    for t in range(60):  # 30s doors open, then 30s departure
+        w = np.zeros(len(grid))
+        if t >= 30:
+            w[np.argmin(np.abs(grid - dv[t]))] = 1.0
+        live.step(acc[t], 0.006, 0.0, v, w, float(t < 20), float(20 <= t < 30))
+        v += dv[t]
+    assert live.u[1]  # known after departure
+    for _ in range(180):  # 3-minute stand at a station with doors open
+        live.step(acc[0], 0.006, 0.0, 0.0, np.zeros(len(grid)), 1.0, 0.0)
+    assert live.u[1]  # still known after 3-minute stand
+
+
+def test_estimate_tracks_resting_curve_without_fake_braking():
+    """Hindsight along.estimate() with resting_turn() rotates u through a sharp 45-deg
+    approach curve (0.07 rad/s) and removes lateral centripetal acceleration from rest,
+    avoiding the fake braking that a 300 s window in the gyro frame otherwise produces."""
+    rng = np.random.default_rng(14)
+    T = 400
+    v = np.zeros(T)
+    dv = np.zeros(T)
+    dv[20:45] = 0.6  # accelerate to 15 m/s
+    dv[280:305] = -0.6  # brake to stop
+    for t in range(T - 1):
+        v[t + 1] = max(v[t] + dv[t], 0.0)
+    # 11 s curve at 0.07 rad/s (~44 deg total turn) while cruising at 15 m/s
+    w = np.zeros(T)
+    w[140:151] = 0.07
+    th = np.r_[0.0, np.cumsum(w[:-1])]
+    # Quaternion rotating phone axes about +z (matches e1=[1,0,0], e2=[0,1,0])
+    frame_q = np.column_stack([np.zeros(T), np.zeros(T), np.sin(th / 2), np.cos(th / 2)])
+    e1 = np.tile([1.0, 0.0, 0.0], (T, 1))
+    e2 = np.tile([0.0, 1.0, 0.0], (T, 1))
+    tu = along.resting_turn(frame_q, e1, e2, np.ones(T, bool))
+    assert np.allclose(tu[140:151], 0.07, atol=1e-6)
+
+    u_true = np.column_stack([np.cos(th), np.sin(th)])
+    c_vec = (along.CROSS_GAIN * v * w)[:, None] * np.column_stack([u_true[:, 1], -u_true[:, 0]])
+    h = -dv[:, None] * u_true + c_vec + 0.01 * rng.standard_normal((T, 2))
+    turning, turn = np.full(T, 0.005), np.abs(w)
+
+    al = along.estimate(h, turning, turn, dv, turn_u=tu, v=v)
+    al = along.estimate(h, turning, turn, dv, al.zero, turn_u=tu, v=v)
+    # Without fake braking during the curve, along-track accel stays near 0
+    assert np.abs(al.a[140:151]).max() < 0.05
+    # Heading rotated cleanly with the 44-deg curve
+    assert (al.u[200] @ u_true[200]) > 0.995

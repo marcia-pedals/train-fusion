@@ -32,9 +32,9 @@ of the 35,000 frames inside labelled chimes. Leave one out: that ride's live loc
 lines stay. Max-pooled over a few bins so that a line that moves within the second isn't lost.
 
 **Steady lines taken out** (`comb.py`, `steady_removed`). Before the tables see a line
-spectrum, each bin loses what it held over the last 10 s: the excess power over the floor,
-minus its 80th percentile over seconds t−12 … t−3 (audio) or its mean over t−14 … t−5
-(accelerometer), clipped at 0. A line that stays put goes after a few seconds: a hum while
+spectrum, each bin loses what it recently held: the excess power over the floor, minus its
+80th percentile over seconds t−12 … t−3 (audio) or t−34 … t−5 (accelerometer), clipped at 0.
+A line that stays put goes after a few seconds: a hum while
 the train stands, a platform's tones, a hand's tremor. Without this, such a line reads as
 motion at whatever speed puts a partial on it, for as long as it lasts (on one ride, a hum
 through a three-minute hold read as 37 m/s until the doors opened). A line that moves, the
@@ -49,7 +49,9 @@ out, against no subtraction: 90th-percentile leg distance error 11.1 → 4.8 % f
 **Speed from lines** (`comb.py`). Fitted from speed labels: (1) the ratios frequency ÷ speed
 at which lines appear (the peaks of the ratio spectrum; 26.4, 52.7 and 58.1 Hz per m/s for
 audio), and (2) per ratio and speed band, a table of log p(prominence | partial here) −
-log p(prominence | no partial), made non-decreasing in prominence by isotonic regression.
+log p(prominence | no partial), with `on`'s pseudo-count scaled down by the band's `off / on`
+sample ratio (`len(DETUNE)`) so empty high-prominence tail cells sit at 0 rather than
+`+log(len(DETUNE))`, made non-decreasing in prominence by isotonic regression.
 Applied, it sums the tables at ratio × v for every candidate speed v. Where a partial is
 never visible (the motor tone below 10 m/s) the table comes out flat by itself.
 
@@ -77,9 +79,11 @@ There are two of them. `acc_frame` takes the gyro's bias out as its median over 
 recording's quietest seconds, which looks ahead; the smoothed estimates use it. `acc_live`
 doesn't look ahead, for the model's filter: where the recording has OS-calibrated
 `device_motion["rot"]`, `live_gyro_rate()` tracks its implied gyro bias (`g - rot`) causally
-over pairs of consecutive quiet seconds (capping how fast the estimate moves and ignoring
-discrete jumps) and integrates raw `g` minus that tracked bias, falling back to `rot` until
-the first qualifying quiet second. Integrating raw `g` avoids both OS filter lag during sharp
+over pairs of consecutive quiet seconds (initializing from the median of the first
+`LIVE_BIAS_INIT` quiet seconds so a single transient startup reading cannot lock out the
+jump gate, then capping how fast the estimate moves and ignoring discrete jumps) and
+integrates raw `g` minus that tracked bias, falling back to `rot` until initialized.
+Integrating raw `g` avoids both OS filter lag during sharp
 handling knocks and discrete OS recalibration plateaus that otherwise tilt the gyro frame,
 while still following slow thermal drift. Without `device_motion` (two early recordings), the
 bias is the median over the still seconds so far, and the frame isn't used before there have
