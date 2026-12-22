@@ -51,6 +51,7 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
     private val gyroStill = model.motion.getValue("GYRO_STILL")
     private val gyroStillMin = model.motion.getValue("GYRO_STILL_MIN").toInt()
     private val liveQuietRms = model.motion.getValue("LIVE_QUIET_RMS")
+    private val liveBiasInit = model.motion.getValue("LIVE_BIAS_INIT").toInt()
     private val liveBiasJump = model.motion.getValue("LIVE_BIAS_JUMP")
     private val liveBiasSlew = model.motion.getValue("LIVE_BIAS_SLEW")
 
@@ -104,6 +105,7 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
     // seconds: the frame integrates the gyro less this (features/frames.py, live_gyro_rate),
     // and the OS's rate until there is one.
     private var liveBias: Vec3? = null
+    private val firstBiases = ArrayList<Vec3>()  // what the first quiet seconds showed, until there are enough for a bias
     private var lastQuiet = false  // whether the second before was quiet by the OS's rate
     private var frameQ = Quat.IDENTITY  // the phone's attitude in the gyro frame, at the next sample to integrate
     private val stillMedians = List(3) { ArrayList<Double>() }  // per axis, sorted: the gyro's median in each still second so far
@@ -309,7 +311,16 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
                         liveBias = bias + Vec3(diff.x.coerceIn(-sl, sl), diff.y.coerceIn(-sl, sl), diff.z.coerceIn(-sl, sl))
                     }
                 } else {
-                    liveBias = shown
+                    // the median of the first few, so that one bad second can't set it
+                    firstBiases.add(shown)
+                    if (firstBiases.size >= liveBiasInit) {
+                        fun median(axis: Int): Double {
+                            val s = firstBiases.map { it[axis] }.sorted()
+                            val m = s.size
+                            return if (m % 2 == 1) s[m / 2] else (s[m / 2 - 1] + s[m / 2]) / 2
+                        }
+                        liveBias = Vec3(median(0), median(1), median(2))
+                    }
                 }
             }
             lastQuiet = quiet

@@ -247,28 +247,37 @@ class AlongLive private constructor(
         return Inverse(Mat2.rows(Vec2(d / det, -b / det), Vec2(-b / det, a / det)), ln(det))
     }
 
-    private class Gauss(val log: DoubleArray, val inv: Mat2, val ny: DoubleArray, val nn: DoubleArray)
+    private class Gauss(val log: DoubleArray, val inv: Array<Mat2>, val ny: DoubleArray, val nn: DoubleArray)
 
     /**
-     * log N(y - dv n; 0, P + v I) up to a constant, [direction * D + speed change], for the
-     * speed changes given; with what the zero's update needs.
+     * What a reading says of each direction and speed change: log N(y_k - dv n_k; 0, P + v I +
+     * cross a_k a_k') up to a constant, [direction * D + speed change], y_k the reading less
+     * that direction's own sideways acceleration and a_k = (-n1, n0) across it; with what the
+     * zero's update needs, per direction.
      */
-    private fun logGauss(v: Double, y: Vec2, dv: DoubleArray, dv2: DoubleArray): Gauss {
-        val iv = inverse(v)
-        val inv = iv.inv
-        val iy = inv * y
-        val yiy = y dot iy
+    private fun logGauss(v: Double, yk: Array<Vec2>, dv: DoubleArray, dv2: DoubleArray, cross: Double): Gauss {
         val D = dv.size
         val out = DoubleArray(dirs * D)
         val ny = DoubleArray(dirs)
         val nn = DoubleArray(dirs)
-        val i00 = inv.a
-        val i01 = inv.b
-        val i11 = inv.d
-        for (k in 0 until dirs) {
-            ny[k] = n0[k] * iy.x + n1[k] * iy.y
-            nn[k] = i00 * n0[k] * n0[k] + 2 * i01 * n0[k] * n1[k] + i11 * n1[k] * n1[k]
-            for (d in 0 until D) out[k * D + d] = -0.5 * (yiy - 2 * ny[k] * dv[d] + nn[k] * dv2[d]) - 0.5 * iv.logDet
+        val inv = Array(dirs) { k ->
+            val c0 = n0[k]
+            val c1 = n1[k]
+            val a = P.a + v + cross * c1 * c1
+            val b = P.b - cross * c0 * c1
+            val d = P.d + v + cross * c0 * c0
+            val det = a * d - b * b
+            val half = 0.5 * ln(det)
+            val i00 = d / det
+            val i01 = -b / det
+            val i11 = a / det
+            val y = yk[k]
+            val iy = Vec2(i00 * y.x + i01 * y.y, i01 * y.x + i11 * y.y)
+            val yiy = y dot iy
+            ny[k] = c0 * iy.x + c1 * iy.y
+            nn[k] = i00 * c0 * c0 + 2 * i01 * c0 * c1 + i11 * c1 * c1
+            for (i in 0 until D) out[k * D + i] = -0.5 * (yiy - 2 * ny[k] * dv[i] + nn[k] * dv2[i]) - half
+            Mat2(i00, i01, i01, i11)
         }
         return Gauss(out, inv, ny, nn)
     }
@@ -292,19 +301,21 @@ class AlongLive private constructor(
         acc: Vec3, turning: Double, turn: Double, v: Double, w: DoubleArray, wStill: Double,
         wNone: Double, dq: Quat?, allDv: Boolean,
     ): DoubleArray {
-        var y = Vec2(g * (acc dot e1), g * (acc dot e2))
+        val y = Vec2(g * (acc dot e1), g * (acc dot e2))
         this.y = y
-        // the curve: with a resting phone, turn u with the phone's attitude in the frame and
-        // take out the sideways acceleration that goes with it, v x w (otherwise u follows
-        // curves only through its random walk)
+        // the curve: with a resting phone, turn u with the phone's attitude in the frame, and
+        // take out of the reading, per direction, the sideways acceleration that would go with
+        // it, CROSS_GAIN x v x w (otherwise u follows curves only through its random walk)
         var turnU = 0.0
         if (dq != null) {
             val then = dq.rotate(e1)
-            turnU = atan2(then dot e2, then dot e1)
-            val m = mean
-            val r = m.length
-            if (r > k("KNOWN") && abs(turnU) < k("CROSS_MAX_TURN")) y -= Vec2(-m.y, m.x) / r * (v * turnU)
+            val tu = atan2(then dot e2, then dot e1)
+            if (abs(tu) < k("CROSS_MAX_TURN")) turnU = tu
         }
+        val lateral = k("CROSS_GAIN") * v * turnU
+        val crossSd = k("CROSS_REL_SD") * v * turnU
+        val cross = crossSd * crossSd
+        val yk = Array(dirs) { y - lateral * Vec2(-n1[it], n0[it]) }
 
         val dvUse = if (allDv) dv else dvReal
         val dv2Use = if (allDv) dv2 else dv2Real
@@ -313,7 +324,7 @@ class AlongLive private constructor(
         val perRad = k("ACCEL_SD_PER_RAD_S")
         val zeroPerRad = k("ZERO_SD_PER_RAD_S")
         val zeroDv = k("ZERO_DV_SD")
-        val logl = logGauss(sd * sd + (perRad * turning) * (perRad * turning), y, dvUse, dv2Use).log
+        val logl = logGauss(sd * sd + (perRad * turning) * (perRad * turning), yk, dvUse, dv2Use, cross).log
         val logo = logGaussZero(sdOut * sdOut, y).first
         var top = max(logl.max(), logo)
         val lo = exp(logo - top)
@@ -332,7 +343,7 @@ class AlongLive private constructor(
         // for u and b the reading is taken as looser than that: the model's speed changes of
         // one second are themselves rough
         val varC = sd * sd + (zeroPerRad * turning) * (zeroPerRad * turning) + zeroDv * zeroDv
-        val gc = logGauss(varC, y, dvUse, dv2Use)
+        val gc = logGauss(varC, yk, dvUse, dv2Use, cross)
         val logc = gc.log
         val inv = gc.inv
         val ny = gc.ny
@@ -343,7 +354,7 @@ class AlongLive private constructor(
         var logcMax = logc.max()
         if (!allDv && (0 until dirs).any { abs(ny[it] / nn[it]) > k("MAX_DV") }) {
             // a speed change no train makes would fit best: keep wNone on the scale of the whole grid
-            logcMax = logGauss(varC, y, dv, dv2).log.max()
+            logcMax = logGauss(varC, yk, dv, dv2, cross).log.max()
         }
         top = max(max(logcMax, logo), logs)
         val joint = DoubleArray(dirs * D)
@@ -359,9 +370,11 @@ class AlongLive private constructor(
         }
         var still = (1 - eps) * wStill * exp(logs - top)
         var out = eps * exp(logo - top) * (wSum + wStill)
+        var stood = 0.0  // P(the train stood through the step with its doors open)
         val Z = total + still + out + wNone  // (nothing known: fits as well as the best)
         if (Z.isFinite() && Z > 0) {
             still /= Z
+            stood = still
             out /= Z
             // a speed change no train makes says nothing of u or b
             val w0 = DoubleArray(dirs)
@@ -388,21 +401,22 @@ class AlongLive private constructor(
             for (k in 0 until dirs) p[k] /= pSum
             forget(k("AXIS_RESET") * out)
             // the zero: each (direction, speed change)'s Kalman update, weighed, as one Gaussian
-            val K = P * inv
             val Ks = P * invS
             val ksY = Ks * y
-            var mN = Vec2()
-            var nwn = Mat2.ZERO
+            var shift = still * ksY
+            var second = still * Mat2.outer(ksY, ksY)
+            var gained = still * Ks  // the Kalman gains, weighed
             for (k in 0 until dirs) {
+                val K = P * inv[k]
                 val nk = Vec2(n0[k], n1[k])
-                mN += w1[k] * nk
-                nwn += Mat2.rows(w2[k] * nk.x * nk, w2[k] * nk.y * nk)
+                val y = yk[k]
+                shift += K * (w0[k] * y - w1[k] * nk)
+                val yn = Mat2.outer(y, nk)
+                val ee = w0[k] * Mat2.outer(y, y) - w1[k] * (yn + yn.transpose) + w2[k] * Mat2.outer(nk, nk)
+                second += K * ee * K.transpose
+                gained += w0[k] * K
             }
-            val shift = K * (rSum * y - mN) + still * ksY
-            val ym = Mat2.outer(y, mN)
-            val ee = rSum * Mat2.outer(y, y) - ym - ym.transpose + nwn
-            val second = K * ee * K.transpose + still * Mat2.outer(ksY, ksY)
-            var next = rSum * (P - K * P) + still * (P - Ks * P) + (rest - still) * P + second - Mat2.outer(shift, shift)
+            var next = P - gained * P + second - Mat2.outer(shift, shift)
             next = 0.5 * (next + next.transpose)
             P = next
             // ... kept by tilting the vertical, and carrying the basis along
@@ -416,9 +430,12 @@ class AlongLive private constructor(
         val zwr = k("ZERO_WALK_PER_RAD") * turn
         val walk = zw * zw + zwr * zwr
         P += Mat2.diagonal(walk, walk)
+        // (u can't turn while the train stands)
+        val moving = 1 - stood
+        val mix = this.mix * moving
         val q = DoubleArray(dirs)
         for (k in 0 until dirs) q[k] = (1 - 2 * mix) * p[k] + mix * (p[(k + dirs - 1) % dirs] + p[(k + 1) % dirs])
-        val forget = k("SIGN_FORGET")
+        val forget = k("SIGN_FORGET") * moving
         for (k in 0 until dirs) p[k] = (1 - forget) * q[k] + forget * q[(k + dirs / 2) % dirs]
         if (turnU != 0.0) {
             turned += turnU

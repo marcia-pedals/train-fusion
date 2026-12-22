@@ -944,7 +944,7 @@ final class InferenceEngine {
 }
 
 /// Takes the steady lines out of a line spectrum (features/comb.py, subtract_background):
-/// per bin, the excess power over the floor less its mean or a percentile over a window of
+/// per bin, the excess power over the floor less a percentile of it over a window of
 /// earlier seconds, clipped at 0. Feed it every second's spectrum, in order.
 struct SteadyLines {
     private var past: [[Float]] = []  // excess power of the recent seconds, oldest first
@@ -961,18 +961,11 @@ struct SteadyLines {
             let m = rows.count
             var col = [Float](repeating: 0, count: m)
             for k in 0..<e.count {
-                let bg: Double
-                if let q = s.percentile {
-                    for (i, r) in rows.enumerated() { col[i] = r[k] }
-                    col.sort()
-                    let pos = q / 100 * Double(m - 1)
-                    let i = Int(pos), frac = Float(pos - Double(i))
-                    bg = Double(i + 1 < m ? col[i] + (col[i + 1] - col[i]) * frac : col[i])
-                } else {
-                    var sum = 0.0
-                    for r in rows { sum += Double(r[k]) }
-                    bg = sum / Double(m)
-                }
+                for (i, r) in rows.enumerated() { col[i] = r[k] }
+                col.sort()
+                let pos = s.percentile / 100 * Double(m - 1)
+                let i = Int(pos), frac = Float(pos - Double(i))
+                let bg = Double(i + 1 < m ? col[i] + (col[i + 1] - col[i]) * frac : col[i])
                 out[k] = Float(10 * log10(1 + max(Double(e[k]) - bg, 0)))
             }
         } else {

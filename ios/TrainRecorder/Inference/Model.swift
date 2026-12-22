@@ -31,9 +31,9 @@ struct Model: Decodable {
         let close_fundamental: Bins  // a door-close frame counts only if this is `fundamental_db` up
         let fundamental_db: Float
     }
-    /// What is taken out of a line spectrum before the tables see it: per bin, the mean (or
-    /// a percentile) of the excess power over the `window` seconds ending `gap` before.
-    struct Steady: Decodable { let window: Int; let gap: Int; let percentile: Double? }
+    /// What is taken out of a line spectrum before the tables see it: per bin, a
+    /// percentile of the excess power over the `window` seconds ending `gap` before.
+    struct Steady: Decodable { let window: Int; let gap: Int; let percentile: Double }
     struct LineDSP: Decodable {
         let nwin: Int; let nfft: Int; let hop: Int?; let bins: Int; let median: Int; let pool: Int; let window: [Float]
     }

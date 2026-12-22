@@ -145,44 +145,40 @@ final class StationLayer {
     /// station a to b ([a * n + b]): how well its distance (a Gaussian core and Laplace
     /// outliers of the relative error) and its yaw rate fit, whatever the pattern; and the
     /// total over the whole line under the all-stations prior (stations.py, _span_obs).
-    /// Yaw only shares the core's weight out among the station pairs.
+    /// Yaw shares the weight out among the station pairs, but for a small part of it that
+    /// stays as the distance has it (YAW_FREE_FALLBACK); the total is the distance's either way.
     private func spanObs(_ t0: Int, _ t1: Int, _ nFalse: Int, _ m: Measured) -> (lw: [Double], total: Double) {
         let n = nS
         let d = max(m.dist[t1] - m.dist[t0], 1)
         let pi = c["LEG_CORE"]!, sigma = c["LEG_SD"]!, lap = c["LEG_OUTLIER_B"]!
-        var lcore = [Double](repeating: -.infinity, count: n * n), lout = lcore
+        var ldist = [Double](repeating: -.infinity, count: n * n)
         for a in 0..<n { for b in 0..<n where a != b {
             let k = a * n + b
             // where the false stops fell: anywhere along the leg (ordered uniforms)
             let falsePos = nFalse > 0 ? lgamma(Double(nFalse + 1)) - Double(nFalse) * logTrueD[k] : 0
             let e = d / trueD[k] - 1
-            lcore[k] = log(pi) - 0.5 * (e / sigma) * (e / sigma) - log(sigma * (2 * Double.pi).squareRoot()) - logTrueD[k] + falsePos
-            lout[k] = pi < 1 ? log1p(-pi) - abs(e) / lap - log(2 * lap) - logTrueD[k] + falsePos : -.infinity
+            let core = log(pi) - 0.5 * (e / sigma) * (e / sigma) - log(sigma * (2 * Double.pi).squareRoot())
+            let out = pi < 1 ? log1p(-pi) - abs(e) / lap - log(2 * lap) : -.infinity
+            ldist[k] = logAddExp(core, out) - logTrueD[k] + falsePos
         } }
-        let total = logSumExp((0..<(n * n)).map { logAddExp(lcore[$0] + logTransBase[$0], lout[$0] + logTransBase[$0]) })
-        guard total.isFinite else {  // nothing explains it: its distance anywhere on the line
-            return (zip(lcore, lout).map(logAddExp), -log(lineM))
-        }
-        var lwCore = lcore
+        let total = logSumExp((0..<(n * n)).map { ldist[$0] + logTransBase[$0] })
+        guard total.isFinite else { return (ldist, -log(lineM)) }  // nothing explains it: its distance anywhere on the line
         var use: [Int] = []
         for t in t0..<t1 where m.yaw[t] != nil && m.v[t] > c["MIN_YAW_SPEED"]! { use.append(t) }
-        if use.count >= 5 {
-            // the pairs near the best by distance get their yaw; the rest the worst of those
-            let best = lcore.max()!
-            var ls = [Double](repeating: .nan, count: n * n)
-            var least = Double.infinity
-            for a in 0..<n { for b in 0..<n where a != b && lcore[a * n + b] >= best - c["LEG_PRUNE"]! {
-                ls[a * n + b] = legYaw(a, b, d, t0, use, m)
-                least = min(least, ls[a * n + b])
-            } }
-            for k in 0..<(n * n) where ls[k].isNaN { ls[k] = k / n == k % n ? -.infinity : least }
-            let coreTotal = logSumExp((0..<(n * n)).map { lcore[$0] + logTransBase[$0] })
-            if coreTotal.isFinite {
-                let shift = coreTotal - logSumExp((0..<(n * n)).map { lcore[$0] + logTransBase[$0] + ls[$0] })
-                lwCore = (0..<(n * n)).map { lcore[$0] + ls[$0] + shift }
-            }
-        }
-        return (zip(lwCore, lout).map(logAddExp), total)
+        guard use.count >= 5 else { return (ldist, total) }
+        // the pairs near the best by distance get their yaw; the rest the worst of those
+        let best = ldist.max()!
+        var ls = [Double](repeating: .nan, count: n * n)
+        var least = Double.infinity
+        for a in 0..<n { for b in 0..<n where a != b && ldist[a * n + b] >= best - c["LEG_PRUNE"]! {
+            ls[a * n + b] = legYaw(a, b, d, t0, use, m)
+            least = min(least, ls[a * n + b])
+        } }
+        for k in 0..<(n * n) where ls[k].isNaN { ls[k] = k / n == k % n ? -.infinity : least }
+        let shift = total - logSumExp((0..<(n * n)).map { ldist[$0] + logTransBase[$0] + ls[$0] })
+        let free = c["YAW_FREE_FALLBACK"]!
+        let withYaw = log1p(-free) + shift, without = log(free)
+        return ((0..<(n * n)).map { logAddExp(ldist[$0] + ls[$0] + withYaw, ldist[$0] + without) }, total)
     }
 
     /// [u * k + v] a span's weight within pattern `p`: its observation, the pattern's skip

@@ -32,7 +32,7 @@ android {
         applicationId = "io.github.marcia_pedals.trainfusion"
         minSdk = 29
         targetSdk = 36
-        versionCode = 7
+        versionCode = 8
         // "-android": meta.json and Train Measurements say which app made them
         versionName = "0.1-android"
         buildConfigField("String", "API_HOST", "\"${config("API_HOST")}\"")
