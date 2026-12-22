@@ -56,7 +56,7 @@ class MainActivity : ComponentActivity() {
 
     /**
      * For testing from a computer, as the iOS app's launch arguments, e.g.
-     *   adb shell am start -n io.github.danielkarp.trainfusion/.MainActivity \
+     *   adb shell am start -n io.github.marcia_pedals.trainfusion/io.github.danielkarp.trainfusion.MainActivity \
      *     --es autoreplay <recording id> --es replayspeed max --ez dump true [--ez causal true | --ez exact true]
      * (and for screenshots, --ez sensors true or --ez belief true: the Measure screen's tab)
      */

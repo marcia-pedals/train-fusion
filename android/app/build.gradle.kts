@@ -16,17 +16,20 @@ val config = Properties().apply {
 }
 fun config(key: String): String = config.getProperty(key)?.trim() ?: ""
 
-// Release signing, if android/keystore.properties (gitignored) says how: README.md, "Release builds".
+// The shared signing key, if android/keystore.properties (gitignored; written by
+// bin/android-keystore) says where it is: README.md, "Signing". Without it, the debug key.
 val keystore = Properties().apply {
     rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
 android {
+    // the code's package (R, BuildConfig). The app's identity on phones and Play is
+    // applicationId, which can never change once on Play; this can, any time.
     namespace = "io.github.danielkarp.trainfusion"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "io.github.danielkarp.trainfusion"
+        applicationId = "io.github.marcia_pedals.trainfusion"
         minSdk = 29
         targetSdk = 36
         versionCode = 6
@@ -50,6 +53,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // with the shared key, so that anyone's builds install over each other's and sign in
+            signingConfigs.findByName("release")?.let { signingConfig = it }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

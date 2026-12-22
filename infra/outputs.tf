@@ -48,3 +48,13 @@ output "web_identity_api_key" {
 output "google_ios_client_id" {
   value = var.google_ios_client_id
 }
+
+output "identity_api_key_android" {
+  description = "The Android app's Identity Platform API key (android/bin/android-config); empty without android_cert_sha1s."
+  value       = try(google_apikeys_key.android[0].key_string, "")
+  sensitive   = true
+}
+
+output "google_web_client_id" {
+  value = var.google_web_client_id
+}

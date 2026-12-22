@@ -13,7 +13,9 @@
 set -e
 cd "$(dirname "$0")/../.."
 REC=${TRAIN_FUSION_SHARED:-$HOME/data/train-fusion}/recordings
-PKG=io.github.danielkarp.trainfusion
+PKG=io.github.marcia_pedals.trainfusion
+# the code keeps its own package (app/build.gradle.kts, namespace), so the activity is named in full
+ACTIVITY=io.github.danielkarp.trainfusion.MainActivity
 FILES=/sdcard/Android/data/$PKG/files  # (Android 11+; on Android 10 the app keeps them internally)
 MODE=
 case "$1" in --exact|--causal) MODE=$1; shift;; esac
@@ -24,7 +26,7 @@ adb shell rm -rf "$FILES/replay_dump"
 for r in "$@"; do
   adb shell "[ -d $FILES/recordings/$r ]" || adb push "$REC/raw/$r" "$FILES/recordings/$r" >/dev/null
   adb shell am force-stop $PKG
-  adb shell am start -n $PKG/.MainActivity --es autoreplay "$r" --es replayspeed max --ez dump true \
+  adb shell am start -n $PKG/$ACTIVITY --es autoreplay "$r" --es replayspeed max --ez dump true \
     ${MODE:+--ez ${MODE#--} true} >/dev/null
   f="$FILES/replay_dump/$r.jsonl"; prev=-1
   while :; do  # done when the dump stops growing

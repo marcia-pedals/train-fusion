@@ -53,3 +53,21 @@ variable "google_ios_client_id" {
   type        = string
   default     = ""
 }
+
+variable "android_signers" {
+  description = "Who else can fetch the Android app's shared signing key (secrets.tf; android/bin/android-keystore), besides the project's owners, e.g. [\"user:someone@example.com\"]. Set in terraform.tfvars."
+  type        = list(string)
+  default     = []
+}
+
+variable "android_cert_sha1s" {
+  description = "SHA-1 fingerprints of the certificates the Android app is signed with (the shared key's; later Google Play's app signing key's), for its Identity Platform API key (api.tf). Set in terraform.tfvars. Empty: no Android key, and the app can't sign in."
+  type        = list(string)
+  default     = []
+}
+
+variable "google_web_client_id" {
+  description = "The web OAuth client's id, the one Identity Platform's Google provider uses (docs/deploy.md), e.g. 123-abc.apps.googleusercontent.com. The Android app asks Google for ID tokens for it. Set in terraform.tfvars; android/bin/android-config writes it into the app's config."
+  type        = string
+  default     = ""
+}
