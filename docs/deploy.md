@@ -211,7 +211,7 @@ Uploads and Train Measurements from the Android app need none of it, only the AP
 | `just web-config` | write `web/app/.env.local` (web Identity Platform key and dev proxy target) from terraform outputs |
 | `just web-dev` | run the web app locally at `http://localhost:3050` |
 | `just web-deploy` | build `web/app/` and deploy it to Firebase Hosting (`firebase.json`, `https://train-fusion.web.app`) |
-| `just android-upload` | put the Android release APK where `https://train-fusion.web.app/beta-android` downloads it (a public bucket, `infra/android.tf`; no site deploy needed) |
+| `just android-upload` | put the Android release APK where `https://train-fusion.web.app/android-beta.apk` downloads it (a public bucket, `infra/android.tf`; no site deploy needed) |
 | `just tf apply` | change the service's settings (env vars in `api.tf`), scaling, IAM |
 | `gcloud run services logs tail api --region us-west1` | its logs (never tokens or device secrets) |
 | `just deletions` | pending deletion requests (recordings and Train Measurements); type `delete` to carry them all out |
