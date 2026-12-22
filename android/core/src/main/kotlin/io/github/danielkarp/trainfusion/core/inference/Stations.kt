@@ -191,8 +191,9 @@ class StationLayer(model: Model, given: List<StopPattern>? = null) {
      * The span from second t0 to t1, with `nFalse` false stops inside it, were it from station a
      * to b ([a * n + b]): how well its distance (a Gaussian core and Laplace outliers of the
      * relative error) and its yaw rate fit, whatever the pattern; and the total over the whole
-     * line under the all-stations prior (stations.py, _span_obs). Yaw only shares the core's
-     * weight out among the station pairs.
+     * line under the all-stations prior (stations.py, _span_obs). Yaw shares the weight
+     * out among the station pairs, but for a small part of it that stays as the distance has it
+     * (YAW_FREE_FALLBACK); the total is the distance's either way.
      */
     private fun spanObs(t0: Int, t1: Int, nFalse: Int, m: Measured): SpanObs {
         val n = nS
@@ -200,8 +201,7 @@ class StationLayer(model: Model, given: List<StopPattern>? = null) {
         val pi = k("LEG_CORE")
         val sigma = k("LEG_SD")
         val lap = k("LEG_OUTLIER_B")
-        val lcore = DoubleArray(n * n) { Double.NEGATIVE_INFINITY }
-        val lout = DoubleArray(n * n) { Double.NEGATIVE_INFINITY }
+        val ldist = DoubleArray(n * n) { Double.NEGATIVE_INFINITY }
         val falseBase = if (nFalse > 0) lnFactorial(nFalse) else 0.0
         for (a in 0 until n) for (b in 0 until n) {
             if (a == b) continue
@@ -209,33 +209,29 @@ class StationLayer(model: Model, given: List<StopPattern>? = null) {
             // where the false stops fell: anywhere along the leg (ordered uniforms)
             val falsePos = if (nFalse > 0) falseBase - nFalse * logTrueD[kk] else 0.0
             val e = d / trueD[kk] - 1
-            lcore[kk] = ln(pi) - 0.5 * (e / sigma) * (e / sigma) - ln(sigma * sqrt(2 * PI)) - logTrueD[kk] + falsePos
-            lout[kk] = if (pi < 1) ln1p(-pi) - abs(e) / lap - ln(2 * lap) - logTrueD[kk] + falsePos else Double.NEGATIVE_INFINITY
+            val core = ln(pi) - 0.5 * (e / sigma) * (e / sigma) - ln(sigma * sqrt(2 * PI))
+            val out = if (pi < 1) ln1p(-pi) - abs(e) / lap - ln(2 * lap) else Double.NEGATIVE_INFINITY
+            ldist[kk] = logAddExp(core, out) - logTrueD[kk] + falsePos
         }
-        val total = logSumExp(DoubleArray(n * n) { logAddExp(lcore[it] + logTransBase[it], lout[it] + logTransBase[it]) })
-        if (!total.isFinite()) {  // nothing explains it: its distance anywhere on the line
-            return SpanObs(DoubleArray(n * n) { logAddExp(lcore[it], lout[it]) }, -ln(lineM))
-        }
-        var lwCore = lcore
+        val total = logSumExp(DoubleArray(n * n) { ldist[it] + logTransBase[it] })
+        if (!total.isFinite()) return SpanObs(ldist, -ln(lineM))  // nothing explains it: its distance anywhere on the line
         val use = (t0 until t1).filter { m.yaw[it] != null && m.v[it] > k("MIN_YAW_SPEED") }.toIntArray()
-        if (use.size >= 5) {
-            // the pairs near the best by distance get their yaw; the rest the worst of those
-            val best = lcore.max()
-            val ls = DoubleArray(n * n) { Double.NaN }
-            var least = Double.POSITIVE_INFINITY
-            for (a in 0 until n) for (b in 0 until n) {
-                if (a == b || lcore[a * n + b] < best - k("LEG_PRUNE")) continue
-                ls[a * n + b] = legYaw(a, b, d, t0, use, m)
-                least = min(least, ls[a * n + b])
-            }
-            for (kk in 0 until n * n) if (ls[kk].isNaN()) ls[kk] = if (kk / n == kk % n) Double.NEGATIVE_INFINITY else least
-            val coreTotal = logSumExp(DoubleArray(n * n) { lcore[it] + logTransBase[it] })
-            if (coreTotal.isFinite()) {
-                val shift = coreTotal - logSumExp(DoubleArray(n * n) { lcore[it] + logTransBase[it] + ls[it] })
-                lwCore = DoubleArray(n * n) { lcore[it] + ls[it] + shift }
-            }
+        if (use.size < 5) return SpanObs(ldist, total)
+        // the pairs near the best by distance get their yaw; the rest the worst of those
+        val best = ldist.max()
+        val ls = DoubleArray(n * n) { Double.NaN }
+        var least = Double.POSITIVE_INFINITY
+        for (a in 0 until n) for (b in 0 until n) {
+            if (a == b || ldist[a * n + b] < best - k("LEG_PRUNE")) continue
+            ls[a * n + b] = legYaw(a, b, d, t0, use, m)
+            least = min(least, ls[a * n + b])
         }
-        return SpanObs(DoubleArray(n * n) { logAddExp(lwCore[it], lout[it]) }, total)
+        for (kk in 0 until n * n) if (ls[kk].isNaN()) ls[kk] = if (kk / n == kk % n) Double.NEGATIVE_INFINITY else least
+        val shift = total - logSumExp(DoubleArray(n * n) { ldist[it] + logTransBase[it] + ls[it] })
+        val free = k("YAW_FREE_FALLBACK")
+        val withYaw = ln1p(-free) + shift
+        val without = ln(free)
+        return SpanObs(DoubleArray(n * n) { logAddExp(ldist[it] + ls[it] + withYaw, ldist[it] + without) }, total)
     }
 
     /**

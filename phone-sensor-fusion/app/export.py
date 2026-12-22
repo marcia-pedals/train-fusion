@@ -192,10 +192,10 @@ def main():
         "along": {k: float(getattr(along, k)) for k in (
             "G", "ACCEL_SD", "ACCEL_SD_PER_RAD_S", "ZERO_WALK", "ZERO_WALK_PER_RAD", "ZERO_SD_PER_RAD_S", "ZERO_DV_SD",
             "MAX_DV", "MIN_GAIN", "DIRS", "AXIS_WALK", "AXIS_RESET", "SIGN_FORGET", "ZERO_START_SD", "KNOWN",
-            "CROSS_MIN_V", "CROSS_MAX_TURN")},
+            "CROSS_GAIN", "CROSS_REL_SD", "CROSS_MIN_V", "CROSS_MAX_TURN")},
         "motion": {"BASE_S": motion.BASE_S, "MIN_STRETCH_S": motion.MIN_STRETCH_S, "EDGE_S": motion.EDGE_S,
                    "GYRO_STILL": frames.GYRO_STILL, "GYRO_STILL_MIN": frames.GYRO_STILL_MIN, "LIVE_QUIET_RMS": frames.LIVE_QUIET_RMS,
-                   "LIVE_BIAS_JUMP": frames.LIVE_BIAS_JUMP, "LIVE_BIAS_SLEW": frames.LIVE_BIAS_SLEW,
+                   "LIVE_BIAS_INIT": frames.LIVE_BIAS_INIT, "LIVE_BIAS_JUMP": frames.LIVE_BIAS_JUMP, "LIVE_BIAS_SLEW": frames.LIVE_BIAS_SLEW,
                    "N_REFINE": infer.N_REFINE},
         "phone": {"resting_max": phone_state.RESTING_MAX, "held_max": phone_state.HELD_MAX},
         "dsp": {
@@ -225,7 +225,7 @@ def main():
         },
         "stations": {k: float(getattr(stations, k)) for k in (
             "P_SKIP", "LEG_CORE", "LEG_SD", "LEG_OUTLIER_B", "LEG_PRUNE", "P_UNEXPLAINED", "P_FALSE",
-            "YAW_SD", "YAW_OUTLIER", "YAW_WEIGHT", "MIN_YAW_SPEED", "YAW_CROSS_SD",
+            "YAW_SD", "YAW_OUTLIER", "YAW_WEIGHT", "YAW_FREE_FALLBACK", "MIN_YAW_SPEED", "YAW_CROSS_SD",
             "MIN_MAG_ACCURACY", "HEADING_MAX_DRIFT", "HEADING_DRIFT_WINDOW_S",
             "HEADING_SD", "HEADING_OUTLIER", "HEADING_P_BAD", "HEADING_VS_ANY",
             "START_CHIME_S", "START_CHIME_MIN", "STAND_AFTER_MOVING_S", "STAND_MIN_S", "TERMINUS_TOL_M")},

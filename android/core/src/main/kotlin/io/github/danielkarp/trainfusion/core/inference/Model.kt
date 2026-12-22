@@ -92,10 +92,10 @@ class Model(
     )
 
     /**
-     * What is taken out of a line spectrum before the tables see it: per bin, the mean (or a
-     * percentile) of the excess power over the `window` seconds ending `gap` before.
+     * What is taken out of a line spectrum before the tables see it: per bin, a
+     * percentile of the excess power over the `window` seconds ending `gap` before.
      */
-    @Serializable class Steady(val window: Int, val gap: Int, val percentile: Double? = null)
+    @Serializable class Steady(val window: Int, val gap: Int, val percentile: Double)
 
     @Serializable
     class LineDSP(

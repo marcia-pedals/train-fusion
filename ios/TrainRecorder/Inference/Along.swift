@@ -229,21 +229,27 @@ struct AlongLive {
         return (simd_double2x2(rows: [SIMD2(d / det, -b / det), SIMD2(-b / det, a / det)]), log(det))
     }
 
-    /// log N(y - dv n; 0, P + v I) up to a constant, [direction * D + speed change], for
-    /// the speed changes given; with what the zero's update needs.
-    private func logGauss(_ v: Double, _ y: SIMD2<Double>, _ dv: [Double], _ dv2: [Double])
-        -> (log: [Double], inv: simd_double2x2, ny: [Double], nn: [Double]) {
-        let (inv, logDet) = inverse(v)
-        let iy = inv * y
-        let yiy = simd_dot(y, iy)
+    /// What a reading says of each direction and speed change: log N(y_k - dv n_k; 0,
+    /// P + v I + cross a_k a_k') up to a constant, [direction * D + speed change], y_k the
+    /// reading less that direction's own sideways acceleration and a_k = (-n1, n0) across
+    /// it; with what the zero's update needs, per direction.
+    private func logGauss(_ v: Double, _ yk: [SIMD2<Double>], _ dv: [Double], _ dv2: [Double], cross: Double)
+        -> (log: [Double], inv: [simd_double2x2], ny: [Double], nn: [Double]) {
         let D = dv.count
         var out = [Double](repeating: 0, count: dirs * D)
+        var inv = [simd_double2x2](repeating: simd_double2x2(), count: dirs)
         var ny = [Double](repeating: 0, count: dirs), nn = ny
-        let (i00, i01, i11) = (inv[0, 0], inv[1, 0], inv[1, 1])
         for k in 0..<dirs {
-            ny[k] = n0[k] * iy.x + n1[k] * iy.y
-            nn[k] = i00 * n0[k] * n0[k] + 2 * i01 * n0[k] * n1[k] + i11 * n1[k] * n1[k]
-            for d in 0..<D { out[k * D + d] = -0.5 * (yiy - 2 * ny[k] * dv[d] + nn[k] * dv2[d]) - 0.5 * logDet }
+            let (c0, c1) = (n0[k], n1[k])
+            let a = P[0, 0] + v + cross * c1 * c1, b = P[1, 0] - cross * c0 * c1, d = P[1, 1] + v + cross * c0 * c0
+            let det = a * d - b * b, half = 0.5 * log(det)
+            let (i00, i01, i11) = (d / det, -b / det, a / det)
+            inv[k] = simd_double2x2(rows: [SIMD2(i00, i01), SIMD2(i01, i11)])
+            let y = yk[k], iy = SIMD2(i00 * y.x + i01 * y.y, i01 * y.x + i11 * y.y)
+            let yiy = simd_dot(y, iy)
+            ny[k] = c0 * iy.x + c1 * iy.y
+            nn[k] = i00 * c0 * c0 + 2 * i01 * c0 * c1 + i11 * c1 * c1
+            for i in 0..<D { out[k * D + i] = -0.5 * (yiy - 2 * ny[k] * dv[i] + nn[k] * dv2[i]) - half }
         }
         return (out, inv, ny, nn)
     }
@@ -264,23 +270,25 @@ struct AlongLive {
     /// Returns the reading's likelihood under each speed change (any scale).
     mutating func step(acc: SIMD3<Double>, turning: Double, turn: Double, v: Double, w: [Double], wStill: Double,
                        wNone: Double, dq: Quat?, allDv: Bool) -> [Double] {
-        var y = SIMD2(g * simd_dot(acc, e1), g * simd_dot(acc, e2))
+        let y = SIMD2(g * simd_dot(acc, e1), g * simd_dot(acc, e2))
         self.y = y
-        // the curve: with a resting phone, turn u with the phone's attitude in the frame and
-        // take out the sideways acceleration that goes with it, v x w (otherwise u follows
-        // curves only through its random walk)
+        // the curve: with a resting phone, turn u with the phone's attitude in the frame, and
+        // take out of the reading, per direction, the sideways acceleration that would go with
+        // it, CROSS_GAIN x v x w (otherwise u follows curves only through its random walk)
         var turnU = 0.0
         if let dq {
             let then = quatRotate(dq, e1)
-            turnU = atan2(simd_dot(then, e2), simd_dot(then, e1))
-            let m = mean, r = simd_length(m)
-            if r > c["KNOWN"]!, abs(turnU) < c["CROSS_MAX_TURN"]! { y -= (v * turnU) * SIMD2(-m.y, m.x) / r }
+            let tu = atan2(simd_dot(then, e2), simd_dot(then, e1))
+            if abs(tu) < c["CROSS_MAX_TURN"]! { turnU = tu }
         }
+        let lateral = c["CROSS_GAIN"]! * v * turnU, crossSd = c["CROSS_REL_SD"]! * v * turnU
+        let cross = crossSd * crossSd
+        let yk = (0..<dirs).map { y - lateral * SIMD2(-n1[$0], n0[$0]) }
 
         let (dvUse, dv2Use) = allDv ? (dv, dv2) : (dvReal, dv2Real)
         let D = dvUse.count
         let sd = c["ACCEL_SD"]!, perRad = c["ACCEL_SD_PER_RAD_S"]!, zeroPerRad = c["ZERO_SD_PER_RAD_S"]!, zeroDv = c["ZERO_DV_SD"]!
-        let logl = logGauss(sd * sd + (perRad * turning) * (perRad * turning), y, dvUse, dv2Use).log
+        let logl = logGauss(sd * sd + (perRad * turning) * (perRad * turning), yk, dvUse, dv2Use, cross: cross).log
         let logo = logGaussZero(sdOut * sdOut, y).log
         var top = max(logl.max()!, logo)
         let lo = exp(logo - top)
@@ -298,14 +306,14 @@ struct AlongLive {
         // for u and b the reading is taken as looser than that: the model's speed changes
         // of one second are themselves rough
         let varC = sd * sd + (zeroPerRad * turning) * (zeroPerRad * turning) + zeroDv * zeroDv
-        let (logc, inv, ny, nn) = logGauss(varC, y, dvUse, dv2Use)
+        let (logc, inv, ny, nn) = logGauss(varC, yk, dvUse, dv2Use, cross: cross)
         // ... except for a train that stands with its doors open: no speed change, exactly,
         // so the reading is the zero. This is what pins the zero at every stop
         let (logs, invS) = logGaussZero(sd * sd + (zeroPerRad * turning) * (zeroPerRad * turning), y)
         var logcMax = logc.max()!
         if !allDv, (0..<dirs).contains(where: { abs(ny[$0] / nn[$0]) > c["MAX_DV"]! }) {
             // a speed change no train makes would fit best: keep wNone on the scale of the whole grid
-            logcMax = logGauss(varC, y, dv, dv2).log.max()!
+            logcMax = logGauss(varC, yk, dv, dv2, cross: cross).log.max()!
         }
         top = max(logcMax, logo, logs)
         var joint = [Double](repeating: 0, count: dirs * D)
@@ -320,9 +328,11 @@ struct AlongLive {
         }
         var still = (1 - eps) * wStill * exp(logs - top)
         var out = eps * exp(logo - top) * (wSum + wStill)
+        var stood = 0.0  // P(the train stood through the step with its doors open)
         let Z = total + still + out + wNone  // (nothing known: fits as well as the best)
         if Z.isFinite, Z > 0 {
             still /= Z
+            stood = still
             out /= Z
             // a speed change no train makes says nothing of u or b
             var w0 = [Double](repeating: 0, count: dirs), w1 = w0, w2 = w0
@@ -347,20 +357,20 @@ struct AlongLive {
             for k in 0..<dirs { p[k] /= pSum }
             forget(c["AXIS_RESET"]! * out)
             // the zero: each (direction, speed change)'s Kalman update, weighed, as one Gaussian
-            let K = P * inv, Ks = P * invS
+            let Ks = P * invS
             let ksY = Ks * y
-            var mN = SIMD2<Double>()
-            var nwn = simd_double2x2()
+            var shift = still * ksY
+            var second = still * outer(ksY, ksY)
+            var gained = still * Ks  // the Kalman gains, weighed
             for k in 0..<dirs {
-                let nk = SIMD2(n0[k], n1[k])
-                mN += w1[k] * nk
-                nwn += simd_double2x2(rows: [w2[k] * nk.x * nk, w2[k] * nk.y * nk])
+                let K = P * inv[k], nk = SIMD2(n0[k], n1[k]), y = yk[k]
+                shift += K * (w0[k] * y - w1[k] * nk)
+                let yn = outer(y, nk)
+                let ee = w0[k] * outer(y, y) - w1[k] * (yn + yn.transpose) + w2[k] * outer(nk, nk)
+                second += K * ee * K.transpose
+                gained += w0[k] * K
             }
-            let shift = K * (rSum * y - mN) + still * ksY
-            let ym = outer(y, mN)
-            let ee = rSum * outer(y, y) - ym - ym.transpose + nwn
-            let second = K * ee * K.transpose + still * outer(ksY, ksY)
-            var next = rSum * (P - K * P) + still * (P - Ks * P) + (rest - still) * P + second - outer(shift, shift)
+            var next = P - gained * P + second - outer(shift, shift)
             next = 0.5 * (next + next.transpose)
             P = next
             // ... kept by tilting the vertical, and carrying the basis along
@@ -373,9 +383,11 @@ struct AlongLive {
         let zw = c["ZERO_WALK"]!, zwr = c["ZERO_WALK_PER_RAD"]! * turn
         let walk = zw * zw + zwr * zwr
         P = P + simd_double2x2(diagonal: SIMD2(walk, walk))
+        // (u can't turn while the train stands)
+        let moving = 1 - stood, mix = self.mix * moving
         var q = p
         for k in 0..<dirs { q[k] = (1 - 2 * mix) * p[k] + mix * (p[(k + dirs - 1) % dirs] + p[(k + 1) % dirs]) }
-        let forget = c["SIGN_FORGET"]!
+        let forget = c["SIGN_FORGET"]! * moving
         for k in 0..<dirs { p[k] = (1 - forget) * q[k] + forget * q[(k + dirs / 2) % dirs] }
         if turnU != 0 {
             turned += turnU

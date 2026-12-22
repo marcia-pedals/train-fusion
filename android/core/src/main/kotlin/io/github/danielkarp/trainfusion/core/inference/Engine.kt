@@ -1069,7 +1069,7 @@ class InferenceEngine(
 
 /**
  * Takes the steady lines out of a line spectrum (features/comb.py, subtract_background):
- * per bin, the excess power over the floor less its mean or a percentile over a window of
+ * per bin, the excess power over the floor less a percentile of it over a window of
  * earlier seconds, clipped at 0. Feed it every second's spectrum, in order.
  */
 class SteadyLines {
@@ -1087,21 +1087,13 @@ class SteadyLines {
             val rows = past.subList(past.size - (t - lo), past.size - (t - hi))
             val m = rows.size
             val col = FloatArray(m)
-            val q = s.percentile
             for (k in e.indices) {
-                val bg: Double
-                if (q != null) {
-                    for ((i, r) in rows.withIndex()) col[i] = r[k]
-                    col.sort()
-                    val pos = q / 100 * (m - 1).toDouble()
-                    val i = pos.toInt()
-                    val frac = (pos - i).toFloat()
-                    bg = (if (i + 1 < m) col[i] + (col[i + 1] - col[i]) * frac else col[i]).toDouble()
-                } else {
-                    var sum = 0.0
-                    for (r in rows) sum += r[k].toDouble()
-                    bg = sum / m
-                }
+                for ((i, r) in rows.withIndex()) col[i] = r[k]
+                col.sort()
+                val pos = s.percentile / 100 * (m - 1).toDouble()
+                val i = pos.toInt()
+                val frac = (pos - i).toFloat()
+                val bg = (if (i + 1 < m) col[i] + (col[i + 1] - col[i]) * frac else col[i]).toDouble()
                 out[k] = (10 * log10(1 + max(e[k].toDouble() - bg, 0.0))).toFloat()
             }
         } else {

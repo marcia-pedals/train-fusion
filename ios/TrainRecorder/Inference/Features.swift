@@ -38,7 +38,7 @@ final class FeatureExtractor {
     /// and seconds wait for it. Without, the bias is taken from the still seconds so far.
     let deviceMotion: Bool
     private let gyroStill: Double, gyroStillMin: Int
-    private let liveQuietRms: Double, liveBiasJump: Double, liveBiasSlew: Double
+    private let liveQuietRms: Double, liveBiasInit: Int, liveBiasJump: Double, liveBiasSlew: Double
 
     // audio, 16 kHz, sample k at recording time k / fs
     private var decimator: Decimator
@@ -86,6 +86,7 @@ final class FeatureExtractor {
     // the frame integrates the gyro less this (features/frames.py, live_gyro_rate), and
     // iOS's rate until there is one.
     private var liveBias: SIMD3<Double>?
+    private var firstBiases: [SIMD3<Double>] = []  // what the first quiet seconds showed, until there are enough for a bias
     private var lastQuiet = false  // whether the second before was quiet by iOS's rate
     private var frameQ = Quat(0, 0, 0, 1)  // the phone's attitude in the gyro frame, at the next sample to integrate
     private var stillMedians: [[Double]] = [[], [], []]  // per axis, sorted: the gyro's median in each still second so far
@@ -118,6 +119,7 @@ final class FeatureExtractor {
         self.deviceMotion = deviceMotion
         gyroStill = model.motion["GYRO_STILL"]!
         liveQuietRms = model.motion["LIVE_QUIET_RMS"]!
+        liveBiasInit = Int(model.motion["LIVE_BIAS_INIT"]!)
         liveBiasJump = model.motion["LIVE_BIAS_JUMP"]!
         liveBiasSlew = model.motion["LIVE_BIAS_SLEW"]!
         gyroStillMin = Int(model.motion["GYRO_STILL_MIN"]!)
@@ -277,7 +279,13 @@ final class FeatureExtractor {
                         liveBias = bias + simd_clamp(diff, SIMD3(repeating: -liveBiasSlew), SIMD3(repeating: liveBiasSlew))
                     }
                 } else {
-                    liveBias = shown
+                    // the median of the first few, so that one bad second can't set it
+                    firstBiases.append(shown)
+                    if firstBiases.count >= liveBiasInit {
+                        var bias = SIMD3<Double>()
+                        for axis in 0..<3 { bias[axis] = median(firstBiases.map { $0[axis] }) }
+                        liveBias = bias
+                    }
                 }
             }
             lastQuiet = quiet
@@ -314,6 +322,11 @@ final class FeatureExtractor {
         if 100 * nextPrompt - gyro.base > 500 { gyro.trim(before: 100 * nextPrompt) }
         if 100 * nextPrompt - rot.base > 500 { rot.trim(before: 100 * nextPrompt) }
         return f
+    }
+
+    private func median(_ x: [Double]) -> Double {
+        let s = x.sorted(), m = s.count
+        return m % 2 == 1 ? s[m / 2] : (s[m / 2 - 1] + s[m / 2]) / 2
     }
 
     /// Whether the accelerometer line spectrum of second `nextLate` can be made.
