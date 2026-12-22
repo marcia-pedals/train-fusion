@@ -122,7 +122,7 @@ class Account(private val app: TrainFusionApp) {
             return
         }
         val googleToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
-        run {
+        attempt {
             val tokens = identity.signInWithIdp("id_token=$googleToken&providerId=google.com")
             finishSignIn(tokens, "google.com")
         }
@@ -135,7 +135,7 @@ class Account(private val app: TrainFusionApp) {
             error = if (BackendConfig.signInConfigured) "That doesn't look like an email address." else BackendConfig.SIGN_IN_NOT_CONFIGURED
             return
         }
-        run {
+        attempt {
             // (no Android package in the request: the link goes through the backend's web page,
             // whose button opens the app with trainfusion://, as on iOS)
             identity.sendEmailLink(email, "$base/auth/email-link")
@@ -167,7 +167,7 @@ class Account(private val app: TrainFusionApp) {
             return true
         }
         app.scope.launch {
-            run {
+            attempt {
                 val tokens = identity.signInWithEmailLink(email, code)
                 finishSignIn(tokens, "email")
             }
@@ -214,7 +214,7 @@ class Account(private val app: TrainFusionApp) {
     suspend fun deleteAccount(): Boolean {
         if (user == null) return false
         var done = false
-        run {
+        attempt {
             api.call("DELETE", "v1/account", auth = Api.Auth.REQUIRED)
             withContext(Dispatchers.Main) { signOut() }
             done = true
@@ -223,7 +223,9 @@ class Account(private val app: TrainFusionApp) {
     }
 
     /** Runs `body` off the main thread, showing it as busy, and its failure as `error`. */
-    private suspend fun run(body: suspend () -> Unit) {
+    // (not `run`: inside a `launch { }` that name is the standard library's run, which would
+    // call body here, on the main thread, with nothing caught)
+    private suspend fun attempt(body: suspend () -> Unit) {
         if (!BackendConfig.signInConfigured) {
             error = BackendConfig.SIGN_IN_NOT_CONFIGURED
             return
