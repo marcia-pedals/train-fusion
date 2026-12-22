@@ -23,7 +23,9 @@ val keystore = Properties().apply {
 }
 
 android {
-    namespace = "io.github.marcia_pedals.trainfusion"
+    // the code's package (R, BuildConfig). The app's identity on phones and Play is
+    // applicationId, which can never change once on Play; this can, any time.
+    namespace = "io.github.danielkarp.trainfusion"
     compileSdk = 36
 
     defaultConfig {
