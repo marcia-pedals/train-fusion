@@ -186,13 +186,22 @@ In this order.
 
 ### Android
 
-For the Android app (`android/`, package `io.github.danielkarp.trainfusion`), once, after the
-above: an API key restricted to the Android app (package and signing certificates' SHA-1)
-for Identity Platform, an **Android** OAuth client (same package and SHA-1s) for Google
-sign-in, and the web client's id where `android/bin/android-config` finds it. The terraform
-and the steps are in [android/README.md](../android/README.md), "Setting up the backend for
-Android". Uploads and Train Measurements from the Android app need none of it, only the
-API's host.
+For the Android app (`android/`, package `io.github.marcia_pedals.trainfusion`), once, after
+the above:
+
+1. **The shared signing key** (`infra/secrets.tf`: `ANDROID_SIGNING_KEYSTORE`,
+   `ANDROID_SIGNING_PASSWORD`). `just tf apply` makes the two secrets; then
+   `android/bin/android-keystore --create` makes the key, stores it in them and prints its
+   SHA-1. Anyone else who builds the app goes in `android_signers` in `terraform.tfvars`
+   (e.g. `["user:someone@example.com"]`) and fetches it with `android/bin/android-keystore`.
+2. **Sign-in:** in `terraform.tfvars`, `android_cert_sha1s = ["<the key's SHA-1>"]` and
+   `google_web_client_id = "<the web client's id>"` (step 1 above), and `just tf apply`: an
+   API key restricted to the Android app (package and certificates) for Identity Platform.
+   By hand, an **Android** OAuth client (*Google Auth Platform → Clients*) with the package
+   and the SHA-1, one per SHA-1. Then `android/bin/android-config` and rebuild.
+
+Details in [android/README.md](../android/README.md), "Signing" and "Setting up sign-in".
+Uploads and Train Measurements from the Android app need none of it, only the API's host.
 
 ### Day to day
 

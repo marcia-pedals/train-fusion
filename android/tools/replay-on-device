@@ -13,7 +13,7 @@
 set -e
 cd "$(dirname "$0")/../.."
 REC=${TRAIN_FUSION_SHARED:-$HOME/data/train-fusion}/recordings
-PKG=io.github.danielkarp.trainfusion
+PKG=io.github.marcia_pedals.trainfusion
 FILES=/sdcard/Android/data/$PKG/files  # (Android 11+; on Android 10 the app keeps them internally)
 MODE=
 case "$1" in --exact|--causal) MODE=$1; shift;; esac

@@ -34,7 +34,7 @@ tasks.register<JavaExec>("replay") {
     group = "application"
     description = "Replay a recording through the Kotlin model and write a dump for app.compare"
     classpath = sourceSets["main"].runtimeClasspath
-    mainClass.set("io.github.danielkarp.trainfusion.core.tools.ReplayToolKt")
+    mainClass.set("io.github.marcia_pedals.trainfusion.core.tools.ReplayToolKt")
     systemProperty("model.json", rootProject.file("../ios/TrainRecorder/model.json").absolutePath)
     workingDir = rootProject.projectDir
 }

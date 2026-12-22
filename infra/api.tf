@@ -11,6 +11,8 @@
 locals {
   api_host   = trimprefix(google_cloud_run_v2_service.api.uri, "https://")
   ios_bundle = "io.github.marcia-pedals.TrainFusion"
+  # android/app/build.gradle.kts's applicationId
+  android_package = "io.github.marcia_pedals.trainfusion"
 }
 
 # ------------------------------------------------------------------ the service
@@ -225,6 +227,36 @@ resource "google_apikeys_key" "ios" {
   restrictions {
     ios_key_restrictions {
       allowed_bundle_ids = [local.ios_bundle]
+    }
+    api_targets {
+      service = "identitytoolkit.googleapis.com"
+    }
+    api_targets {
+      service = "securetoken.googleapis.com"
+    }
+  }
+
+  depends_on = [google_project_service.api]
+}
+
+# The Android app's key for Identity Platform (sign-in and token refresh). Not a secret (it
+# ships in the app), restricted to those two APIs, from the Android app signed with one of
+# android_cert_sha1s (the app sends its package and certificate with every request). Made
+# once there's a fingerprint to restrict it to.
+resource "google_apikeys_key" "android" {
+  count        = length(var.android_cert_sha1s) > 0 ? 1 : 0
+  name         = "recorder-android"
+  display_name = "Recorder app (Android): Identity Platform"
+
+  restrictions {
+    android_key_restrictions {
+      dynamic "allowed_applications" {
+        for_each = var.android_cert_sha1s
+        content {
+          package_name     = local.android_package
+          sha1_fingerprint = allowed_applications.value
+        }
+      }
     }
     api_targets {
       service = "identitytoolkit.googleapis.com"

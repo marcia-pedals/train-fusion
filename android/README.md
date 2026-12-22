@@ -21,6 +21,7 @@ screens render as intended ([Tests](#tests)).
 | `app/` | The Android app: capture (`recording/`), rides, uploads and the account (`store/`), replay (`replay/`), and the screens in Jetpack Compose (`ui/`). |
 | `tools/` | Checking the port and the backend client without a phone (below). |
 | `bin/android-config` | Writes `config.properties` (gitignored) from terraform, like `just ios-config`. |
+| `bin/android-keystore` | Fetches the shared signing key from Secret Manager ([Signing](#signing)). |
 
 How the iOS files map:
 
@@ -57,7 +58,28 @@ bin/android-config           # from android/, once the backend is deployed: conf
 
 Without `config.properties` the app records and replays as usual but can't upload or sign in.
 With only the API's host in it (`API_HOST=…`), it uploads and shares Train Measurements
-without accounts; signing in also needs the settings below.
+without accounts; signing in also needs the shared key ([Signing](#signing)) and the
+settings in [Setting up sign-in](#setting-up-sign-in).
+
+### Signing
+
+Every build that goes on a phone, debug or release, is signed with one **shared key**, kept
+in Secret Manager (`infra/secrets.tf`). Android installs an update only over a copy signed
+with the same key, and Google sign-in only works from builds whose key it knows, so with
+one key anyone's builds install over anyone else's and sign in.
+
+```sh
+bin/android-keystore    # from android/: signing.jks and keystore.properties (gitignored)
+```
+
+It needs `gcloud` logged in as one of the project's owners or someone in
+`android_signers` (`infra/terraform.tfvars`), and prints the key's SHA-1. The key was made
+once, by `bin/android-keystore --create`; never make another: losing or replacing it means
+every tester uninstalls (deleting their recordings and device secret) to move to the new one.
+
+Without `keystore.properties` the build is signed with this computer's own debug key. That's
+fine for a phone only you install on, but it won't install over a build signed with the
+shared key (or the other way round) without uninstalling first, and it can't sign in.
 
 ### Test builds for others
 
@@ -67,9 +89,7 @@ A tester needs an APK (the Play bundle below doesn't install by itself):
 ./gradlew :app:assembleRelease   # app/build/outputs/apk/release/app-release.apk, about 4 MB
 ```
 
-- Without `keystore.properties` it's signed with this computer's debug key: it installs
-  over earlier test builds made on the same computer, but not over one signed elsewhere
-  (that has to be uninstalled first, which deletes its recordings and device secret).
+- Sign it with the shared key ([Signing](#signing)).
 - Raise `versionCode` in `app/build.gradle.kts` for every build you hand out. Recordings and
   shared Train Measurements carry it (`app_version`, e.g. `0.1-android (2)`), so a problem
   can be traced to its build.
@@ -83,50 +103,23 @@ A tester needs an APK (the Play bundle below doesn't install by itself):
 To install, open the APK on the phone (letting the browser or file manager install unknown
 apps), or `adb install -r app-release.apk`.
 
-### Setting up the backend for Android
+### Setting up sign-in
 
-Done once, by whoever runs the backend ([docs/deploy.md](../docs/deploy.md), "Android"). The
-app's package is `io.github.danielkarp.trainfusion`; each signing key (the debug key on a
-laptop, the release key) has a SHA-1 fingerprint (`./gradlew :app:signingReport`).
+Done once, by whoever runs the backend ([docs/deploy.md](../docs/deploy.md), "Android"),
+after the shared key exists. The app's package is `io.github.marcia_pedals.trainfusion`.
 
-1. **An API key for the Android app.** The iOS key (`google_apikeys_key.ios`) only works
-   from the iOS app. A second one, for Identity Platform from the Android app, in
-   `infra/api.tf`:
-
-   ```hcl
-   resource "google_apikeys_key" "android" {
-     name         = "recorder-android"
-     display_name = "Recorder app (Android): Identity Platform"
-     restrictions {
-       android_key_restrictions {
-         dynamic "allowed_applications" {
-           for_each = var.android_cert_sha1s
-           content {
-             package_name     = "io.github.danielkarp.trainfusion"
-             sha1_fingerprint = allowed_applications.value
-           }
-         }
-       }
-       api_targets { service = "identitytoolkit.googleapis.com" }
-       api_targets { service = "securetoken.googleapis.com" }
-     }
-   }
-   output "identity_api_key_android" {
-     value     = google_apikeys_key.android.key_string
-     sensitive = true
-   }
-   ```
-
-   with `variable "android_cert_sha1s" { type = list(string) }` and the fingerprints in
-   `terraform.tfvars`. The app sends its package and certificate with every Identity
-   Platform request (`X-Android-Package`, `X-Android-Cert`), so the key works only from
-   builds signed with those keys.
+1. **The certificates.** In `infra/terraform.tfvars`, `android_cert_sha1s`: the shared key's
+   SHA-1 (`bin/android-keystore` prints it), and later Google Play's app signing key's (Play
+   Console → App integrity), which is what Play's copies are signed with. Then
+   `just tf apply` makes an API key for Identity Platform restricted to the app with those
+   certificates (`google_apikeys_key.android`, `infra/api.tf`: the iOS key only works from
+   the iOS app). The app sends its package and certificate with every Identity Platform
+   request (`X-Android-Package`, `X-Android-Cert`).
 2. **Google sign-in.** In the Google Cloud console (*Google Auth Platform → Clients*), an
-   **Android** OAuth client with the package and each SHA-1. The app signs in with the
+   **Android** OAuth client for each SHA-1, with the package. The app signs in with the
    system's account chooser (Credential Manager) and asks for an ID token for the **web**
    client that Identity Platform's Google provider already uses: put that client's id in
-   `terraform.tfvars` as `google_web_client_id` (or straight into `config.properties` as
-   `GOOGLE_WEB_CLIENT_ID`).
+   `infra/terraform.tfvars` as `google_web_client_id`.
 3. **Email links** need nothing new: the link lands on the backend's `/auth/email-link`
    page, whose button opens `trainfusion://auth/email-link?…`, which the Android app
    handles as the iOS app does.
@@ -135,15 +128,15 @@ Then `bin/android-config` and rebuild.
 
 ### Release builds
 
-For Google Play, `./gradlew :app:bundleRelease` (an .aab, minified). Signed with the key that
-`keystore.properties` (gitignored) names (`storeFile`, `storePassword`, `keyAlias`,
-`keyPassword`); without one, with the debug key, which is for testing only. The release
-key's SHA-1 goes into the API key and the Android OAuth client (above). For Google Play,
-outside the code: the Data safety form (audio, other sensor data and precise location via
-Train Measurements, email and user id when signed in, device identifier; Train
-Measurements are *shared* with third parties, recordings only with the developers;
-encrypted in transit; deletion in the app), the privacy policy URL, and a web page or
-address for account deletion requests (Play requires one besides the in-app deletion).
+For Google Play, `./gradlew :app:bundleRelease` (an .aab, minified), signed with the shared
+key, which is then Play's *upload key* (Play signs what it hands out with its own app
+signing key, whose SHA-1 goes into `android_cert_sha1s` and its own Android OAuth client).
+For Google Play, outside the code: the Data safety form (audio, other sensor data and
+precise location via Train Measurements, email and user id when signed in, device
+identifier; Train Measurements are *shared* with third parties, recordings only with the
+developers; encrypted in transit; deletion in the app), the privacy policy URL, and a web
+page or address for account deletion requests (Play requires one besides the in-app
+deletion).
 
 ## Differences from the iOS app
 
@@ -217,7 +210,7 @@ What can't be replicated cleanly, and what the Android app does instead:
   retried at the time the server gives, without waiting for the app to be opened. Force-
   stopping the app (in Settings) cancels them until it's next opened.
 - **Recordings on a computer.** iOS shows them in the Files app and in Finder. On Android
-  11+ they're in `Android/data/io.github.danielkarp.trainfusion/files/recordings/`, which
+  11+ they're in `Android/data/io.github.marcia_pedals.trainfusion/files/recordings/`, which
   a computer sees over USB but other apps on the phone can't; on Android 10, where other
   apps could have read that folder, they're in the app's internal storage instead.
 - **Nothing is backed up.** iOS includes the app's Documents (the recordings) in iCloud
@@ -364,7 +357,7 @@ written so the Python pipeline reads them unchanged:
 
 The app writes each crash's stack trace, with the app version, the phone and its Android
 version, to `crashes/<time>.txt`: on a computer over USB,
-`Android/data/io.github.danielkarp.trainfusion/files/crashes/`. Then Android's usual "app has
+`Android/data/io.github.marcia_pedals.trainfusion/files/crashes/`. Then Android's usual "app has
 stopped". (`adb logcat` has the same, if the phone is plugged in.)
 
 A report from a release build has shortened names. That build's mapping restores them:
@@ -398,7 +391,7 @@ What only a phone can tell (`crashes/` should stay empty throughout):
    recording: the header says "Saving…" while the ride is smoothed (how long, on that
    phone?), then `meta.json`'s `inferred` has `model_hash` and the `trajectory`, and
    the ride's sufficient statistics are in the app's internal storage until it's shared
-   (`adb shell run-as io.github.danielkarp.trainfusion ls files/posteriors`, on a debug build).
+   (`adb shell run-as io.github.marcia_pedals.trainfusion ls files/posteriors`, on a debug build).
 5. Uploads: with a recording, in the background, with the network off and on again. Sharing
    a ride's measurements also uploads its sufficient statistics (`posteriors/` empties); with
    the network off, they're tried again at the next launch.
