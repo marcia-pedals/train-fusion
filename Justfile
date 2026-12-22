@@ -134,6 +134,15 @@ web-deploy: web-config
         npx --yes firebase-tools deploy --only hosting
     fi
 
+# put an Android release APK (default: the last `./gradlew :app:assembleRelease` in android/)
+# where https://train-fusion.web.app/beta-android sends people: the public Android bucket
+# (infra/android.tf). Anyone with the link can download it.
+android-upload apk="android/app/build/outputs/apk/release/app-release.apk":
+    gcloud storage cp "{{apk}}" gs://train-fusion-android-builds/train-fusion.apk --project=train-fusion \
+        --content-type=application/vnd.android.package-archive --cache-control=no-store \
+        --content-disposition='attachment; filename="train-fusion.apk"'
+    @echo "https://train-fusion.web.app/beta-android"
+
 # backend/cmd/admin: what people asked to have deleted, in the bucket and Firestore
 # list pending deletion requests, then delete all of it if you type "delete"
 deletions:

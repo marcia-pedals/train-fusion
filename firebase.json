@@ -83,6 +83,13 @@
         ]
       }
     ],
+    "redirects": [
+      {
+        "source": "/beta-android",
+        "destination": "https://storage.googleapis.com/train-fusion-android-builds/train-fusion.apk",
+        "type": 302
+      }
+    ],
     "rewrites": [
       {
         "source": "/privacy",
