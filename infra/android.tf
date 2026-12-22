@@ -1,10 +1,10 @@
 # Android test builds, for installing from a link: `just android-upload` puts the release APK
-# at https://storage.googleapis.com/<project>-android/train-fusion.apk, and
+# at https://storage.googleapis.com/<project>-android-builds/train-fusion.apk, and
 # https://<project>.web.app/beta-android redirects there (firebase.json), so a new build needs no
 # site deploy. Public: anyone with the link can download what's here, so only builds meant
 # for that. Objects can be read one by one, not listed.
 resource "google_storage_bucket" "android" {
-  name                        = "${var.project}-android"
+  name                        = "${var.project}-android-builds"
   location                    = upper(var.region)
   storage_class               = "STANDARD"
   uniform_bucket_level_access = true

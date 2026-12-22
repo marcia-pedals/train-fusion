@@ -138,7 +138,7 @@ web-deploy: web-config
 # where https://train-fusion.web.app/beta-android sends people: the public Android bucket
 # (infra/android.tf). Anyone with the link can download it.
 android-upload apk="android/app/build/outputs/apk/release/app-release.apk":
-    gcloud storage cp "{{apk}}" gs://train-fusion-android/train-fusion.apk --project=train-fusion \
+    gcloud storage cp "{{apk}}" gs://train-fusion-android-builds/train-fusion.apk --project=train-fusion \
         --content-type=application/vnd.android.package-archive --cache-control=no-store \
         --content-disposition='attachment; filename="train-fusion.apk"'
     @echo "https://train-fusion.web.app/beta-android"
