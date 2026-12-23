@@ -30,18 +30,10 @@ class FrameLabels:
     source: np.ndarray  # str: where v comes from: "dwell", "accel", "tone" (labels/build_speed.py), ""
 
 
-def frame_labels(rid: str) -> FrameLabels:
-    T = int(Recording(rid).duration)
+def stop_modes(stops: list[load.Stop], T: int) -> np.ndarray:
+    """The train's mode per frame from stops.csv alone: UNKNOWN wherever it doesn't say."""
     c = np.arange(T) + 0.5
-    sp = load.table(rid, "speed.csv")
-    idx = sp["t"].astype(int)
-    v = np.full(T, np.nan)
-    conf = np.zeros(T, bool)
-    leg = np.full(T, "", dtype=object)
-    source = np.full(T, "", dtype=object)
-    v[idx], conf[idx], leg[idx], source[idx] = sp["v_mps"], sp["confident"] > 0, sp["leg"], sp["source"]
     mode = np.full(T, UNKNOWN)
-    stops = load.stops(rid)
     for i, st in enumerate(stops):
         closes = np.isfinite(st.t_close)  # not heard at the last stop when the rider walks away
         mode[(c >= st.t_open) & (c < st.t_open_end)] = OPEN_CHIME
@@ -53,9 +45,28 @@ def frame_labels(rid: str) -> FrameLabels:
             mode[(c >= st.t_arrive) & (c < (st.t_open if st.doors else st.t_depart))] = PRE
         if np.isfinite(st.t_depart):
             mode[(c >= st.t_close_end) & (c < st.t_depart)] = POST
-            nxt = stops[i + 1]
-            if np.isfinite(nxt.t_arrive):
-                mode[(c >= st.t_depart) & (c < nxt.t_arrive)] = MOVING
+            if i + 1 < len(stops):
+                nxt = stops[i + 1]
+                if np.isfinite(nxt.t_arrive):
+                    mode[(c >= st.t_depart) & (c < nxt.t_arrive)] = MOVING
+            else:
+                # the recording ends on the train after the last departure: it runs on to a
+                # next stop the recording doesn't reach
+                mode[c >= st.t_depart] = MOVING
+    return mode
+
+
+def frame_labels(rid: str) -> FrameLabels:
+    T = int(Recording(rid).duration)
+    c = np.arange(T) + 0.5
+    sp = load.table(rid, "speed.csv")
+    idx = sp["t"].astype(int)
+    v = np.full(T, np.nan)
+    conf = np.zeros(T, bool)
+    leg = np.full(T, "", dtype=object)
+    source = np.full(T, "", dtype=object)
+    v[idx], conf[idx], leg[idx], source[idx] = sp["v_mps"], sp["confident"] > 0, sp["leg"], sp["source"]
+    mode = stop_modes(load.stops(rid), T)
     # where wheel-stop / wheel-start aren't labelled, only clearly moving frames are known
     mode[(mode == UNKNOWN) & conf & (v > 1.0)] = MOVING
     # stretches stops.csv can't describe (doors opened and closed again during a long hold)
