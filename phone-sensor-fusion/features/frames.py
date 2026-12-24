@@ -15,7 +15,8 @@ Frame n covers recording time [n, n+1) s. Per recording, features/<id>.frames.np
   rumble_db [T]                audio level, 20..70 Hz (rolling noise), dB
   accel_spec [T, Fa], accel_f  line spectrum of |acceleration|, 0..50 Hz
   vib_db [T]                   |acceleration| level in 2..10 Hz, dB
-  gyro_rms [T]                 log10 of the per-second AC gyroscope RMS (rad/s; 1 s mean subtracted)
+  gyro_rms [T]                 log10 of the per-second low-pass AC gyroscope RMS (rad/s;
+                               4th-order Butterworth LP at GYRO_LP_HZ, 1 s mean subtracted)
   acc_mean, gyro_mean [T, 3]   mean specific force (g) and rotation rate (rad/s), phone axes
   acc_frame [T, 3]             mean specific force (g) in the gyro frame: axes that don't turn
                                with the phone (below)
@@ -102,14 +103,16 @@ ACC_POOL_BINS = 2
 
 RUMBLE_BAND = (20.0, 70.0)  # below the pitch of voices
 NEWEST = "live_ok"  # a cache without this array was written by older code: rebuilt (_needs)
-FRAMES_VERSION = 6  # bump when an existing cached array's definition changes (_needs)
+FRAMES_VERSION = 7  # bump when an existing cached array's definition changes (_needs)
+GYRO_LP_HZ = 10.0  # low-pass cutoff (Hz) for gyro_ac_rms: rejects 20-40 Hz surface rocking resonances
 GYRO_QUIET = 0.3  # the gyro's bias is its median over this share of the seconds, those it turned least in
 GYRO_STILL = 0.02  # still_bias: a second with less rotation than this (rad/s rms) shows the bias
 GYRO_STILL_MIN = 10  # ... and after this many of them the bias is known well enough to use the frame
 LIVE_QUIET_RMS = 0.05  # live_gyro_rate: rad/s rms of device_motion["rot"] below which a second is quiet
-LIVE_BIAS_INIT = 5  # ... quiet seconds collected for the initial median bias (avoids single-frame startup spikes)
+LIVE_BIAS_INIT = 5  # ... quiet seconds collected for initial / re-anchored median bias
 LIVE_BIAS_JUMP = 4e-4  # ... ignore a step larger than this (rad/s): false OS recalibration plateau
 LIVE_BIAS_SLEW = 3e-6  # ... max change per quiet second (rad/s): follows thermal drift, damps noise
+LIVE_REANCHOR_AC = 0.01  # ... raw gyro AC rms (rad/s) below which raw g agreeing with b_os verifies true bias
 VIB_BAND = (2.0, 10.0)
 
 
@@ -139,9 +142,15 @@ def per_second(values, per_s, T, how=np.mean):
 
 
 def gyro_ac_rms(g: np.ndarray, T: int) -> np.ndarray:
-    """[T] log10 of the per-second AC gyroscope RMS (rad/s): subtracting each second's 3-axis
-    mean removes hardware DC gyro bias and steady train-curve yaw."""
-    var = per_second(g, IMU_FS, T, how=np.var).sum(axis=1)
+    """[T] log10 of the per-second low-pass AC gyroscope RMS (rad/s): causal 4th-order
+    Butterworth low-pass at GYRO_LP_HZ (rejecting 20-40 Hz surface rocking resonances while
+    preserving hand motion, initialized on g[0] to avoid DC startup transient), then
+    subtracting each second's 3-axis mean to remove hardware DC gyro bias and steady
+    train-curve yaw."""
+    g64 = np.asarray(g, dtype=np.float64)
+    sos = signal.butter(4, GYRO_LP_HZ, btype="low", fs=IMU_FS, output="sos")
+    gf = signal.sosfilt(sos, g64 - g64[:1], axis=0)
+    var = per_second(gf, IMU_FS, T, how=np.var).sum(axis=1)
     return (0.5 * np.log10(var + 1e-12)).astype(np.float32)
 
 
@@ -208,6 +217,12 @@ def live_gyro_rate(g: np.ndarray, rot: np.ndarray) -> np.ndarray:
         so a single transient startup reading cannot lock out the jump gate, falling back to
         `rot` until initialized; updates take effect on the following second so every sample
         depends strictly on completed past seconds.
+      - Re-anchors across LIVE_BIAS_JUMP (recovering from stale OS startup bias or fast
+        warm-up drift) only when LIVE_BIAS_INIT mutually consistent quiet seconds are
+        self-verified: low raw gyro AC RMS (< LIVE_REANCHOR_AC, resting) and raw gyro mean
+        agreeing with OS bias (|mean(rot)| < LIVE_BIAS_JUMP). A false mid-ride OS bias
+        plateau > LIVE_BIAS_JUMP on a still phone produces |mean(rot)| > LIVE_BIAS_JUMP and
+        cannot trigger a re-anchor.
     """
     n = min(len(g), len(rot))
     ns = n // IMU_FS
@@ -216,13 +231,18 @@ def live_gyro_rate(g: np.ndarray, rot: np.ndarray) -> np.ndarray:
         return out
     g_s = g[:ns * IMU_FS].reshape(ns, IMU_FS, 3)
     r_s = rot[:ns * IMU_FS].reshape(ns, IMU_FS, 3)
-    b_os = g_s.mean(axis=1) - r_s.mean(axis=1)
+    g_m = g_s.mean(axis=1)
+    r_m = r_s.mean(axis=1)
+    b_os = g_m - r_m
     q1 = np.sqrt((r_s**2).sum(axis=2).mean(axis=1)) < LIVE_QUIET_RMS
     quiet = np.zeros(ns, bool)
     quiet[1:] = q1[1:] & q1[:-1]
+    g_ac = np.sqrt(g_s.var(axis=1).sum(axis=1))
+    verified = quiet & (g_ac < LIVE_REANCHOR_AC) & (np.linalg.norm(r_m, axis=1) < LIVE_BIAS_JUMP)
 
     cur = None
     init_buf: list[np.ndarray] = []
+    reanchor_buf: list[np.ndarray] = []
     for t in range(ns):
         if cur is not None:
             out[t * IMU_FS:(t + 1) * IMU_FS] = g_s[t] - cur
@@ -235,6 +255,15 @@ def live_gyro_rate(g: np.ndarray, rot: np.ndarray) -> np.ndarray:
                 diff = b_os[t] - cur
                 if float(np.linalg.norm(diff)) <= LIVE_BIAS_JUMP:
                     cur = cur + np.clip(diff, -LIVE_BIAS_SLEW, LIVE_BIAS_SLEW)
+                    reanchor_buf.clear()
+                elif verified[t]:
+                    if reanchor_buf and float(np.linalg.norm(b_os[t] - reanchor_buf[0])) > LIVE_BIAS_JUMP:
+                        reanchor_buf = [b_os[t]]
+                    else:
+                        reanchor_buf.append(b_os[t])
+                    if len(reanchor_buf) >= LIVE_BIAS_INIT:
+                        cur = np.median(reanchor_buf, axis=0)
+                        reanchor_buf.clear()
     if cur is not None and ns * IMU_FS < n:
         out[ns * IMU_FS:n] = g[ns * IMU_FS:n] - cur
     return out

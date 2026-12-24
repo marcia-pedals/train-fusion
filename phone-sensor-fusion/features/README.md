@@ -55,9 +55,11 @@ sample ratio (`len(DETUNE)`) so empty high-prominence tail cells sit at 0 rather
 Applied, it sums the tables at ratio × v for every candidate speed v. Where a partial is
 never visible (the motor tone below 10 m/s) the table comes out flat by itself.
 
-**Phone state** (`phone_state.py`). Resting / held / handled from each second's log10 AC
-gyroscope RMS (`frames.gyro_ac_rms`, subtracting each second's 3-axis mean so hardware DC
-gyro bias and steady train-curve yaw drop out) against two thresholds (`-1.7` and `-0.6`).
+**Phone state** (`phone_state.py`). Resting / held / handled from each second's log10
+low-pass AC gyroscope RMS (`frames.gyro_ac_rms`, a causal 4th-order Butterworth low-pass at
+10 Hz rejecting 20–40 Hz surface rocking resonances, then subtracting each second's 3-axis
+mean so hardware DC gyro bias and steady train-curve yaw drop out) against two thresholds
+(`-1.7` and `-0.6`).
 Instantaneous and causal, with no transition lag when the phone is picked up or put down.
 It decides what else is believed: the yaw rate and the vibration level describe the train
 only when the phone is resting, and the wheel lines have tables per state. The train's
