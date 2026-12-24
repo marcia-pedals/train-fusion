@@ -178,10 +178,12 @@ Rebuilding the map (only if OpenStreetMap changed): `python -m maps.fetch_osm &&
   states and its forward step is one 461 × 461 matrix product per second (sparse: a state
   can reach about 40 others); the station layer updates once per stop.
   `v_filt` in the results is what a live filter would have reported: the acceleration it
-  uses is read in a gyro frame that doesn't look ahead, along a direction and about a zero
-  that it finds as it goes (`model/along.py` `Live`). It runs a second forward step per
-  second (the same filter without the acceleration, which the tracker needs) and a few
-  thousand 2 × 2 Kalman updates.
+  uses is read in a gyro frame that doesn't look ahead, with gravity pinned at calm
+  door-chime stops and the travel axis identified from carbody vibration anisotropy and
+  departure/braking cues (`model/along.py` `Live`), running directly alongside the single
+  forward HMM pass (no shadow blind HMM and no 24-direction particle filter). At each stop
+  detected by the causal station layer, `Result.pending_at()` causally re-projects the
+  prefix up to that stop so earlier legs benefit from the refined heading and gravity.
 - **Labels can't leak into the test.** Speed labels use the map (each leg is scaled to its
   map distance), so the map distance of a *test* leg is never seen by the model that is
   tested on it: models are always fitted on other recordings.

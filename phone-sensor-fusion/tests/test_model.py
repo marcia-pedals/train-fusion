@@ -347,6 +347,114 @@ def test_current_belief_and_pending_smoothing_match_wheel_delayed_filter():
                 prev_g = prev_b = None
 
 
+def test_causal_stop_reprojection_is_strictly_causal_and_wheel_lag_safe():
+    """At a stop after departure, pending_at(t1) runs full-prefix re-projection (s_end == -1)
+    using strictly causal inputs <= t1 and respecting WHEEL_LAG."""
+    from model import infer
+
+    rng = np.random.default_rng(32)
+    T = 50
+    f_acc = np.arange(0, 50.0, 0.25)
+    f_tone = np.arange(0, 200.0, 2.0)
+    wheel_table = [[round(-1.0 + 0.3 * z, 3) for z in range(len(comb.Z_EDGES) + 1)]
+                   for _ in range(len(comb.V_EDGES) + 1)]
+    p = {
+        "dynamics": _dynamics(),
+        "dwell": {"1": 2.0, "2": 6.0, "3": 20.0, "4": 8.0, "5": 5.0},
+        "chime": {
+            "open": {"in": [0.1, 0.3, 0.6], "out": [0.98, 0.015, 0.005]},
+            "close": {"in": [0.1, 0.3, 0.6], "out": [0.98, 0.015, 0.005]},
+        },
+        "tone": None,
+        "wheel": {"resting": {"ratios": [0.5], "llr": [wheel_table]}, "held": None},
+        "level": {
+            "rumble": {
+                "knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
+                "mean": [0.0, -1.0, 1.0, 3.0, 5.0, 7.0, 8.5, 9.5, 10.0],
+                "stopped_mean": [-3.0, -1.5, 0.0, -0.5, -3.5],
+                "sd": 2.5, "weight": 0.1, "ar_phi": 0.7, "ar_sd": 1.5, "ar_weight": 0.3,
+            },
+            "vib": None,
+        },
+    }
+    acc_spec = rng.uniform(0.0, 18.0, (T, len(f_acc))).astype(np.float32)
+    q_id = np.tile([0.0, 0.0, 0.0, 1.0], (T, 1)).astype(np.float32)
+    acc = np.tile([0.0, 0.0, -1.0], (T, 1)).astype(np.float32)
+    acc[10:24, 0] = -0.07  # departure along +x
+    acc[28:36, 0] = 0.06   # braking into Stop 1
+    sway = np.zeros((T, 3, 3), np.float32)
+    sway[12:34, 1, 1] = 0.04 ** 2  # lateral sway along y
+    roll = np.zeros((T, 3, 3), np.float32)
+    roll[12:34, 0, 0] = 0.004 ** 2  # roll about x
+    f = {
+        "open_chime": np.zeros(T, np.float32),
+        "close_chime": np.zeros(T, np.float32),
+        "tone_spec": np.zeros((T, len(f_tone)), np.float32),
+        "tone_f": f_tone,
+        "accel_spec": acc_spec,
+        "accel_f": f_acc,
+        "_steady_tone_spec": np.zeros((T, len(f_tone)), np.float32),
+        "_steady_accel_spec": acc_spec.copy(),
+        "rumble_db": (-50.0 + rng.normal(0.0, 2.0, T)).astype(np.float32),
+        "vib_db": np.full(T, -30.0, np.float32),
+        "gyro_rms": np.full(T, -2.0, np.float32),
+        "acc_frame": acc.copy(),
+        "frame_q": q_id.copy(),
+        "acc_live": acc.copy(),
+        "live_q": q_id.copy(),
+        "live_ok": np.ones(T, bool),
+        "sway_cov_live": sway.copy(),
+        "roll_cov_live": roll.copy(),
+        "sway_cov_frame": sway.copy(),
+        "roll_cov_frame": roll.copy(),
+    }
+    f["open_chime"][2:5] = 0.8
+    f["close_chime"][6:9] = 0.8
+    f["open_chime"][37:40] = 0.8
+
+    use = ("chime", "wheel", "rumble", "accel")
+    t1 = 40
+    res = infer.infer(p, f, use=use)
+    pend = res.pending_at(t1)
+    assert pend is not None and pend.s_end == -1  # full-prefix re-projection triggered
+    g_orig, _, _ = hmm.smooth_upto_cached(res.msgs, res.log_b, res.trans, t1, pending=pend)
+
+    # 1. Mutating ALL future frames (> t1) must leave alpha_now[:t1+1] and pending_at(t1) bit-identical
+    f_mut = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in f.items()}
+    f_mut["acc_live"][t1 + 1:] = rng.normal(0.0, 1.0, (T - t1 - 1, 3)).astype(np.float32)
+    f_mut["live_q"][t1 + 1:] = np.array([0.5, 0.5, 0.5, 0.5], np.float32)
+    f_mut["sway_cov_live"][t1 + 1:] = 9.0
+    f_mut["roll_cov_live"][t1 + 1:] = 9.0
+    f_mut["open_chime"][t1 + 1:] = 1.0
+    f_mut["rumble_db"][t1 + 1:] = -10.0
+    f_mut["gyro_rms"][t1 + 1:] = 0.5
+    f_mut["_steady_accel_spec"][t1 + 1:] = 25.0
+    res_mut = infer.infer(p, f_mut, use=use)
+    pend_mut = res_mut.pending_at(t1)
+    g_mut, _, _ = hmm.smooth_upto_cached(res_mut.msgs, res_mut.log_b, res_mut.trans, t1, pending=pend_mut)
+    assert np.allclose(res.alpha_now[:t1 + 1], res_mut.alpha_now[:t1 + 1], atol=1e-12)
+    assert np.allclose(pend.alpha, pend_mut.alpha, atol=1e-12)
+    assert np.allclose(pend.u_frame, pend_mut.u_frame, atol=1e-12)
+    assert np.allclose(g_orig, g_mut, atol=1e-12)
+
+    # 2. Zeroing wheel_ll on the unsettled tail [t1 - WHEEL_LAG + 1 .. t1] must leave pending_at(t1) identical
+    s_end = t1 - infer.WHEEL_LAG
+    orig_wheel_ll = emissions.wheel_ll
+    def _masked_wheel_ll(pm, fm, ph, _s_end=s_end, _orig=orig_wheel_ll):
+        wl = _orig(pm, fm, ph).copy()
+        wl[_s_end + 1:] = 0.0
+        return wl
+    emissions.wheel_ll = _masked_wheel_ll
+    try:
+        ref = infer.infer(p, f, use=use)
+    finally:
+        emissions.wheel_ll = orig_wheel_ll
+    pend_ref = ref.pending_at(t1)
+    g_ref, _, _ = hmm.smooth_upto_cached(ref.msgs, ref.log_b, ref.trans, t1, pending=pend_ref)
+    assert np.allclose(pend.alpha, pend_ref.alpha, atol=1e-11)
+    assert np.allclose(g_orig, g_ref, atol=1e-10)
+
+
 def test_fit_level_per_ride_offset_is_shift_invariant():
     """fit_level(..., per_ride_offset=True) removes per-ride mic gain offsets, anchors
     standing (v = 0) at 0 dB, and is invariant to arbitrary per-ride constant shifts."""
