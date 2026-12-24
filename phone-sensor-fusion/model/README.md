@@ -118,7 +118,13 @@ wrong without it:
 - **The zero is pinned where the train certainly stands**: while a door chime sounds, and
   between the chimes if both filters have it standing. Not while it stands with the doors
   shut: nothing else tells that from the first seconds of pulling away, and such seconds
-  count as nothing known.
+  count as nothing known. If the gyro frame ever drifts far enough that the outlier density
+  beats the tight stopped density at open-door stops (`|y|` past ~0.4 m/s²), persisting as an
+  outlier (or inverted hemisphere) for `ZERO_RECOVER_S` consecutive open-door seconds while
+  not being handled (`turning < ZERO_RECOVER_MAX_TURNING`) inflates the zero covariance back
+  to `ZERO_START_SD`², snaps `up` if inverted, forgets stale heading if `|y| > ZERO_RECOVER_FORGET_Y`,
+  and raises an adaptive drift walk (capped at `ZERO_WALK_MAX`, halving after each clean leg)
+  so the zero recovers at the next stop and stays honest on genuinely drifting phones.
 - **Loosely**: for the direction and the zero a reading counts as good to 0.15 m/s², not
   0.05. With 0.05 the few hundredths of a cruise steer the direction about, and the braking
   that follows reads as across the track.

@@ -293,18 +293,23 @@ def test_gyro_ac_rms_invariant_to_dc_bias_and_steady_yaw():
     n = T * frames.IMU_FS
     jitter = rng.normal(0.0, 0.005, (n, 3))
     base = frames.gyro_ac_rms(jitter, T)
-    # Adding a large static hardware gyro bias (50 mrad/s) or a steady per-second curve yaw
-    # (30 mrad/s on z) must leave the AC RMS identical.
+    # Adding a large static hardware gyro bias (50 mrad/s) or a steady curve yaw (40 mrad/s
+    # on z) must leave the AC RMS identical, including on frame 0 (no DC startup transient).
     bias = np.array([0.03, -0.025, 0.031])
-    curve = np.repeat(np.c_[np.zeros(T), np.zeros(T), np.linspace(0.0, 0.04, T)], frames.IMU_FS, axis=0)
+    curve = np.array([0.0, 0.0, 0.04])
     assert np.allclose(frames.gyro_ac_rms(jitter + bias, T), base, atol=1e-6)
     assert np.allclose(frames.gyro_ac_rms(jitter + bias + curve, T), base, atol=1e-6)
-    # Known within-second AC oscillation: A sin(2 pi f t) on one axis has RMS = A / sqrt(2)
+    # Known in-band within-second AC oscillation: A sin(2 pi * 3 t) passes at unity gain
+    # after the ~50 ms causal startup transient (RMS = A / sqrt(2)).
     t = np.arange(n) / frames.IMU_FS
     amp = 0.2
     osc = np.c_[amp * np.sin(2 * np.pi * 3.0 * t), np.zeros(n), np.zeros(n)]
     expected = np.log10(amp / np.sqrt(2.0))
-    assert np.allclose(frames.gyro_ac_rms(osc + bias, T), expected, atol=1e-5)
+    assert np.allclose(frames.gyro_ac_rms(osc + bias, T)[1:], expected, atol=1e-4)
+    # High-frequency surface rocking resonance (30 Hz, 0.05 rad/s -> -1.45 unfiltered, above
+    # RESTING_MAX = -1.7) is strongly attenuated well below RESTING_MAX.
+    rock = np.c_[0.05 * np.sin(2 * np.pi * 30.0 * t), np.zeros(n), np.zeros(n)]
+    assert (frames.gyro_ac_rms(rock + bias, T) < -2.8).all()
     # Short input pads the tail cleanly to T frames
     short = frames.gyro_ac_rms(jitter[:n - 37], T)
     assert short.shape == (T,) and np.all(np.isfinite(short))
@@ -412,3 +417,63 @@ def test_estimate_tracks_resting_curve_without_fake_braking():
     assert np.abs(al.a[140:151]).max() < 0.05
     # Heading rotated cleanly with the 44-deg curve
     assert (al.u[200] @ u_true[200]) > 0.995
+
+
+def test_live_gyro_rate_reanchors_after_stale_startup_and_rejects_midride_plateau():
+    """If OS rot starts with a stale bias (> LIVE_BIAS_JUMP off) and later recalibrates to
+    the true bias, self-verified resting seconds re-anchor the tracked bias; a subsequent
+    long false OS bias plateau (e.g. +10 mrad/s for 60 s) is still rejected."""
+    T = 160
+    n = T * FS
+    true_bias = np.array([0.0006, 0.0019, 0.0023])
+    g = np.tile(true_bias, (n, 1))
+    rot = np.zeros((n, 3))
+    # First 30 s: OS bias is stale by +2 mrad/s (rot reads -2 mrad/s while resting)
+    rot[:30 * FS, 0] = -0.0020
+    # 30..80 s: OS recalibrates to true bias (rot == 0 while resting -> self-verified)
+    # 80..140 s: OS suffers a 60 s false +10 mrad/s plateau while resting
+    rot[80 * FS:140 * FS, 1] = -0.0100
+
+    out = frames.live_gyro_rate(g, rot)
+    # Re-anchors within LIVE_BIAS_INIT + 1 quiet seconds after t = 30
+    assert np.abs(out[(30 + frames.LIVE_BIAS_INIT + 2) * FS:80 * FS]).max() < 1e-9
+    # Still rejects the 60 s +10 mrad/s false plateau completely
+    assert np.abs(out[80 * FS:]).max() < 1e-9
+
+
+def test_live_recovers_zero_at_open_door_stop_without_reacting_to_handling():
+    """After large vertical drift freezes `up` via the outlier gate, standing with doors
+    open while resting/held recovers `up` (even from >90 deg), whereas walking/handling
+    (high `turning`) or a 2 s bump does not."""
+    grid = np.round(np.arange(-1.5, 1.51, 0.1), 2)
+    z = np.zeros(len(grid))
+    live = along.Live(grid, np.array([0.0, 0.0, -1.0]), (0.05, 1.0))
+    # Pin tight covariance at [0, 0, -1]
+    for _ in range(10):
+        live.step(np.array([0.0, 0.0, -1.0]), 0.005, 0.0, 0.0, z, 1.0, 0.0)
+    tilted = np.array([0.2, 0.0, -np.sqrt(1 - 0.2**2)])  # ~1.96 m/s^2 horizontal leak
+
+    # While being handled (turning > ZERO_RECOVER_MAX_TURNING), open doors must NOT recover `up`
+    for _ in range(10):
+        live.step(tilted, 0.8, 0.0, 0.0, z, 1.0, 0.0)
+    assert abs(live.up[0]) < 0.05
+
+    # A brief 2 s bump while resting must NOT trigger recovery
+    for _ in range(along.ZERO_RECOVER_S - 1):
+        live.step(tilted, 0.005, 0.0, 0.0, z, 1.0, 0.0)
+    assert abs(live.up[0]) < 0.05
+    live.step(np.array([0.0, 0.0, -1.0]), 0.005, 0.0, 0.0, z, 1.0, 0.0)
+
+    # Sustained resting open-door stop recovers `up` onto `tilted`
+    for _ in range(along.ZERO_RECOVER_S + 3):
+        live.step(tilted, 0.005, 0.0, 0.0, z, 1.0, 0.0)
+    assert np.linalg.norm(live.y) < 0.05
+    assert np.allclose(live.up, tilted, atol=1e-2)
+
+    # Even an inverted (>90 deg) gravity vector recovers cleanly
+    inverted = np.array([0.0, 0.1, 0.995])
+    inverted /= np.linalg.norm(inverted)
+    for _ in range(along.ZERO_RECOVER_S + 3):
+        live.step(inverted, 0.005, 0.0, 0.0, z, 1.0, 0.0)
+    assert np.linalg.norm(live.y) < 0.05
+    assert np.allclose(live.up, inverted, atol=1e-2)

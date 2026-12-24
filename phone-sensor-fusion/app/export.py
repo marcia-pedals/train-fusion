@@ -192,10 +192,12 @@ def main():
         "along": {k: float(getattr(along, k)) for k in (
             "G", "ACCEL_SD", "ACCEL_SD_PER_RAD_S", "ZERO_WALK", "ZERO_WALK_PER_RAD", "ZERO_SD_PER_RAD_S", "ZERO_DV_SD",
             "MAX_DV", "MIN_GAIN", "DIRS", "AXIS_WALK", "AXIS_RESET", "SIGN_FORGET", "ZERO_START_SD", "KNOWN",
+            "ZERO_RECOVER_S", "ZERO_RECOVER_MAX_TURNING", "ZERO_RECOVER_FORGET_Y", "ZERO_RECOVER_MIN_LEG_S", "ZERO_WALK_MAX",
             "CROSS_GAIN", "CROSS_REL_SD", "CROSS_MIN_V", "CROSS_MAX_TURN")},
         "motion": {"BASE_S": motion.BASE_S, "MIN_STRETCH_S": motion.MIN_STRETCH_S, "EDGE_S": motion.EDGE_S,
                    "GYRO_STILL": frames.GYRO_STILL, "GYRO_STILL_MIN": frames.GYRO_STILL_MIN, "LIVE_QUIET_RMS": frames.LIVE_QUIET_RMS,
                    "LIVE_BIAS_INIT": frames.LIVE_BIAS_INIT, "LIVE_BIAS_JUMP": frames.LIVE_BIAS_JUMP, "LIVE_BIAS_SLEW": frames.LIVE_BIAS_SLEW,
+                   "LIVE_REANCHOR_AC": frames.LIVE_REANCHOR_AC,
                    "N_REFINE": infer.N_REFINE},
         "phone": {"resting_max": phone_state.RESTING_MAX, "held_max": phone_state.HELD_MAX},
         "dsp": {
@@ -217,6 +219,7 @@ def main():
                       "window": r(signal.get_window(("tukey", 0.25), frames.ACC_NWIN), 7)},
             "rumble_sos": r(signal.butter(4, frames.RUMBLE_BAND, btype="band", fs=frames.FS, output="sos"), 12),
             "vib_sos": r(signal.butter(4, frames.VIB_BAND, btype="band", fs=frames.IMU_FS, output="sos"), 12),
+            "gyro_sos": r(signal.butter(4, frames.GYRO_LP_HZ, btype="low", fs=frames.IMU_FS, output="sos"), 12),
         },
         "track": {
             "stations": list(tr.stations), "profiles": [profile(k) for k in keys],

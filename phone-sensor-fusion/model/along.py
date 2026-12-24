@@ -220,6 +220,19 @@ AXIS_RESET = 0.02
 SIGN_FORGET = 0.0002
 ZERO_START_SD = 2.0  # m/s^2: how far off the first second's vertical may be
 KNOWN = 0.9  # u counts as known where the belief's resultant length is above this
+# Open-door zero recovery. If |y| drifts past ~0.4 m/s^2 (e.g. startup gyro bias error or
+# sustained drift on a held phone), the outlier density beats the tight stopped density
+# (`logs`), freezing `up` permanently. When standing with doors open (`w_still > 0.5`) and
+# not being handled (`turning < ZERO_RECOVER_MAX_TURNING`), persisting as an outlier (or
+# inverted hemisphere) for ZERO_RECOVER_S consecutive seconds inflates P to ZERO_START_SD^2
+# so the next step re-anchors `up`, forgets `u` if the tilt error exceeded
+# ZERO_RECOVER_FORGET_Y, and raises an adaptive drift walk (capped at ZERO_WALK_MAX, halving
+# after each clean leg) so a genuinely drifting gyro frame stays honest on the next leg.
+ZERO_RECOVER_S = 3
+ZERO_RECOVER_MAX_TURNING = 0.25  # rad/s (~10**phone_state.HELD_MAX): resting or calmly held, not handled
+ZERO_RECOVER_FORGET_Y = 1.0  # m/s^2: above this, heading belief may have gone stale while vertical was lost
+ZERO_RECOVER_MIN_LEG_S = 30  # s: floor on elapsed leg time when estimating empirical drift walk
+ZERO_WALK_MAX = 0.08  # m/s^2 per sqrt(s): cap on adaptive extra zero-walk rate
 # Curves. With a resting phone, the gyro gives the track's yaw rate directly: u is kept
 # fixed in the phone's own axes (turned as the phone's attitude in the frame turns), and
 # each candidate direction k subtracts its own sideways acceleration CROSS_GAIN * v * w
@@ -319,12 +332,33 @@ class Live:
         self._directions()
         self.p = np.full(DIRS, 1.0 / DIRS)
         self.up = first / math.sqrt(float(first @ first))
-        e = _cross3(self.up, np.array([1.0, 0.0, 0.0]))
-        if math.sqrt(float(e @ e)) < 0.1:
-            e = _cross3(self.up, np.array([0.0, 1.0, 0.0]))
-        self.e1 = e / math.sqrt(float(e @ e))
-        self.e2 = _cross3(self.up, self.e1)
+        self.e1 = np.zeros(3)
+        self.e2 = np.zeros(3)
+        self._set_basis(self.up)
         self.P = ZERO_START_SD**2 * np.eye(2)
+        self._still_out = 0
+        self._since_still = 0
+        self._walk_extra = 0.0
+
+    def _set_basis(self, up: np.ndarray, ref: np.ndarray | None = None) -> None:
+        """Set `up` (unit) and orthonormal horizontal basis `(e1, e2)`, parallel-transporting
+        `ref` when provided and not nearly collinear with `up`."""
+        self.up = up
+        e = None
+        if ref is not None:
+            cand = ref - float(ref @ up) * up
+            cn = math.sqrt(float(cand @ cand))
+            if cn >= 0.1:
+                e = cand / cn
+        if e is None:
+            cand = _cross3(up, np.array([1.0, 0.0, 0.0]))
+            cn = math.sqrt(float(cand @ cand))
+            if cn < 0.1:
+                cand = _cross3(up, np.array([0.0, 1.0, 0.0]))
+                cn = math.sqrt(float(cand @ cand))
+            e = cand / cn
+        self.e1 = e
+        self.e2 = _cross3(up, e)
 
     @property
     def u(self) -> tuple[np.ndarray, bool]:
@@ -359,6 +393,9 @@ class Live:
         c.e1 = self.e1.copy()
         c.e2 = self.e2.copy()
         c.P = self.P.copy()
+        c._still_out = self._still_out
+        c._since_still = self._since_still
+        c._walk_extra = self._walk_extra
         if hasattr(self, "y"):
             c.y = self.y.copy()
         return c
@@ -440,12 +477,14 @@ class Live:
         out = self.eps * math.exp(logo - top) * w_tot
         Z = float(joint.sum()) + still + out + w_none  # (nothing known: fits as well as the best)
         still_p = 0.0
+        out_p = 0.0
         if math.isfinite(Z) and Z > 0:
             inv_Z = 1.0 / Z
             joint *= inv_Z
             still *= inv_Z
             out *= inv_Z
             still_p = still
+            out_p = out
             real = joint[:, self.real_idx] if all_dv else joint  # a speed change no train makes says nothing of u or b
             w0 = real.sum(axis=1)
             r_sum = float(w0.sum())
@@ -475,7 +514,33 @@ class Live:
             e1 = self.e1 - float(self.e1 @ self.up) * self.up
             self.e1 = e1 / math.sqrt(float(e1 @ e1))
             self.e2 = _cross3(self.up, self.e1)
-        walk = ZERO_WALK**2 + (ZERO_WALK_PER_RAD * turn) ** 2
+        upside = float(acc @ self.up) < 0.0
+        if w_still > 0.5 and turning < ZERO_RECOVER_MAX_TURNING and (out_p > still_p or upside):
+            self._still_out += 1
+            if self._still_out >= ZERO_RECOVER_S:
+                y_mag = math.hypot(float(y[0]), float(y[1]))
+                if upside:
+                    anorm = math.sqrt(float(acc @ acc))
+                    if anorm > 0.1:
+                        self._set_basis(acc / anorm, ref=self.e1)
+                    y_mag = G
+                self.P = np.diag([max(float(self.P[0, 0]), ZERO_START_SD**2),
+                                  max(float(self.P[1, 1]), ZERO_START_SD**2)])
+                obs_walk = min(y_mag / math.sqrt(max(self._since_still, ZERO_RECOVER_MIN_LEG_S)), ZERO_WALK_MAX)
+                self._walk_extra = max(self._walk_extra, obs_walk)
+                if y_mag > ZERO_RECOVER_FORGET_Y:
+                    self.forget(1.0)
+                self._still_out = 0
+                self._since_still = 0
+        else:
+            self._still_out = 0
+            if still_p > 0.5:
+                if self._since_still > ZERO_RECOVER_MIN_LEG_S:
+                    self._walk_extra *= 0.5
+                self._since_still = 0
+            else:
+                self._since_still += 1
+        walk = (ZERO_WALK + self._walk_extra) ** 2 + (ZERO_WALK_PER_RAD * turn) ** 2
         self.P[0, 0] += walk
         self.P[1, 1] += walk
         move_scale = 1.0 - still_p
