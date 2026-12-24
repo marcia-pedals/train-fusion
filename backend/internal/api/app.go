@@ -489,6 +489,7 @@ type measurementReq struct {
 	StationConfidence *float64       `json:"station_confidence"`
 	Stops             *[]stopReq     `json:"stops"`
 	Trajectory        *trajectoryReq `json:"trajectory"`
+	WheelStartStop    *[]float64     `json:"wheel_start_stop_unix_s"`
 }
 
 func (m *measurementReq) toDoc() (map[string]any, error) {
@@ -506,6 +507,16 @@ func (m *measurementReq) toDoc() (map[string]any, error) {
 	}
 	if len(*m.Stops) > 200 {
 		return nil, errBadRequest("Bad request body (stops: at most 200 items).")
+	}
+	// the times the rider marked the wheels starting or stopping; apps from before it don't send it
+	wheel := []any{}
+	if m.WheelStartStop != nil {
+		if len(*m.WheelStartStop) > 1000 {
+			return nil, errBadRequest("Bad request body (wheel_start_stop_unix_s: at most 1000 items).")
+		}
+		for _, t := range *m.WheelStartStop {
+			wheel = append(wheel, t)
+		}
 	}
 
 	var ended any
@@ -565,6 +576,8 @@ func (m *measurementReq) toDoc() (map[string]any, error) {
 		"station_confidence": conf,
 		"stops":              stops,
 		"trajectory":         trajDoc,
+
+		"wheel_start_stop_unix_s": wheel,
 	}, nil
 }
 

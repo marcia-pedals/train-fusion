@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import io.github.danielkarp.trainfusion.core.inference.AccelDial
 import io.github.danielkarp.trainfusion.core.inference.Belief
 import io.github.danielkarp.trainfusion.core.inference.Quat
+import io.github.danielkarp.trainfusion.core.inference.Track
 import io.github.danielkarp.trainfusion.core.inference.Vec2
 import io.github.danielkarp.trainfusion.core.inference.Vec3
 import io.github.danielkarp.trainfusion.core.recording.RideInfo
@@ -70,7 +71,14 @@ class ScreenshotTest {
     private val started = 1_700_000_000_000L  // ms
     private fun at(second: Int) = started / 1000.0 + second
 
+    /** At a station every 300 s, 1 km apart, running evenly between them. */
+    private val track = List(1501) { it / 0.3 }.let { run ->
+        Track(1.0, run, listOf(1000.0, 2000.0, 3000.0, 4000.0, 5000.0),
+            listOf("Hillsdale", "Belmont", "San Carlos", "Redwood City", "Menlo Park"), 0.97)
+    }
+
     private val moving = Belief(
+        track = track,
         second = 1234, speedMean = 24.6, speedSd = 1.1, stops = 3, regimeP = doubleArrayOf(0.1, 0.2, 0.7),
         modeP = doubleArrayOf(0.97, 0.01, 0.0, 0.0, 0.0, 0.02), phoneState = 0,
         speedHist = FloatArray(39) { k -> if (k in 22..26) 0.2f else 0f }, pStanding = 0.03,
@@ -162,14 +170,22 @@ class ScreenshotTest {
     }
 
     @Test
-    fun train() = shot("measure-train") {
-        BeliefView(moving, started, null, "", Units(false), initialTab = BeliefTab.TRAIN,
-            ride = RideInfo(car = 312, position = RideInfo.Position.UPPER, end = RideInfo.End.NORTH), onEditRide = {})
+    fun label() = shot("measure-label") {
+        BeliefView(moving, started, null, "", Units(false), initialTab = BeliefTab.LABEL,
+            ride = RideInfo(car = 312, position = RideInfo.Position.UPPER, end = RideInfo.End.NORTH),
+            wheelTimes = listOf(594.312, 630.944, 893.871, 935.205, 1233.518), labelling = Labelling({}, {}, {}))
+    }
+
+    /** A playback: every time has its station, from the whole ride. */
+    @Test
+    fun labelPlayback() = shot("measure-label-playback") {
+        BeliefView(moving, started, null, "", Units(false), initialTab = BeliefTab.LABEL,
+            ride = RideInfo(car = 312), wheelTimes = listOf(594.312, 630.944, 1500.25), track = track)
     }
 
     @Test
     fun tripOverride() = shot("measure-trip-override") {
-        BeliefView(moving, started, null, "", Units(false), ride = RideInfo(trip = 123), onEditRide = {}, tripOverride = 123, onSetTrip = {})
+        BeliefView(moving, started, null, "", Units(false), ride = RideInfo(trip = 123), tripOverride = 123, onSetTrip = {})
     }
 
     @Test

@@ -53,6 +53,8 @@ export interface MeasurementRecord {
   route?: string | null;
   stops?: StopInfo[];
   trajectory?: TrajectoryInfo | null;
+  /** When the rider marked the wheels starting or stopping, to the millisecond. */
+  wheel_start_stop_unix_s?: number[];
   posterior_blob?: string | null;
   posterior_bytes?: number | null;
   linked: boolean;

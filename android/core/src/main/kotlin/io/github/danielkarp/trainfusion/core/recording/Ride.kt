@@ -1,6 +1,8 @@
 package io.github.danielkarp.trainfusion.core.recording
 
 import io.github.danielkarp.trainfusion.core.inference.Belief
+import io.github.danielkarp.trainfusion.core.inference.Model
+import io.github.danielkarp.trainfusion.core.inference.Track
 import io.github.danielkarp.trainfusion.core.inference.roundHalfAway
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
@@ -45,6 +47,8 @@ data class Ride(
     val stops: List<Stop> = emptyList(),
     /** The smoothed speed (and position along the line) every few seconds, as the model inferred it at the end. */
     val trajectory: Trajectory? = null,
+    /** When the rider marked the wheels starting or stopping: unix seconds, NTP-corrected, to the millisecond or better. */
+    val wheelStartStop: List<Double> = emptyList(),
     /**
      * The trip the model inferred, from meta.json (not shared, so null for rides made from what
      * the server has, and for recordings from before it was saved).
@@ -142,7 +146,20 @@ data class Ride(
     /** The day, as `day` writes it (none if the id isn't a date), then [place]. */
     fun title(day: (Date) -> String): String = (RecordingID.date(id)?.let { day(it) + " · " } ?: "") + place
 
-    /** The body of PUT /v1/measurements/<id>, every number in it with at most two decimals. */
+    /** wheelStartStop in seconds into the recording. */
+    val wheelSeconds: List<Double> get() = started?.let { s -> wheelStartStop.map { it - s } } ?: emptyList()
+
+    /** Where the train was, from the whole ride (null without a saved trajectory). */
+    fun track(line: Model.Track): Track? {
+        val trajectory = trajectory ?: return null
+        return Track(trajectory.stepS, trajectory.positionM, line.stationM(southbound = direction != "northbound"), line.stations,
+            stationConfidence ?: 0.0)
+    }
+
+    /**
+     * The body of PUT /v1/measurements/<id>, every number in it with at most two decimals, but
+     * for the marked wheel times, which have three. (Those are left out when there are none.)
+     */
     fun apiBody(): JsonObject = buildJsonObject {
         put("started_unix_s", started.json())
         put("ended_unix_s", ended.json())
@@ -178,6 +195,7 @@ data class Ride(
                 put("position_m", t.positionM?.let { p -> JsonArray(p.map { it.json() }) } ?: JsonNull)
             }
         } ?: JsonNull)
+        if (wheelStartStop.isNotEmpty()) put("wheel_start_stop_unix_s", JsonArray(wheelStartStop.map { it.json(decimals = 3) }))
     }
 
     companion object {
@@ -211,6 +229,7 @@ data class Ride(
                     )
                 },
                 trajectory = (m["trajectory"] as? JsonObject)?.let { Trajectory.from(it) { t -> t.num("started_unix_s") } },
+                wheelStartStop = m.nums("wheel_start_stop_unix_s"),
                 posteriorBlob = (m["posterior_blob"] as? JsonPrimitive)?.contentOrNull(),
             )
         }
@@ -271,6 +290,7 @@ data class Ride(
                 stationConfidence = confidence,
                 stops = stops,
                 trajectory = trajectory,
+                wheelStartStop = meta.nums("wheel_start_stop_uptime_s").map(unix),
                 inferredTrip = trip,
             )
         }
@@ -330,6 +350,11 @@ data class RideInfo(
     val orNull: RideInfo? get() = if (this == RideInfo()) null else this
 
     companion object {
+        fun of(train: Ride.Train) = RideInfo(
+            train.trip, train.car, Position.entries.firstOrNull { it.raw == train.position } ?: Position.UNSPECIFIED,
+            End.of(train.end) ?: End.UNSPECIFIED,
+        )
+
         /**
          * How the timetable's trip numbers start: 1 local (weekdays), 4 limited, 5 express,
          * 6 local (weekends); and 3 and 9, which the iOS app allows too. The iOS app has
@@ -354,17 +379,19 @@ data class RideInfo(
 }
 
 /**
- * A number of the API's body: rounded to two decimals and written digit for digit (27.43, not
+ * A number of the API's body: rounded to two decimals (or `decimals`) and written digit for digit (27.43, not
  * 27.430000000000000 or 2.743E1); null if it isn't finite (or is absurdly large), as the iOS
  * app's `twoDecimals`.
  */
 @OptIn(ExperimentalSerializationApi::class)
-private fun Double?.json(): JsonElement {
+private fun Double?.json(decimals: Int = 2): JsonElement {
     val x = this ?: return JsonNull
     if (!x.isFinite() || abs(x) >= 1e15) return JsonNull
-    val cents = BigDecimal.valueOf(roundHalfAway(x * 100).toLong(), 2)
-    return JsonUnquotedLiteral(if (cents.signum() == 0) "0" else cents.stripTrailingZeros().toPlainString())
+    val rounded = BigDecimal.valueOf(roundHalfAway(x * if (decimals == 3) 1000 else 100).toLong(), decimals)
+    return JsonUnquotedLiteral(if (rounded.signum() == 0) "0" else rounded.stripTrailingZeros().toPlainString())
 }
+private fun JsonObject.nums(key: String): List<Double> =
+    (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull } ?: emptyList()
 private fun JsonObject.num(key: String): Double? = (this[key] as? JsonPrimitive)?.doubleOrNull
 private fun JsonPrimitive.contentOrNull(): String? = if (this is JsonNull) null else content
 
@@ -378,4 +405,4 @@ fun stationShortName(name: String): String = when (name) {
 }
 
 /** The most an upload may be, all its files together (the server enforces it too). */
-const val MAX_UPLOAD_BYTES = 200_000_000L
+const val MAX_UPLOAD_BYTES = 300_000_000L

@@ -64,7 +64,7 @@ enum AppSettings {
     static var recordBarometer: Bool { UserDefaults.standard.bool(forKey: recordBarometerKey) }
 
     /// The most an upload may be, all its files together (the server enforces it too).
-    static let maxUploadBytes: Int64 = 200_000_000
+    static let maxUploadBytes: Int64 = 300_000_000
 }
 
 enum KeepRecordings: String, CaseIterable, Identifiable {

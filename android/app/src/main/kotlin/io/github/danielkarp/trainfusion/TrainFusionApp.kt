@@ -98,10 +98,10 @@ class TrainFusionApp : Application() {
     var unlinked by mutableStateOf<Unlinked?>(null)
 
     /** Recordings that mustn't be deleted from under the app. */
-    val protecting: Set<String> get() = setOfNotNull(replay.recording?.id, recorder.activeID)
+    val protecting: Set<String> get() = setOfNotNull(replay.recording?.id, recorder.currentID)
 
     fun refresh() {
-        store.refresh(excluding = recorder.activeID)
+        store.refresh(excluding = recorder.currentID)
         store.prune(protecting)
     }
 

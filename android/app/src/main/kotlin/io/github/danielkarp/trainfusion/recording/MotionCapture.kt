@@ -27,6 +27,10 @@ import kotlin.math.sqrt
  * (ios/TrainRecorder/MotionCapture.swift, docs/recorder.md), stamped with the sensor's own
  * sample time (uptime seconds).
  *
+ * The accelerometer and the raw gyroscope are asked for at [FAST_HZ] (the phone runs them at a
+ * rate of the sensor's own near it), and every sample is written; the model gets them all too, and brings them
+ * down to its 100 Hz itself (core's Resampler). The rest is asked for at 100 Hz, as on iOS.
+ *
  * Android's conventions differ from iOS's, so samples are converted to iOS's as they're
  * written, so that a recording is a recording whichever phone made it:
  *  - acceleration: Android gives m/s² with a phone lying face up reading z = +9.81; iOS
@@ -44,7 +48,13 @@ import kotlin.math.sqrt
  */
 class MotionCapture(context: Context, private val dir: File, private val barometer: Boolean) {
     companion object {
-        const val RATE_HZ = 100.0
+        const val RATE_HZ = 100.0  // of everything but the accelerometer and the raw gyroscope
+        /**
+         * Of those two. Android has no list of the rates a sensor can run at, but the driver picks
+         * one of them for the rate asked for (by its contract, 0.9 to 2.2 times it): for 400,
+         * typically 400, 416 or 500, by the make of the chip. Nothing is resampled on the way.
+         */
+        const val FAST_HZ = 400.0
 
         /** Whether the phone has a barometer (Settings' Record Barometer is only there if it does). */
         fun hasBarometer(context: Context): Boolean =
@@ -136,8 +146,9 @@ class MotionCapture(context: Context, private val dir: File, private val baromet
 
     fun start() {
         val period = (1_000_000 / RATE_HZ).toInt()
+        val fastPeriod = (1_000_000 / FAST_HZ).toInt()
         val inference = inference
-        listen(accel, manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER), period, "accel") { e ->
+        listen(accel, manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER), fastPeriod, "accel") { e ->
             val t = accel.uptime(e)
             val (x, y, z) = Triple(-e.values[0] / G, -e.values[1] / G, -e.values[2] / G)
             accel.add(t, x, y, z)
@@ -145,7 +156,7 @@ class MotionCapture(context: Context, private val dir: File, private val baromet
         }
         // raw: the uncalibrated gyro (bias in), as iOS's; the calibrated one if there's no other
         val rawGyro = manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED) ?: manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-        listen(gyro, rawGyro, period, "gyro") { e ->
+        listen(gyro, rawGyro, fastPeriod, "gyro") { e ->
             val t = gyro.uptime(e)
             val (x, y, z) = Triple(e.values[0].toDouble(), e.values[1].toDouble(), e.values[2].toDouble())
             gyro.add(t, x, y, z)
@@ -225,6 +236,7 @@ class MotionCapture(context: Context, private val dir: File, private val baromet
     val meta: JsonObject
         get() = buildJsonObject {
             put("requested_rate_hz", RATE_HZ)
+            put("accel_gyro_requested_rate_hz", FAST_HZ)
             put("device_motion_reference_frame", referenceFrame)
             for (s in streams) {
                 put("${s.name}_samples", s.count)
@@ -256,7 +268,7 @@ private fun typeName(type: Int) = when (type) {
     else -> "type_$type"
 }
 
-/** `v` with six decimals, as "%.6f" writes it (without String.format's cost at 100 Hz). */
+/** `v` with six decimals, as "%.6f" writes it (without String.format's cost, hundreds of times a second). */
 internal fun appendFixed(sb: StringBuilder, v: Double) {
     if (v.isNaN() || v.isInfinite()) { sb.append(String.format(java.util.Locale.US, "%.6f", v)); return }
     val scaled = Math.round(abs(v) * 1_000_000.0)

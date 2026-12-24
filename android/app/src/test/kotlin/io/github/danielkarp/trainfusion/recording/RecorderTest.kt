@@ -7,11 +7,15 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import io.github.danielkarp.trainfusion.TrainFusionApp
 import io.github.danielkarp.trainfusion.core.recording.Ride
+import io.github.danielkarp.trainfusion.platform.AndroidClock
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
@@ -58,10 +62,23 @@ class RecorderTest {
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         val recorder = app.recorder
 
-        runBlocking { recorder.start() }
+        // looking at the disk again while it starts mustn't take it for a ride that wasn't stopped
+        var refreshed = 0
+        runBlocking {
+            val refreshing = launch {
+                while (recorder.starting) {
+                    if (recorder.currentID != null) { app.refresh(); refreshed += 1 }
+                    delay(1)
+                }
+            }
+            recorder.start()
+            refreshing.join()
+        }
+        assertTrue("refreshed while starting", refreshed > 0)
         assertNull(recorder.error)
         val id = recorder.activeID
         assertNotNull(id)
+        assertNull(app.store.ride(id!!))
         // the notification and the wake lock (what the recorder asked for)
         val started = shadowOf(app).nextStartedService
         assertEquals(RecordingService::class.java.name, started.component?.className)
@@ -70,13 +87,16 @@ class RecorderTest {
         Thread.sleep(2500)
         recorder.setRide(io.github.danielkarp.trainfusion.core.recording.RideInfo(car = 312, position = io.github.danielkarp.trainfusion.core.recording.RideInfo.Position.UPPER,
             end = io.github.danielkarp.trainfusion.core.recording.RideInfo.End.SOUTH))
+        val marked = AndroidClock.uptime()
+        for (t in listOf(marked, marked - 1.2345, marked - 0.5)) recorder.markWheel(t)
+        recorder.deleteWheel(1)  // (in order of time: the one in the middle)
         runBlocking { recorder.stop() }
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(!recorder.stopping && !recorder.busy)
 
         assertNull("no error: ${recorder.error}", recorder.error)
         assertNull(recorder.activeID)
-        val dir = File(app.store.root, id!!)
+        val dir = File(app.store.root, id)
         val meta = Json.parseToJsonElement(File(dir, "meta.json").readText()).jsonObject
         assertEquals("true", meta["complete"]!!.jsonPrimitive.content)
         val segment = meta["audio"]!!.jsonObject["segments"]!!.jsonArray[0].jsonObject
@@ -94,8 +114,13 @@ class RecorderTest {
         // the ride, and the question about uploading it
         val ride = app.store.ride(id)!!
         assertTrue(ride.stoppedProperly)
+        assertNotNull("can be played back", app.store.recordings[id]!!.duration)
         assertNull("not shared, so nothing to upload", ride.posteriorPending)
         assertEquals(Ride.Train(null, 312, "upper", "south"), ride.train)
+        assertEquals(listOf(marked - 1.2345, marked), meta["wheel_start_stop_uptime_s"]!!.jsonArray.map { it.jsonPrimitive.double })
+        val startedUptime = meta["started_uptime_s"]!!.jsonPrimitive.double
+        assertEquals(marked - startedUptime, ride.wheelSeconds.last(), 1e-5)
+        assertTrue("the next recording starts with none", recorder.wheelTimes.isEmpty())
         assertEquals(Ride.Upload.UNDECIDED, ride.upload)
         assertEquals(id, app.consent?.rideID)
 

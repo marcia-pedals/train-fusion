@@ -58,7 +58,7 @@ class MainActivity : ComponentActivity() {
      * For testing from a computer, as the iOS app's launch arguments, e.g.
      *   adb shell am start -n io.github.marcia_pedals.trainfusion/io.github.danielkarp.trainfusion.MainActivity \
      *     --es autoreplay <recording id> --es replayspeed max --ez dump true [--ez causal true | --ez exact true]
-     * (and for screenshots, --ez sensors true or --ez belief true: the Measure screen's tab)
+     * (and for screenshots, --ez sensors true, --ez belief true or --ez label true: the Measure screen's tab)
      */
     private fun launchArgs(intent: Intent?): LaunchArgs {
         val e = intent?.extras ?: return LaunchArgs()
@@ -79,7 +79,7 @@ class MainActivity : ComponentActivity() {
             beliefTab = when {
                 e.getBoolean("sensors") -> BeliefTab.SENSORS
                 e.getBoolean("belief") -> BeliefTab.BELIEF
-                e.getBoolean("train") -> BeliefTab.TRAIN
+                e.getBoolean("label") -> BeliefTab.LABEL
                 else -> BeliefTab.TRIP
             },
             account = e.getBoolean("account"),

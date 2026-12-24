@@ -308,6 +308,7 @@ func TestMeasurementsPosteriorSummaryAndLimits(t *testing.T) {
 		"speed_mps":      []float64{0.0, 12.5, 0.0},
 		"position_m":     []any{0.0, 85.0, 140.0},
 	}
+	body["wheel_start_stop_unix_s"] = []any{1763230595.123, 1763230645.456}
 
 	// posterior before measurement -> 404
 	if rr := e.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 100}); rr.Code != 404 {
@@ -321,9 +322,14 @@ func TestMeasurementsPosteriorSummaryAndLimits(t *testing.T) {
 	if rrList.Code != 200 {
 		t.Fatalf("list: %d %s", rrList.Code, rrList.Body.String())
 	}
-	gotStops := decodeJSON(t, rrList)["measurements"].([]any)[0].(map[string]any)["stops"].([]any)
+	got := decodeJSON(t, rrList)["measurements"].([]any)[0].(map[string]any)
+	gotStops := got["stops"].([]any)
 	if gotStops[1].(map[string]any)["scheduled_departure_unix_s"] != 1763230620.0 || gotStops[0].(map[string]any)["scheduled_departure_unix_s"] != nil {
 		t.Fatalf("unexpected stops: %v", gotStops)
+	}
+	// so do the marked wheel starts and stops, to the millisecond
+	if w := got["wheel_start_stop_unix_s"].([]any); len(w) != 2 || w[0] != 1763230595.123 || w[1] != 1763230645.456 {
+		t.Fatalf("unexpected wheel_start_stop_unix_s: %v", w)
 	}
 	if rr := e.do("POST", "/v1/measurements/"+testRec+"/posterior", "u1", testDevice, map[string]any{"size": 30_000_000}); rr.Code != 413 {
 		t.Fatalf("expected 413, got %d", rr.Code)
@@ -394,6 +400,21 @@ func TestMeasurementsPosteriorSummaryAndLimits(t *testing.T) {
 	}
 	if rr := e.putMeasurement("u1", testDevice, "20300101T140000Z", tooLongBody); rr.Code != 400 {
 		t.Fatalf("10001-sample trajectory expected 400, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// marked wheel times: none sent is an empty list; at most 1000
+	rrList = e.do("GET", "/v1/measurements", "u1", testDevice, nil)
+	for _, m := range decodeJSON(t, rrList)["measurements"].([]any) {
+		if m := m.(map[string]any); m["id"] == testRec2 {
+			if w, ok := m["wheel_start_stop_unix_s"].([]any); !ok || len(w) != 0 {
+				t.Fatalf("expected no wheel times, got %v", m["wheel_start_stop_unix_s"])
+			}
+		}
+	}
+	manyWheels := sampleMeasurement()
+	manyWheels["wheel_start_stop_unix_s"] = make([]float64, 1001)
+	if rr := e.putMeasurement("u1", testDevice, "20300101T140000Z", manyWheels); rr.Code != 400 {
+		t.Fatalf("1001 wheel times expected 400, got %d %s", rr.Code, rr.Body.String())
 	}
 
 	// measurement and posterior rate limits (global anon + per-account)

@@ -26,7 +26,7 @@ func DefaultSettings() Settings {
 	return Settings{
 		Project:                "train-fusion",
 		RecordingsBucket:       "train-fusion-recordings",
-		MaxUploadBytes:         200_000_000,
+		MaxUploadBytes:         300_000_000,
 		MaxPosteriorBytes:      25_000_000,
 		AnonUploadsPerDay:      24,
 		UserUploadsPerDay:      12,

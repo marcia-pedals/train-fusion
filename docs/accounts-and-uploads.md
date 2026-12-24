@@ -71,7 +71,8 @@ deleted, so those builds can no longer upload.)
 
 - **Train Measurements** is the term the app uses throughout, described as "Train position,
   speed, and stops, with exact time and date". They're what's shared per ride: its id (the
-  recording's start time), start and end time, app version, the train if typed in, the
+  recording's start time), start and end time, app version, the train if typed in, when the
+  rider marked the wheels starting or stopping, the
   direction and its confidence, and each stop's station and door times (as true clock
   time, corrected with the recording's NTP measurements). These are the localizer's inferences
   at the time; the localizer changes. Not the audio or the sensor data (that's an upload).
@@ -159,7 +160,7 @@ deleted, so those builds can no longer upload.)
 
 | Limit | Value |
 |---|---|
-| Size of one recording (all its files) | 200 MB (200,000,000 bytes) |
+| Size of one recording (all its files) | 300 MB (300,000,000 bytes) |
 | Uploads without an account, all phones together | 100 per UTC day |
 | Uploads per signed-in account | 12 per UTC day |
 | New accounts, in total | 24 per UTC day |

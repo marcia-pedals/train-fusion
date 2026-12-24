@@ -90,6 +90,9 @@ struct Ride: Codable, Identifiable, Equatable {
     var stationConfidence: Double?
     var stops: [Stop] = []
     var trajectory: Trajectory?
+    /// When the rider marked the wheels starting or stopping: unix seconds, NTP-corrected, to
+    /// the millisecond or better. Optional so that rides.json from before it decodes.
+    var wheelStartStop: [Double]?
     /// The trip the model inferred, from meta.json (not shared, so nil for rides made from
     /// what the server has, and for recordings from before it was saved).
     var inferredTrip: Belief.Trip?
@@ -130,8 +133,15 @@ struct Ride: Codable, Identifiable, Equatable {
         return day + (isSample ? "Sample: " : "") + origin + (destination.map { " → " + $0 } ?? "") + (sure ? "" : " (unsure)")
     }
 
-    /// The body of PUT /v1/measurements/<id>, every number in it with at most two decimals.
-    var apiBody: [String: Any] { Self.twoDecimals(apiBodyExact) as! [String: Any] }
+    /// The body of PUT /v1/measurements/<id>, every number in it with at most two decimals, but
+    /// for the marked wheel times, which have three. (Those are left out when there are none.)
+    var apiBody: [String: Any] {
+        var body = Self.twoDecimals(apiBodyExact) as! [String: Any]
+        if let wheelStartStop, !wheelStartStop.isEmpty {
+            body["wheel_start_stop_unix_s"] = wheelStartStop.map { Decimal(Int64(($0 * 1000).rounded())) / 1000 }
+        }
+        return body
+    }
 
     /// Every Double in `value` (dictionaries and arrays included) rounded to two decimals, as
     /// a Decimal: JSONSerialization writes a Double in full (27.43 can come out as
@@ -207,6 +217,7 @@ struct Ride: Codable, Identifiable, Equatable {
             let pos = (tr["position_m"] as? [Any])?.map { $0 as? Double }
             ride.trajectory = Trajectory(startedUnixS: startedUnixS, stepS: stepS, speedMps: speeds, positionM: pos)
         }
+        ride.wheelStartStop = m["wheel_start_stop_unix_s"] as? [Double]
         ride.posteriorBlob = m["posterior_blob"] as? String
         return ride
     }
@@ -227,6 +238,7 @@ struct Ride: Codable, Identifiable, Equatable {
         ride.appVersion = meta["app_version"] as? String
         if meta["sample"] as? Bool == true { ride.sample = true }
         if let train = meta["ride"] as? [String: Any] { ride.train = Train(train) }
+        ride.wheelStartStop = (meta["wheel_start_stop_uptime_s"] as? [Double])?.map(unix)
         if let inferred = meta["inferred"] as? [String: Any] {
             ride.modelHash = inferred["model_hash"] as? String
             ride.direction = inferred["direction"] as? String

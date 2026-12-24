@@ -76,6 +76,14 @@ class Recorder(private val app: TrainFusionApp) {
      */
     var ride by mutableStateOf<RideInfo?>(null)
         private set
+    /**
+     * When the rider marked the wheels starting or stopping (the Labels tab), uptime seconds, in
+     * order. Saved in meta.json at every change.
+     */
+    var wheelTimes by mutableStateOf<List<Double>>(emptyList())
+        private set
+    /** wheelTimes in seconds into the recording. */
+    val wheelSeconds: List<Double> get() = wheelTimes.map { it - started.first }
     /** What the model believes about the recording in progress. */
     val inference = InferenceStore()
 
@@ -86,6 +94,11 @@ class Recorder(private val app: TrainFusionApp) {
     private var clock: ClockLog? = null
     private var poll: Job? = null
     private var liveInference: LiveInference? = null
+
+    /** While it starts: its directory is there already. */
+    private var startingID: String? = null
+    /** The recording in progress or being started, which isn't a ride yet. */
+    val currentID: String? get() = activeID ?: startingID
 
     val isRecording: Boolean get() = activeID != null
 
@@ -100,6 +113,7 @@ class Recorder(private val app: TrainFusionApp) {
             val now = AndroidClock.now()
             val id = RecordingID.make(Date((now.second * 1000).toLong()))
             val dir = File(Storage.recordings(app), id)
+            startingID = id
             try {
                 dir.mkdirs()
                 // keeps the app running with the screen off, and says so in a notification
@@ -132,6 +146,7 @@ class Recorder(private val app: TrainFusionApp) {
             startedAt = (now.second * 1000).toLong()
             activeID = id
             live = Live()
+            wheelTimes = emptyList()
             writeMeta(ended = null)  // so a recording that never gets stopped is still described
             poll = app.scope.launch {
                 while (true) {
@@ -142,6 +157,7 @@ class Recorder(private val app: TrainFusionApp) {
         } finally {
             busy = false
             starting = false
+            startingID = null
         }
     }
 
@@ -161,6 +177,20 @@ class Recorder(private val app: TrainFusionApp) {
     fun setRide(ride: RideInfo?) {
         this.ride = ride?.orNull
         writeMeta(ended = null)  // nothing happens if no recording is in progress yet
+    }
+
+    /** The wheels started or stopped at `uptime`. */
+    fun markWheel(uptime: Double) {
+        if (!isRecording) return
+        wheelTimes = (wheelTimes + uptime).sorted()
+        writeMeta(ended = null)
+    }
+
+    /** Forgets wheelTimes[index]. */
+    fun deleteWheel(index: Int) {
+        if (!isRecording) return
+        wheelTimes = wheelTimes.filterIndexed { i, _ -> i != index }
+        writeMeta(ended = null)
     }
 
     /**
@@ -197,6 +227,7 @@ class Recorder(private val app: TrainFusionApp) {
         activeID = null
         startedAt = null
         ride = null  // the next recording is another train
+        wheelTimes = emptyList()
         RecordingService.stop(app)
         app.recordingEnded(id)
     }
@@ -248,6 +279,7 @@ class Recorder(private val app: TrainFusionApp) {
             "audio" to (audio?.meta ?: JsonObject(emptyMap())),
             "motion" to (motion?.meta ?: JsonObject(emptyMap())),
             "inferred" to (if (ended == null) JsonNull else inferred(final)),
+            "wheel_start_stop_uptime_s" to JsonArray(wheelTimes.map(::JsonPrimitive)),
             // typed in by the rider; null if they didn't
             "ride" to (ride?.let {
                 buildJsonObject {

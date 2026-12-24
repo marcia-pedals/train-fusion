@@ -56,6 +56,8 @@ struct Model: Decodable {
     struct Track: Decodable {
         let stations: [String]  // north to south
         let profiles: [Profile]
+        /// Where a train of a direction stands at each of `stations`, on its usual track.
+        func stationM(southbound: Bool) -> [Double] { profiles[southbound ? south : north].station_s }
         let south: Int; let north: Int  // in profiles: the track a train of each direction runs on
         let declination: Double
     }
@@ -138,6 +140,7 @@ struct Belief: Sendable {
     }
 
     var stopLog: [Stop] = []  // oldest first
+    var track: Track?  // where on the line it has been
     var place: Place?  // nil until the first stop, and while no station is likely enough
     var second = 0  // recording time this belief is about: the latest second that is complete
     var speedMean = 0.0  // m/s

@@ -172,6 +172,7 @@ final class InferenceEngine {
     private var firstHeard: Int?  // the first second a door-open chime was heard in (prompt)
     private var kept: [Kept] = []  // every settled second (indexed by second t)
     private var seconds: [Second] = []  // every settled second
+    private var run = [0.0]  // m run by the start of each settled second, and by the end of the last
     private var since = 0.0  // m since the latest stop, from settled seconds strictly after it
     private let stationLayer: StationLayer
     private let timetable: RideTimetable?
@@ -230,7 +231,10 @@ final class InferenceEngine {
     /// The belief about every second that has become available since the last call.
     func process() -> [Belief] {
         var out: [Belief] = []
-        while let b = processNext() { out.append(b) }
+        while let b = processNext() {
+            if !out.isEmpty { out[out.count - 1].track = nil }  // (as long as the ride: only the latest is of use)
+            out.append(b)
+        }
         return out
     }
 
@@ -251,6 +255,7 @@ final class InferenceEngine {
         }
         // the current belief: the settled one carried through what is still pending
         var now = settled
+        var run = run  // ... and of each pending one
         var ahead = 0.0  // m beyond the settled belief (from pending seconds strictly after the latest stop)
         var reading: Double?
         var pendingKept: [Kept] = []
@@ -263,9 +268,9 @@ final class InferenceEngine {
             pendingSteps.append(step)
             pendingKept.append(Kept(alpha: now.alpha.map { Float($0) }, b: step.b.map { Float($0) },
                                     heard: p.heardSmooth, heardOnline: p.heard, factor: step.factor, ar: step.ar))
-            if let lastStop = stopTimes.last, p.frame.second > lastStop {
-                ahead += travelled(now.alpha)
-            }
+            let ran = travelled(now.alpha)
+            run.append(run.last! + ran)
+            if let lastStop = stopTimes.last, p.frame.second > lastStop { ahead += ran }
         }
         var b = summarise(now.alpha, second: frame.second)
 
@@ -322,6 +327,9 @@ final class InferenceEngine {
         b.pReal = stationLayer.pReal
         b.place = stationLayer.place(metresSinceStop: since + ahead)
         b.stopLog = stopLog()
+        b.track = Track(stepS: 1, positionM: stationLayer.positions(stopTimes: stopTimes, dist: run),
+                        stationM: stationLayer.pathDirection.map { model.track.stationM(southbound: $0 == 0) } ?? [],
+                        stations: model.track.stations, confidence: b.place?.confidence ?? 0)
         (b.trip, b.schedule) = trip(b)
         if let p = pending.last ?? lastPrepared {
             toneRecent.append(evidence(p.toneRel, at: b.speedMean))
@@ -426,9 +434,9 @@ final class InferenceEngine {
                               heading: .init(liveQ: f.liveQ, attitude: f.attitude, magAccuracy: f.magAccuracy)))
         kept.append(Kept(alpha: settled.alpha.map { Float($0) }, b: step.b.map { Float($0) },
                          heard: p.heardSmooth, heardOnline: p.heard, factor: step.factor, ar: step.ar))
-        if let lastStop = stopTimes.last, t > lastStop {
-            since += travelled(settled.alpha)
-        }
+        let ran = travelled(settled.alpha)
+        run.append(run.last! + ran)
+        if let lastStop = stopTimes.last, t > lastStop { since += ran }
     }
 
     /// Backward smoother from `base` through `kept` plus any unsettled `extra` seconds,

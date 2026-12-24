@@ -101,6 +101,13 @@ ACC_NWIN, ACC_NFFT = 512, 2048  # 5.12 s window, 0.05 Hz bins
 ACC_BG_HZ = 3.0
 ACC_POOL_BINS = 2
 
+# uniform_imu's low-pass, as the Android app's Resampler.kt has it
+LP_FAST_HZ = 150.0  # samples that come at least this fast are filtered
+LP_HALF = 0.08  # s, its reach to either side
+LP_CUTOFF = 45.0  # Hz, where it is down to half: nearly nothing left above 60
+LP_RECENT = 16  # samples the rate is judged from
+LP_GAP = 0.02  # s: with samples further apart than this in reach, not filtered
+
 RUMBLE_BAND = (20.0, 70.0)  # below the pitch of voices
 NEWEST = "live_ok"  # a cache without this array was written by older code: rebuilt (_needs)
 FRAMES_VERSION = 7  # bump when an existing cached array's definition changes (_needs)
@@ -127,9 +134,38 @@ def aligned_audio(rec: Recording) -> np.ndarray:
 
 
 def uniform_imu(t, x):
-    """Resample onto a uniform IMU_FS grid starting at t = 0 (edges held)."""
+    """Resample onto a uniform IMU_FS grid starting at t = 0 (edges held): linearly between
+    samples, but where they come at LP_FAST_HZ or more (an Android phone's) through a low-pass,
+    so that what is above IMU_FS / 2 isn't folded onto the frequencies read here."""
     grid = np.arange(0, t[-1], 1 / IMU_FS)
-    return np.stack([np.interp(grid, t, x[:, i]) for i in range(x.shape[1])], axis=1)
+    out = np.stack([np.interp(grid, t, x[:, i]) for i in range(x.shape[1])], axis=1)
+    _low_pass_fast(grid, np.asarray(t), np.asarray(x), out)
+    return out
+
+
+def _low_pass_fast(grid, t, x, out):
+    """Overwrite `out` at the points of `grid` where the samples are fast, and cover the
+    filter's reach without a gap: a windowed sinc over them, each weighed by the time around it
+    (they needn't be evenly spaced). The Android app does the same (Resampler.kt)."""
+    if len(t) < LP_RECENT:
+        return
+    end = np.searchsorted(t, grid + LP_HALF)  # the first sample at or beyond the reach
+    first = np.searchsorted(t, grid - LP_HALF)
+    last = np.minimum(end, len(t) - 1)
+    span = t[last] - t[np.maximum(last - LP_RECENT + 1, 0)]
+    gaps = np.r_[0, np.cumsum(np.diff(t) > LP_GAP)]  # up to each sample
+    ok = ((end < len(t)) & (last >= LP_RECENT - 1) & (span > 0) & (span * LP_FAST_HZ <= LP_RECENT - 1)
+          & (t[np.minimum(first, last)] - (grid - LP_HALF) <= LP_GAP) & (gaps[last] == gaps[np.minimum(first, last)]))
+    around = np.r_[t[1:], t[-1]] - np.r_[t[0], t[:-1]]
+    for at in np.array_split(np.flatnonzero(ok), ok.sum() // 20_000 + 1):
+        if not len(at):
+            continue
+        k = first[at, None] + np.arange((end - first)[at].max())
+        d = t[np.minimum(k, len(t) - 1)] - grid[at, None]
+        w = np.sinc(2 * LP_CUTOFF * d) * (0.5 + 0.5 * np.cos(np.pi * d / LP_HALF)) * (k < end[at, None])
+        k = np.minimum(k, len(t) - 1)
+        w *= around[k]
+        out[at] = np.einsum("ij,ijk->ik", w, x[k]) / w.sum(axis=1, keepdims=True)
 
 
 def per_second(values, per_s, T, how=np.mean):
