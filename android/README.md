@@ -93,10 +93,11 @@ A tester needs an APK (the Play bundle below doesn't install by itself):
 - Raise `versionCode` in `app/build.gradle.kts` for every build you hand out. Recordings and
   shared Train Measurements carry it (`app_version`, e.g. `0.1-android (2)`), so a problem
   can be traced to its build.
-- Keep that build's `app/build/outputs/mapping/release/mapping.txt`: the release build
-  shortens names, and its crash reports need the mapping to be read
-  ([When it crashes](#when-it-crashes)). Building the same commit with the same
-  `config.properties` gives the same mapping again.
+- The release build shortens names, and its crash reports need that build's mapping to be
+  read ([When it crashes](#when-it-crashes)). Release builds (`assembleRelease` and
+  `bundleRelease`) copy it to `~/data/train-fusion/android-mappings/` (under
+  `$TRAIN_FUSION_SHARED` if that's set), as `<version code>-<start of R8's map id>.txt.gz`.
+  Don't delete those of builds people have.
 - `./gradlew :app:assembleDebug` makes an unshrunk APK (about 65 MB) whose crash reports
   read as they are.
 
@@ -370,9 +371,12 @@ version, to `crashes/<time>.txt`: on a computer over USB,
 `Android/data/io.github.marcia_pedals.trainfusion/files/crashes/`. Then Android's usual "app has
 stopped". (`adb logcat` has the same, if the phone is plugged in.)
 
-A report from a release build has shortened names. That build's mapping restores them:
+A report from a release build has shortened names. That build's mapping restores them (the
+report's version code says which; if several builds had it, the map id in the report's
+`r8-map-id-…`, where there is one, tells them apart):
 
 ```sh
+gunzip -c ~/data/train-fusion/android-mappings/<version code>-<map id>.txt.gz > mapping.txt
 $ANDROID_HOME/cmdline-tools/latest/bin/retrace mapping.txt crash.txt
 ```
 

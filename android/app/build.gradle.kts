@@ -1,4 +1,6 @@
+import com.android.build.api.artifact.SingleArtifact
 import java.util.Properties
+import java.util.zip.GZIPOutputStream
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -121,6 +123,52 @@ val copyModel = tasks.register<CopyModel>("copyModel") {
 
 androidComponents {
     onVariants { variant -> variant.sources.assets?.addGeneratedSourceDirectory(copyModel, CopyModel::outputDir) }
+}
+
+/**
+ * Keeps each release build's R8 mapping, which its crash reports need to be read (README.md,
+ * "When it crashes"), outside the checkout: the next build overwrites the one in build/. Named
+ * by version code and R8's map id, so builds with the same version code but different code
+ * don't overwrite each other's.
+ */
+abstract class KeepMapping : DefaultTask() {
+    @get:InputFile abstract val mapping: RegularFileProperty
+    @get:Input abstract val versionCode: Property<Int>
+    @get:Internal abstract val keepDir: DirectoryProperty
+
+    @TaskAction
+    fun keep() {
+        val source = mapping.get().asFile
+        val id = source.useLines { lines ->
+            lines.takeWhile { it.startsWith("#") }.firstOrNull { it.startsWith("# pg_map_id: ") }
+        }?.substringAfter(": ")?.trim()?.take(12) ?: error("no pg_map_id in $source")
+        val dir = keepDir.get().asFile
+        dir.mkdirs()
+        val kept = File(dir, "${versionCode.get()}-$id.txt.gz")
+        if (!kept.exists()) {
+            val tmp = File.createTempFile("mapping", ".tmp", dir)
+            GZIPOutputStream(tmp.outputStream()).use { out -> source.inputStream().use { it.copyTo(out) } }
+            check(tmp.renameTo(kept)) { "couldn't write $kept" }
+        }
+        logger.lifecycle("mapping kept: $kept")
+    }
+}
+
+// paths.SHARED, as the Python code has it
+val sharedData = providers.environmentVariable("TRAIN_FUSION_SHARED").filter { it.isNotEmpty() }
+    .orElse(providers.systemProperty("user.home").map { "$it/data/train-fusion" })
+
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        val keepMapping = tasks.register<KeepMapping>("keepReleaseMapping") {
+            mapping.set(variant.artifacts.get(SingleArtifact.OBFUSCATION_MAPPING_FILE))
+            versionCode.set(variant.outputs.single().versionCode)
+            keepDir.set(layout.dir(sharedData.map { File(it, "android-mappings") }))
+            outputs.upToDateWhen { false }  // the kept copy isn't an output: always check it's there
+        }
+        tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }
+            .configureEach { finalizedBy(keepMapping) }
+    }
 }
 
 dependencies {
