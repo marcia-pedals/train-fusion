@@ -55,6 +55,12 @@ struct RideInfo: Equatable {
 @MainActor
 @Observable
 final class Recorder {
+    /// The version and build number, "0.1 (3)".
+    static let appVersion: String = {
+        let info = Bundle.main.infoDictionary ?? [:]
+        return "\(info["CFBundleShortVersionString"] ?? "?") (\(info["CFBundleVersion"] ?? "?"))"
+    }()
+
     struct Live {
         var audio = AudioCapture.Status()
         var accelSamples = 0
@@ -287,7 +293,6 @@ final class Recorder {
         var system = utsname()
         uname(&system)
         let model = withUnsafeBytes(of: &system.machine) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
-        let info = Bundle.main.infoDictionary ?? [:]
         let meta: [String: Any] = [
             "format_version": 1,
             "id": id,
@@ -298,7 +303,7 @@ final class Recorder {
             "ended_unix_s": ended?.unix ?? NSNull(),
             "device_model": model,
             "ios_version": UIDevice.current.systemVersion,
-            "app_version": "\(info["CFBundleShortVersionString"] ?? "?") (\(info["CFBundleVersion"] ?? "?"))",
+            "app_version": Self.appVersion,
             "ntp_server": NTP.server,
             "audio": audio?.meta ?? [:],
             "motion": motion?.meta ?? [:],

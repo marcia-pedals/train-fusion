@@ -56,6 +56,12 @@ def sig(x, digits=9):
     return float(f"{float(x):.{digits}g}")
 
 
+def sig_all(x, digits=5):
+    """[T, 3, 3] symmetric -> per second xx, yy, zz, xy, xz, yz, to significant digits."""
+    x = np.asarray(x, float)
+    return [[sig(row[i, j], digits) for i, j in ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))] for row in x]
+
+
 def level(q):
     """Per state, the expected level (each stopped mode its own, where fitted so); and for
     a level with an AR(1) residual (rumble), its coefficient, innovation sd and weight."""
@@ -190,15 +196,14 @@ def main():
         "accel": {"outlier": emissions.ACCEL_OUTLIER[0], "sd_outlier": emissions.ACCEL_OUTLIER[1]},
         # the acceleration's tracker (model/along.py Live)
         "along": {k: float(getattr(along, k)) for k in (
-            "G", "ACCEL_SD", "ACCEL_SD_PER_RAD_S", "ZERO_WALK", "ZERO_WALK_PER_RAD", "ZERO_SD_PER_RAD_S", "ZERO_DV_SD",
-            "MAX_DV", "MIN_GAIN", "DIRS", "AXIS_WALK", "AXIS_RESET", "SIGN_FORGET", "ZERO_START_SD", "KNOWN",
-            "ZERO_RECOVER_S", "ZERO_RECOVER_MAX_TURNING", "ZERO_RECOVER_FORGET_Y", "ZERO_RECOVER_MIN_LEG_S", "ZERO_WALK_MAX",
+            "G", "ACCEL_SD", "ACCEL_SD_PER_RAD_S", "ZERO_WALK", "ZERO_WALK_HELD", "ZERO_WALK_PER_RAD", "ZERO_SD_PER_RAD_S",
+            "ZERO_START_SD", "MAX_DV", "CALM_TURNING", "CHIME_STRONG", "FAST_V", "RING_DIRS",
             "CROSS_GAIN", "CROSS_REL_SD", "CROSS_MIN_V", "CROSS_MAX_TURN")},
+        "reproject_min_t": infer._REPROJ_MIN_T,  # no re-projection at a stop before this second
         "motion": {"BASE_S": motion.BASE_S, "MIN_STRETCH_S": motion.MIN_STRETCH_S, "EDGE_S": motion.EDGE_S,
                    "GYRO_STILL": frames.GYRO_STILL, "GYRO_STILL_MIN": frames.GYRO_STILL_MIN, "LIVE_QUIET_RMS": frames.LIVE_QUIET_RMS,
                    "LIVE_BIAS_INIT": frames.LIVE_BIAS_INIT, "LIVE_BIAS_JUMP": frames.LIVE_BIAS_JUMP, "LIVE_BIAS_SLEW": frames.LIVE_BIAS_SLEW,
-                   "LIVE_REANCHOR_AC": frames.LIVE_REANCHOR_AC,
-                   "N_REFINE": infer.N_REFINE},
+                   "LIVE_REANCHOR_AC": frames.LIVE_REANCHOR_AC},
         "phone": {"resting_max": phone_state.RESTING_MAX, "held_max": phone_state.HELD_MAX},
         "dsp": {
             "fs": frames.FS,
@@ -220,6 +225,9 @@ def main():
             "rumble_sos": r(signal.butter(4, frames.RUMBLE_BAND, btype="band", fs=frames.FS, output="sos"), 12),
             "vib_sos": r(signal.butter(4, frames.VIB_BAND, btype="band", fs=frames.IMU_FS, output="sos"), 12),
             "gyro_sos": r(signal.butter(4, frames.GYRO_LP_HZ, btype="low", fs=frames.IMU_FS, output="sos"), 12),
+            # the carbody's vibration in the gyro frame (features/frames.py, vibration_covs)
+            "sway_sos": r(signal.butter(2, frames.SWAY_BAND, btype="bandpass", fs=frames.IMU_FS, output="sos"), 14),
+            "roll_sos": r(signal.butter(2, frames.ROLL_BAND, btype="bandpass", fs=frames.IMU_FS, output="sos"), 14),
         },
         "track": {
             "stations": list(tr.stations), "profiles": [profile(k) for k in keys],
@@ -243,7 +251,8 @@ def main():
     for rid in paths.recording_ids():
         f = frames.load(rid)
         print(rid)
-        ref = {"open_chime": r(f["open_chime"], 3), "close_chime": r(f["close_chime"], 3), "rumble_db": r(f["rumble_db"], 2),
+        ref = {"sway_cov": sig_all(f["sway_cov_live"]), "roll_cov": sig_all(f["roll_cov_live"]),
+               "open_chime": r(f["open_chime"], 3), "close_chime": r(f["close_chime"], 3), "rumble_db": r(f["rumble_db"], 2),
                "vib_db": r(f["vib_db"], 2), "gyro_rms": r(f["gyro_rms"], 3),
                "acc_mean": r(f["acc_mean"], 4), "acc_live": r(f["acc_live"], 5), "live_q": r(f["live_q"], 5),
                "tone_spec": {str(b): r(f["tone_spec"][:, b], 2) for b in (150, 300, 475, 700)},

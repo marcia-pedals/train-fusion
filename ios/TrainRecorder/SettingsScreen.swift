@@ -88,6 +88,7 @@ struct SettingsScreen: View {
                 if let policy = BackendConfig.privacyPolicy {
                     Section { Link("Privacy policy", destination: policy) }
                 }
+                Section { LabeledContent("Version", value: Recorder.appVersion) }
             }
             .navigationTitle("Settings")
             .navigationDestination(isPresented: $showingAccount) { AccountScreen(store: store) }

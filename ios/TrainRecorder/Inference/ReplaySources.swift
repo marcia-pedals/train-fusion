@@ -174,6 +174,9 @@ final class ReplayDump {
         }
     }
 
+    /// xx, yy, zz, xy, xz, yz.
+    private static func entries(_ m: simd_double3x3) -> [Double] { [m[0, 0], m[1, 1], m[2, 2], m[0, 1], m[0, 2], m[1, 2]] }
+
     /// One line: the belief the engine just gave, and the measurements behind it.
     func write(_ b: Belief, _ engine: InferenceEngine) {
         guard let f = engine.lastFrame else { return }
@@ -190,6 +193,7 @@ final class ReplayDump {
             "acc_mean": [f.accMean.x, f.accMean.y, f.accMean.z],
             "acc_live": [f.accLive.x, f.accLive.y, f.accLive.z],
             "live_q": [f.liveQ.x, f.liveQ.y, f.liveQ.z, f.liveQ.w],
+            "sway_cov": Self.entries(f.swayCov), "roll_cov": Self.entries(f.rollCov),
             "tone_spec": [150, 300, 475, 700].map { f.toneSpec[$0] },
         ]
         // the settled belief (all measurements of its second) is for an earlier second

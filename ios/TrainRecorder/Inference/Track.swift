@@ -27,3 +27,13 @@ struct Track: Sendable {
         return a + (b - a) * (i - Double(k))
     }
 }
+
+/// The names that don't fit on a small screen, shortened.
+func stationShortName(_ name: String) -> String {
+    [
+        "San Francisco 4th & King Street": "San Francisco",
+        "South San Francisco": "South SF",
+        "California Avenue": "California Ave",
+        "San Jose Diridon": "San Jose",
+    ][name] ?? name
+}

@@ -77,7 +77,7 @@ Three, behind a tab bar:
   so it isn't tapped by accident, with "Delete all shared Train Measurements" and "Delete
   all shared Full Recordings" (each confirmed; done by hand within 30 days); the account
   (sign in with Apple, Google or an email link; sign out; delete account); on a phone with a
-  barometer, **Advanced**: Record Barometer; and last, the privacy policy. Record
+  barometer, **Advanced**: Record Barometer; the privacy policy; and last, the app's version and build number. Record
   Barometer is the app's own setting (off to begin with), turned on and off there.
   Recordings get the barometer only with it on and Motion & Fitness access given, and never
   ask for access themselves: turning it on asks, the first time. On without access, a
@@ -144,7 +144,7 @@ the last real stop's station plus the distance since.
 
 `ios/TrainRecorder/Inference/` is a Swift re-implementation: `Features.swift` (per-second
 measurements, with Accelerate for the FFTs), `Along.swift` (the along-track acceleration's
-tracker), `Rumble.swift` (the rumble's gain offset, learnt as the ride goes), `Engine.swift`
+tracker, and the reading of the ride so far again at each stop), `Rumble.swift` (the rumble's gain offset, learnt as the ride goes), `Engine.swift`
 (phone state, the HMM's forward step, stops, the smoothing at each stop), `Heading.swift` (the compass heading of travel), `Stations.swift` (the station
 layer), `Patterns.swift` (the stop patterns it weighs, from the timetable), `LiveDial.swift` (the acceleration dial between beliefs), `Drivers.swift` (live and
 replay) and `ReplaySources.swift` (a recording's files as a replay's input, and the dump of
@@ -165,14 +165,16 @@ AGENTS.md).
 
 Cost: one second of data takes a few milliseconds to process, done once a second on a
 utility-priority queue; the sensor callbacks only append to buffers. Each stop costs more:
-the backward pass over the ride so far and the station layer over every stop so far, both
+the filter over the ride so far again, the backward pass over it and the station layer over every stop so far, both
 growing as the ride goes on. The filter's beliefs since the first stop are kept for that,
 about 18 MB an hour.
 
 The model is the pipeline's, step for step: the train's acceleration is read in any phone
-state, from the accelerometer turned into a frame that the gyro keeps still, with a
-direction and a zero that the tracker finds as it goes; the yaw rate comes from the sideways
-acceleration that goes with it; and at each stop the compass heading of the direction the
+state, from the accelerometer turned into a frame that the gyro keeps still, along a
+heading and about a gravity that the tracker finds as it goes, from the door chimes (the
+train stands) and how the carbody shakes (which way the track runs); at each stop the ride
+so far is read again with the heading and gravity as they are known by then; the yaw rate
+comes from the sideways acceleration that goes with it; and at each stop the compass heading of the direction the
 tracker believes, over the half minute the train arrived in, is set against the track's
 (`phone-sensor-fusion/model/README.md`). The phone's state (resting, held, handled) is the
 second's gyro level against two thresholds. The rumble's level is relative to standing:
@@ -239,7 +241,8 @@ train runs as fast as the speed limits allow, with an electric train's accelerat
 braking; the limits are the line's 79 mph, curves (from the map's curvature, at the
 sideways acceleration a canted curve allows) and 25 mph leaving 4th & King. Positions,
 heading and curvature come from the map in `model.json`, and from those the
-door chimes, motor tone and rumble, wheel lines and vibration, and the accelerometer, gyro
+door chimes, motor tone and rumble, wheel lines and vibration, the carbody's sway and roll
+(about as strong as real rides'), and the accelerometer, gyro
 and attitude of a phone lying flat. Same seed every time, so it replays the same.
 
 On the phone it's just a `meta.json` with `"sample": true` (and the stops, for History).

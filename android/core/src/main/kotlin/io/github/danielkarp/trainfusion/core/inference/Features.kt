@@ -25,6 +25,11 @@ class Frame(val second: Int) {
     var accLive = Vec3()  // mean specific force in it, g
     var liveQ = Quat.IDENTITY  // the phone's attitude in it at the second's middle
     var liveOK = true  // whether that frame can be used yet
+    // the carbody's vibration in it, as covariances over the second: the acceleration in
+    // 0.5-1.5 Hz ((m/s^2)^2, sway across the track), the rotation rate in 1-3 Hz ((rad/s)^2,
+    // roll about it)
+    var swayCov = Mat3()
+    var rollCov = Mat3()
     var attitude: Quat? = null  // the OS's: phone axes -> world (x magnetic north, y west, z up), at the second's middle
     var magAccuracy: Int? = null  // the magnetometer's calibration then: -1 uncalibrated, 0 low, 1 medium, 2 high
 }
@@ -55,6 +60,8 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
     private val liveBiasInit = model.motion.getValue("LIVE_BIAS_INIT").toInt()
     private val liveBiasJump = model.motion.getValue("LIVE_BIAS_JUMP")
     private val liveBiasSlew = model.motion.getValue("LIVE_BIAS_SLEW")
+    private val liveReanchorAC = model.motion.getValue("LIVE_REANCHOR_AC")
+    private val gravity = model.along.getValue("G")
 
     // audio, 16 kHz, sample k at recording time k / fs
     private val decimator = Decimator(d.decimate_taps)
@@ -80,8 +87,14 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
     // and the OS's rate until there is one.
     private var liveBias: Vec3? = null
     private val firstBiases = ArrayList<Vec3>()  // what the first quiet seconds showed, until there are enough for a bias
+    private val newBiases = ArrayList<Vec3>()  // what quiet seconds have shown that is a jump from the bias, if it may be believed
     private var lastQuiet = false  // whether the second before was quiet by the OS's rate
     private var frameQ = Quat.IDENTITY  // the phone's attitude in the gyro frame, at the next sample to integrate
+    private val gyroLow = List(3) { SOSFilter(d.gyro_sos) }  // per axis: the low-pass before the gyro's level
+    private val sway = List(3) { SOSFilter(d.sway_sos) }  // per axis of the gyro frame
+    private val roll = List(3) { SOSFilter(d.roll_sos) }
+    private var firstGyro: Vec3? = null  // where those filters start from
+    private var firstAcc: Vec3? = null
     private val stillMedians = List(3) { ArrayList<Double>() }  // per axis, sorted: the gyro's median in each still second so far
     private var stillBias = doubleArrayOf(0.0, 0.0, 0.0)
     private val mag = FloatBuf(4096)  // |accel|, aligned with accel.out
@@ -244,7 +257,8 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
             gyroSum += g
             sumSq += g.lengthSquared
             if (k == 100 * n + 50) f.liveQ = single(frameQ)
-            liveSum += frameQ.rotate(a)
+            val acc = frameQ.rotate(a)
+            liveSum += acc
             val rate: Vec3
             if (deviceMotion) {
                 val r = rot[k]
@@ -254,6 +268,11 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
             } else {
                 rate = Vec3(g.x - stillBias[0], g.y - stillBias[1], g.z - stillBias[2])
             }
+            // the carbody's vibration (features/frames.py, vibration_covs)
+            val shake = filtered(sway, acc - (firstAcc ?: acc.also { firstAcc = it })) * gravity
+            f.swayCov.addOuter(shake, shake)
+            val rock = filtered(roll, frameQ.rotate(rate))
+            f.rollCov.addOuter(rock, rock)
             val ang = rate / 100.0
             val th = ang.length
             val half = if (th > 1e-12) sin(th / 2) / th else 0.5
@@ -263,17 +282,19 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
         f.accMean = single(accSum / 100.0)
         f.gyroMean = single(gyroSum / 100.0)
         f.accLive = single(liveSum / 100.0)
+        f.swayCov = single(Mat3(DoubleArray(9) { f.swayCov.m[it] / 100 }))
+        f.rollCov = single(Mat3(DoubleArray(9) { f.rollCov.m[it] / 100 }))
         // the AC part only: less each axis's mean over the second, so neither the gyro's bias
-        // nor a curve's steady yaw counts (features/frames.py, gyro_ac_rms)
-        var gm = Vec3()
-        for (k in (100 * n) until (100 * n + 100)) gm += gyro[k]
-        gm /= 100.0
-        var acSq = 0.0
-        for (k in (100 * n) until (100 * n + 100)) acSq += (gyro[k] - gm).lengthSquared
-        f.gyroRms = (0.5 * log10(acSq / 100 + 1e-12)).toFloat()
+        // nor a curve's steady yaw counts; and below 10 Hz only, so that a surface's rocking
+        // doesn't (features/frames.py, gyro_ac_rms)
+        val raw = List(100) { gyro[100 * n + it] }
+        val start = firstGyro ?: raw[0].also { firstGyro = it }
+        f.gyroRms = (0.5 * log10(variance(raw.map { filtered(gyroLow, it - start) }) + 1e-12)).toFloat()
         if (deviceMotion) {
             // from the next second on: after two quiet seconds running the bias moves towards
-            // what this second shows, a little at most, and not at all if that is a jump
+            // what this second shows, a little at most, and not at all if that is a jump;
+            // unless enough seconds running show the same jump with the phone lying still and
+            // the OS's rate at zero, as it is if its bias is right
             val quiet = sqrt(rotSq / 100) < liveQuietRms
             if (quiet && lastQuiet) {
                 val shown = (gyroSum - rotSum) / 100.0
@@ -283,18 +304,19 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
                     if (diff.length <= liveBiasJump) {
                         val sl = liveBiasSlew
                         liveBias = bias + Vec3(diff.x.coerceIn(-sl, sl), diff.y.coerceIn(-sl, sl), diff.z.coerceIn(-sl, sl))
+                        newBiases.clear()
+                    } else if (sqrt(variance(raw)) < liveReanchorAC && (rotSum / 100.0).length < liveBiasJump) {
+                        if (newBiases.isNotEmpty() && (shown - newBiases[0]).length > liveBiasJump) newBiases.clear()
+                        newBiases.add(shown)
+                        if (newBiases.size >= liveBiasInit) {
+                            liveBias = median(newBiases)
+                            newBiases.clear()
+                        }
                     }
                 } else {
                     // the median of the first few, so that one bad second can't set it
                     firstBiases.add(shown)
-                    if (firstBiases.size >= liveBiasInit) {
-                        fun median(axis: Int): Double {
-                            val s = firstBiases.map { it[axis] }.sorted()
-                            val m = s.size
-                            return if (m % 2 == 1) s[m / 2] else (s[m / 2 - 1] + s[m / 2]) / 2
-                        }
-                        liveBias = Vec3(median(0), median(1), median(2))
-                    }
+                    if (firstBiases.size >= liveBiasInit) liveBias = median(firstBiases)
                 }
             }
             lastQuiet = quiet
@@ -336,6 +358,28 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
         if (100 * nextPrompt - gyro.base > 500) gyro.trim(100 * nextPrompt)
         if (100 * nextPrompt - rot.base > 500) rot.trim(100 * nextPrompt)
         return f
+    }
+
+    private fun filtered(f: List<SOSFilter>, x: Vec3) = Vec3(f[0].step(x.x), f[1].step(x.y), f[2].step(x.z))
+
+    /** The mean squared distance from the mean. */
+    private fun variance(x: List<Vec3>): Double {
+        var mean = Vec3()
+        for (v in x) mean += v
+        mean /= x.size.toDouble()
+        var sum = 0.0
+        for (v in x) sum += (v - mean).lengthSquared
+        return sum / x.size
+    }
+
+    /** Per axis. */
+    private fun median(x: List<Vec3>): Vec3 {
+        fun of(axis: Int): Double {
+            val s = x.map { it[axis] }.sorted()
+            val m = s.size
+            return if (m % 2 == 1) s[m / 2] else (s[m / 2 - 1] + s[m / 2]) / 2
+        }
+        return Vec3(of(0), of(1), of(2))
     }
 
     /** Whether the accelerometer line spectrum of second `nextLate` can be made. */

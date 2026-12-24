@@ -7,6 +7,7 @@ import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sqrt
 
 /**
  * The online version of phone-sensor-fusion's model: per second, phone state ->
@@ -27,9 +28,8 @@ import kotlin.math.pow
  * history plus the pending seconds).
  *
  * The along-track acceleration is model/infer.py's online filter: the reading in the
- * gyro frame, in any phone state, along a direction and about a zero that a tracker
- * ([AlongLive]) keeps a belief about. A second filter runs alongside without the
- * acceleration (`blind`); the tracker learns from the speed changes the two agree on.
+ * gyro frame, in any phone state, along a heading and about a gravity that a tracker
+ * ([AlongLive]) finds as it goes, from the door chimes and the carbody's vibration.
  *
  * The rumble is weighed by the gain offset [RumbleLive] learns as it goes from the
  * filter's own belief, on each step (its AR(1) residual).
@@ -40,7 +40,9 @@ import kotlin.math.pow
  *  - the first stop is when a door chime, opening or closing, has been heard for 1 s;
  *    after it, each time the current filter has had the train standing for 5 s after
  *    moving for 20 s;
- *  - at each stop the filter's beliefs since the first stop are smoothed given
+ *  - at each stop the ride so far is read again with the heading and gravity as they are
+ *    known by then (`reproject`): the acceleration of every second, and the filter over it;
+ *  - those beliefs since the first stop are smoothed given
  *    everything up to then (a backward pass, in which only the first door-open chime
  *    may re-anchor), and the station layer is run again over
  *    all the stops so far on those speeds, with the yaw rate along each leg (the gyro's
@@ -75,34 +77,26 @@ class InferenceEngine(
         }
     }
 
-    /** What a step out of a second needs of that second. */
-    private class From(
-        val accLive: Vec3,
-        val liveQ: Quat,
-        val turning: Double,  // rad/s rms
-        val resting: Boolean,
-        val liveOK: Boolean,
-        val rumbleDb: Double,
-    )
-
     /** The hidden-state belief and what rides along with it. [copy] is Swift's value copy. */
     private class Filter(
         var alpha: DoubleArray,
-        var blind: DoubleArray,  // the same filter without the acceleration
         var tracker: AlongLive? = null,  // (not before the gyro frame can be used)
-        var from: From? = null,  // the second this belief is about; null before the first
+        var from: Pending? = null,  // the second this belief is about; null before the first
         // the rumble's gain offset (null: no rumble in the model), learnt from the first
         // door chime heard on
         var rumble: RumbleLive?,
         var seenChime: Boolean = false,
     ) {
-        fun copy() = Filter(alpha.copyOf(), blind.copyOf(), tracker?.copy(), from, rumble?.copy(), seenChime)
+        fun copy() = Filter(alpha.copyOf(), tracker?.copy(), from, rumble?.copy(), seenChime)
     }
 
     /** What a step did, beyond the belief. */
     private class Step(
         var b: DoubleArray,  // the emission likelihoods used, scaled to a maximum of 1 (the rumble's included)
         var factor: FloatArray? = null,  // the acceleration's weight on each speed change (null: none)
+        var known: Boolean = false,  // whether the tracker knew the direction of travel, and gravity
+        var axis: Vec3? = null,  // the track's axis from the vibration alone, gyro frame (null: not known)
+        var isStop: Boolean = false,  // whether the tracker had the train standing at a door chime
         var yawCross: Double? = null,  // the yaw rate the sideways acceleration implied in the second stepped from
         var uFrame: Vec3? = null,  // the direction of travel the tracker believes after the step, gyro frame (null: not known)
         var reading: Double? = null,  // m/s^2 along the track, where the direction is known
@@ -119,13 +113,8 @@ class InferenceEngine(
         val heard: Boolean,  // a door-open chime is heard: the step into this second may re-anchor
         val heardSmooth: Boolean,  // for smoothing: only the first door-open chime cluster may re-anchor
         val anyChime: Boolean,  // a door chime, opening or closing, is heard
-    ) {
-        val from: From
-            get() = From(
-                frame.accLive, frame.liveQ, 10.0.pow(frame.gyroRms.toDouble()),
-                phoneState == 0, frame.liveOK, frame.rumbleDb.toDouble(),
-            )
-    }
+        val along: AlongSecond,  // what the acceleration's tracker reads
+    )
 
     /** A settled second: what smoothing and exact Layer 1 posterior reconstruction need. */
     private class Kept(
@@ -135,16 +124,35 @@ class InferenceEngine(
         val heardOnline: Boolean,  // for the step into this second, as the online filter has it
         val factor: FloatArray?,  // the acceleration's weight on the step into this second
         val ar: RumbleLive.Obs?,  // the rumble's AR(1) observation on the step into this second
+        val v: Double, val vSd: Double, val running: Double,  // the filter's mean speed, its sd, and P(3 m/s or more)
     )
 
     /** A settled second, from the start: what the station layer's measurements are made from. */
     private class Second(
         val accMean: Vec3,
         val gyroMean: Vec3,
-        val resting: Boolean,
+        val along: AlongSecond,
         val heading: TravelHeading.Second,  // (its direction known once the next second is settled)
-        var yawCross: Double? = null,  // known once the next second is settled
-    )
+        // known once the next second is settled: what the step out of this one gave
+        var yawCross: Double? = null,
+        var axis: Vec3? = null,
+        var isStop: Boolean = false,
+    ) {
+        constructor(p: Pending) : this(
+            p.frame.accMean, p.frame.gyroMean, p.along,
+            TravelHeading.Second(p.frame.liveQ, p.frame.attitude, p.frame.magAccuracy),
+        )
+
+        val resting get() = along.phone == 0
+
+        /** This second with another heading and yaw rate: a copy, as these are shared. */
+        fun with(uFrame: Vec3?, yawCross: Double?, axis: Vec3? = this.axis, isStop: Boolean = this.isStop) = Second(
+            accMean, gyroMean, along,
+            TravelHeading.Second(heading.liveQ, heading.attitude, heading.magAccuracy, uFrame), yawCross, axis, isStop,
+        )
+
+        fun leftBy(step: Step) = with(step.uFrame, step.yawCross, step.axis, step.isStop)
+    }
 
     /** For checking the port (below). */
     class AccelSpec(val second: Int, val spec: FloatArray, val steady: FloatArray)
@@ -152,6 +160,7 @@ class InferenceEngine(
     class Tracked(val second: Int, val u: Vec2, val known: Boolean, val yawCross: Double?)
 
     val features = FeatureExtractor(model, deviceMotion)
+    private val along = AlongConstants(model.along)
     private val n = model.n
     private val nSt = model.n_stopped
     private val nV = model.n_v
@@ -291,7 +300,7 @@ class InferenceEngine(
         } else {
             dmus = DoubleArray(0); sDmu = IntArray(0); mDmu = IntArray(0)
         }
-        settled = Filter(model.prior.copyOf(), model.prior.copyOf(), rumble = rumble?.copy())
+        settled = Filter(model.prior.copyOf(), rumble = rumble?.copy())
         stationLayer = StationLayer(model, timetable?.patterns)
     }
 
@@ -332,10 +341,7 @@ class InferenceEngine(
             val step = advance(now, p.lb, p)
             reading = step.reading
             pendingSteps.add(step)
-            pendingKept.add(Kept(
-                FloatArray(n) { now.alpha[it].toFloat() }, FloatArray(n) { step.b[it].toFloat() },
-                p.heardSmooth, p.heard, step.factor, step.ar,
-            ))
+            pendingKept.add(keep(now.alpha, step, p))
             val lastStop = stopTimes.lastOrNull()
             val ran = travelled(now.alpha)
             run.add(run.last() + ran)
@@ -384,7 +390,7 @@ class InferenceEngine(
         if (closeArmed && pClose > 0.5) { closeArmed = false; closeEdges.add(t) } else if (pClose < 0.1) closeArmed = true
 
         b.phoneState = prepared.phoneState
-        b.accelInUse = now.tracker?.u?.known ?: false
+        b.accelInUse = pendingSteps.lastOrNull()?.known ?: false
         b.accelReading = if (b.accelInUse) reading else null
         b.accelDial = now.tracker?.dial(frame.liveQ, frame.second + 0.5)  // (liveQ: at the second's middle)
         b.stops = stopTimes.size
@@ -474,9 +480,22 @@ class InferenceEngine(
         // (a chime in the very first second has no step into it)
         if (heard && f.second > 0 && firstHeard == null) firstHeard = f.second
         val heardSmooth = heard && f.second > 0 && f.second <= firstHeard!! + 20
+        // what the acceleration's tracker reads (model/along.py, chime_flags)
+        val before = lastPrepared
+        val strong = model.along.getValue("CHIME_STRONG")
+        val open = f.openChime.toDouble()
+        val close = f.closeChime.toDouble()
+        val along = AlongSecond(
+            acc = f.accLive, liveQ = f.liveQ, liveOK = f.liveOK, sway = f.swayCov, roll = f.rollCov, turning = 10.0.pow(g),
+            phone = state, phoneBefore = before?.phoneState ?: state,
+            turnedBy = before?.let { f.liveQ * it.frame.liveQ.conjugate },
+            opening = open >= strong && (before?.frame?.openChime ?: 0f).toDouble() >= strong,
+            closing = close >= strong && (before?.frame?.closeChime ?: 0f).toDouble() >= strong,
+            closeHeard = close >= model.chime_edges[0], chimed = open >= 0.2 || close >= 0.2,
+        )
         return Pending(
             f, lb, state, toneRel, toneSteady, heard, heardSmooth,
-            anyChime = heard || f.closeChime.toDouble() >= model.chime_edges[0],
+            anyChime = heard || f.closeChime.toDouble() >= model.chime_edges[0], along = along,
         )
     }
 
@@ -506,18 +525,13 @@ class InferenceEngine(
         )
         lastSettled = Settled(t, b.speedMean, b.modeP[0])
         if (t > 0) {
-            seconds[t - 1].yawCross = step.yawCross
-            seconds[t - 1].heading.uFrame = step.uFrame
-            settled.tracker?.u?.let { lastTracked = Tracked(t - 1, it.u, it.known, step.yawCross) }
+            seconds[t - 1] = seconds[t - 1].leftBy(step)
+            settled.tracker?.u?.let { lastTracked = Tracked(t - 1, it, step.known, step.yawCross) }
         }
         wheelRecent.add(wheelRel?.let { evidence(it, b.speedMean) })
         if (wheelRecent.size > EVIDENCE_SPAN) wheelRecent.removeAt(0)
-        val f = p.frame
-        seconds.add(Second(f.accMean, f.gyroMean, p.phoneState == 0, TravelHeading.Second(f.liveQ, f.attitude, f.magAccuracy)))
-        kept.add(Kept(
-            FloatArray(n) { settled.alpha[it].toFloat() }, FloatArray(n) { step.b[it].toFloat() },
-            p.heardSmooth, p.heard, step.factor, step.ar,
-        ))
+        seconds.add(Second(p))
+        kept.add(keep(settled.alpha, step, p))
         val lastStop = stopTimes.lastOrNull()
         val ran = travelled(settled.alpha)
         run.add(run.last() + ran)
@@ -527,15 +541,29 @@ class InferenceEngine(
     /** Per-second mean speed, standing flag, and cumulative distance since the first second smoothed. */
     private class Smoothed(val v: DoubleArray, val stand: BooleanArray, val dist: DoubleArray)
 
+    /** What to keep of second `p`, at the filter's belief `alpha` about it after `step`. */
+    private fun keep(alpha: DoubleArray, step: Step, p: Pending): Kept {
+        var v = 0.0
+        var v2 = 0.0
+        var running = 0.0
+        for (k in 0 until n) {
+            v += alpha[k] * model.v[k]
+            v2 += alpha[k] * model.v[k] * model.v[k]
+            if (model.v[k] >= 3) running += alpha[k]
+        }
+        return Kept(
+            FloatArray(n) { alpha[it].toFloat() }, FloatArray(n) { step.b[it].toFloat() },
+            p.heardSmooth, p.heard, step.factor, step.ar, v, sqrt(max(v2 - v * v, 0.0)), running,
+        )
+    }
+
     /**
-     * Backward smoother from `base` through [kept] plus any unsettled `extra` seconds,
+     * Backward smoother from `base` through the seconds `kept`,
      * returning per-second mean speed, standing flag, and cumulative distance since `base`.
      */
-    private fun smooth(base: Int, extra: List<Kept> = emptyList()): Smoothed {
-        val totalCount = kept.size + extra.size
-        if (base >= totalCount) return Smoothed(DoubleArray(0), BooleanArray(0), DoubleArray(0))
-        fun keptAt(idx: Int): Kept = if (idx < kept.size) kept[idx] else extra[idx - kept.size]
-        val m = totalCount - base
+    private fun smooth(kept: List<Kept>, base: Int): Smoothed {
+        if (base >= kept.size) return Smoothed(DoubleArray(0), BooleanArray(0), DoubleArray(0))
+        val m = kept.size - base
         val pr = model.p_reanchor
         val chime = model.open_chime_state
         val v = DoubleArray(m)
@@ -546,7 +574,7 @@ class InferenceEngine(
         for (i in m - 1 downTo 0) {
             if (i < m - 1) {
                 // beta_i = A_(i -> i+1) (b_(i+1) * beta_(i+1)), rescaled
-                val k = keptAt(base + i + 1)
+                val k = kept[base + i + 1]
                 for (s in 0 until n) next[s] = k.b[s].toDouble() * beta[s]
                 for (s in 0 until n) beta[s] = 0.0
                 val f = k.factor
@@ -566,7 +594,7 @@ class InferenceEngine(
                 if (top > 0) for (s in 0 until n) beta[s] /= top
             }
             var total = 0.0
-            val a = keptAt(base + i).alpha
+            val a = kept[base + i].alpha
             for (s in 0 until n) { gamma[s] = a[s].toDouble() * beta[s]; total += gamma[s] }
             var mean = 0.0
             var moving = 0.0
@@ -615,7 +643,7 @@ class InferenceEngine(
      */
     fun smoothedTrajectory(step: Int = 2): Trajectory? {
         if (step <= 0 || kept.isEmpty()) return null
-        val sm = smooth(0)
+        val sm = smooth(kept, 0)
         val v = sm.v
         val every = max(step, (v.size + MAX_TRAJECTORY_SAMPLES - 1) / MAX_TRAJECTORY_SAMPLES)
         val pos = stationLayer.positions(stopTimes, sm.dist)
@@ -662,36 +690,84 @@ class InferenceEngine(
     }
 
     /**
-     * The station layer at the stop just found: smooth the filter's beliefs since the first
+     * The ride so far (`kept`, `seconds`: every second up to now) read again with the heading
+     * and gravity as they are known by now (model/infer.py, _run_pending_reproj): the
+     * filter's beliefs with that acceleration, and in `seconds` the heading and the yaw rate
+     * from the sideways acceleration. null, leaving all as it is: too early, or nothing known
+     * of the heading.
+     */
+    private fun reproject(kept: List<Kept>, seconds: MutableList<Second>): List<Kept>? {
+        val steps = kept.size - 1
+        if (!options.accel || steps < model.reproject_min_t) return null
+        val signed = List(steps) { seconds[it].heading.uFrame }
+        val isSigned = signed.any { it != null }
+        val s = seconds.map { it.along }
+        val u = AlongPrefix.fill(if (isSigned) signed else List(steps) { seconds[it].axis }, s) ?: return null
+        val isStop = BooleanArray(seconds.size) { seconds[it].isStop }
+        isStop[steps] = isStop[steps - 1]
+        val read = AlongPrefix.smooth(
+            along, s, isStop, u, DoubleArray(kept.size) { kept[it].v }, DoubleArray(kept.size) { kept[it].vSd },
+            DoubleArray(kept.size) { kept[it].running }, flipBelow = if (isSigned) -2.0 else 0.0,
+        )
+        val eps = model.accel.outlier
+        val sdOut = model.accel.sd_outlier
+        val out = ArrayList<Kept>(kept.size)
+        var alpha = model.prior
+        for ((t, k) in kept.withIndex()) {
+            val b = DoubleArray(n) { k.b[it].toDouble() }
+            var factor: DoubleArray? = null
+            if (t == 0) {
+                alpha = normalised(DoubleArray(n) { model.prior[it] * b[it] })
+            } else {
+                val i = t - 1
+                val usable = s[i].liveOK && s[t].liveOK
+                if (usable) {  // model/emissions.py, accel_factor
+                    val a = read.a[i]
+                    val sd = read.sd[i]
+                    val nudge = eps * exp(-0.5 * (a / sdOut) * (a / sdOut)) / sdOut
+                    factor = DoubleArray(dvs.size) {
+                        val z = (a - dvs[it]) / sd
+                        (1 - eps) * exp(-0.5 * z * z) / sd + nudge
+                    }
+                }
+                var v = 0.0
+                for (j in nSt until n) v += alpha[j] * model.v[j]
+                seconds[i] = seconds[i].with(read.u[i], if (usable && v > along.crossMinV) read.across[i] / v else null)
+                val (sp, mp) = k.ar?.let { arWeighed(it) } ?: (sP to mP)
+                alpha = normalised(weighed(alpha, b, k.heard, factor, sp, mp).first)
+            }
+            val belief = alpha
+            out.add(Kept(
+                FloatArray(n) { belief[it].toFloat() }, k.b, k.heard, k.heardOnline,
+                factor?.let { f -> FloatArray(f.size) { f[it].toFloat() } }, k.ar, k.v, k.vSd, k.running,
+            ))
+        }
+        return out
+    }
+
+    /**
+     * The station layer at the stop just found: read the ride so far again with what is known
+     * by now ([reproject]), smooth the filter's beliefs since the first
      * stop given everything up to now (settled history plus unsettled pending seconds), and
      * run the layer over every stop so far on the speeds that gives (model/stations.py,
      * localise(causal=True)).
      */
     private fun localise(pendingKept: List<Kept>, pendingSteps: List<Step>) {
         val base = stopTimes[0]
-        val sm = smooth(base, pendingKept)
-        val v = sm.v
-        val dist = sm.dist
-        val m = v.size
-
         // the settled seconds and the pending ones, as they would be settled now (the
         // settled seconds' own are left as they are: a copy where one changes)
         val allSeconds = ArrayList<Second>(seconds.size + pending.size)
         allSeconds.addAll(seconds)
         for ((idx, p) in pending.withIndex()) {
             val t = p.frame.second
-            val step = pendingSteps[idx]
-            if (t > 0) {
-                val o = allSeconds[t - 1]
-                allSeconds[t - 1] = Second(
-                    o.accMean, o.gyroMean, o.resting,
-                    TravelHeading.Second(o.heading.liveQ, o.heading.attitude, o.heading.magAccuracy, step.uFrame),
-                    step.yawCross,
-                )
-            }
-            val f = p.frame
-            allSeconds.add(Second(f.accMean, f.gyroMean, p.phoneState == 0, TravelHeading.Second(f.liveQ, f.attitude, f.magAccuracy)))
+            if (t > 0) allSeconds[t - 1] = allSeconds[t - 1].leftBy(pendingSteps[idx])
+            allSeconds.add(Second(p))
         }
+        val allKept = kept + pendingKept
+        val sm = smooth(reproject(allKept, allSeconds) ?: allKept, base)
+        val v = sm.v
+        val dist = sm.dist
+        val m = v.size
 
         // the yaw rate: the gyro's where the phone rests; elsewhere the one the train's
         // sideways acceleration implies
@@ -754,7 +830,7 @@ class InferenceEngine(
      */
     private fun advance(f: Filter, lb: DoubleArray, p: Pending): Step {
         val step = advanceFrom(f, lb, p)
-        f.from = p.from
+        f.from = p
         return step
     }
 
@@ -765,7 +841,6 @@ class InferenceEngine(
         val from = f.from
         if (from == null) {  // the first second: the prior times its emissions
             f.alpha = normalised(DoubleArray(n) { f.alpha[it] * bBase[it] })
-            f.blind = f.alpha.copyOf()
             f.seenChime = p.anyChime
             if (f.seenChime) f.rumble?.update(x, f.alpha, model.v)
             return step
@@ -783,7 +858,7 @@ class InferenceEngine(
             }
             if (f.seenChime && r.delta != null) {
                 if (r.usesAR) {
-                    r.arObs(from.rumbleDb, x)?.let { obs ->
+                    r.arObs(from.frame.rumbleDb.toDouble(), x)?.let { obs ->
                         step.ar = obs
                         val w = arWeighed(obs)
                         sp = w.first
@@ -797,97 +872,46 @@ class InferenceEngine(
         val b = step.b
         val pr = model.p_reanchor
         val chime = model.open_chime_state
-        if (!options.accel || !from.liveOK) {
-            val (a, jumped) = weighed(f.alpha, b, p.heard, null, sp, mp)
-            val total = a.sum()
-            f.alpha = normalised(a)
-            if (options.accel) f.blind = normalised(weighed(f.blind, b, p.heard, null, sp, mp).first)
-            learnRumble(f, pr * jumped * b[chime] / total, p)
-            return step
-        }
-        val to = p.from
-        val tracker = f.tracker ?: AlongLive(model.along, model.accel.outlier, model.accel.sd_outlier, dvs, from.accLive)
-            .also { f.tracker = it }
-        val D = dvs.size
-        // how likely each speed change is, by this filter and by the blind one, and the
-        // blind one's step
-        val wm = DoubleArray(D)
-        val wb = DoubleArray(D)
-        val blindPre = DoubleArray(n)
-        val uSt = DoubleArray(nSt)
-        val vSt = DoubleArray(nSt)
+        // the acceleration read over the step
         val alpha = f.alpha
-        val blind = f.blind
-        for (e in sFrom.indices) {
-            uSt[sTo[e]] += alpha[sFrom[e]] * sp[e]
-            vSt[sTo[e]] += blind[sFrom[e]] * sp[e]
-        }
-        for (e in mFrom.indices) {
-            val j = mTo[e]
-            val xb = blind[mFrom[e]] * mp[e]
-            wm[mDv[e]] += alpha[mFrom[e]] * mp[e] * b[j]
-            wb[mDv[e]] += xb * b[j]
-            blindPre[j] += xb
-        }
-        for (j in 0 until nSt) blindPre[j] += vSt[j]
-        val wmSt = DoubleArray(nSt) { uSt[it] * b[it] }
-        val wbSt = DoubleArray(nSt) { vSt[it] * b[it] }
-        if (p.heard) {
-            val bc = b[chime]
-            for (d in 0 until D) { wm[d] *= 1 - pr; wb[d] *= 1 - pr }
-            var standM = 0.0
-            var standB = 0.0
-            var allB = 0.0
-            for (s in 0 until n) {
-                allB += blind[s]
-                if (s < nSt) {
-                    standM += alpha[s]; standB += blind[s]
-                } else {
-                    wm[reDv[s]] += pr * bc * alpha[s]
-                    wb[reDv[s]] += pr * bc * blind[s]
-                }
+        var factor: DoubleArray? = null
+        val turning = max(from.along.turning, p.along.turning)
+        if (options.accel && from.along.liveOK) {
+            val tracker = f.tracker
+                ?: AlongLive(along, model.accel.outlier, model.accel.sd_outlier, dvs, from.along.acc).also { f.tracker = it }
+            var v = 0.0
+            var moving = 0.0
+            for (s in nSt until n) { v += alpha[s] * model.v[s]; moving += alpha[s] }
+            val read = tracker.step(from.frame.second, from.along, p.along, f.seenChime, v, moving, allDv = p.heard)
+            factor = read.factor
+            step.factor = FloatArray(read.factor.size) { read.factor[it].toFloat() }
+            step.known = tracker.locked
+            step.isStop = tracker.isStop
+            step.uFrame = tracker.uFrame
+            step.axis = tracker.axisFrame
+            if (step.known) {
+                step.reading = tracker.reading
+                if (v > along.crossMinV) step.yawCross = read.across?.let { it / v }
             }
-            for (j in 0 until nSt) { wmSt[j] *= 1 - pr; wbSt[j] *= 1 - pr }
-            wmSt[chime] += pr * standM * bc
-            wbSt[chime] += pr * standB * bc
-            for (j in 0 until n) blindPre[j] *= 1 - pr
-            blindPre[chime] += pr * allB
         }
-        val sM = wm.sum() + wmSt.sum()
-        val sB = wb.sum() + wbSt.sum()
-        f.blind = DoubleArray(n) { blindPre[it] * b[it] / sB }
-        // The tracker learns from the speed changes on which the two filters agree: each
-        // counts by the product of what the two give it, and what is left over counts as
-        // nothing known. The train stands, for the zero's purposes: while a door chime
-        // sounds, on the blind filter's word alone; between the chimes, where the blind
-        // one believes the doors open and this one that the train stands.
-        val agree = DoubleArray(D)
-        var agreed = 0.0
-        for (d in 0 until D) { agree[d] = (wm[d] / sM) * (wb[d] / sB); agreed += agree[d] }
-        val still = (wbSt[chime] + wbSt[model.close_chime_state] + wbSt[model.open_state] * (wmSt.sum() / sM)) / sB
-        var v = 0.0
-        for (s in nSt until n) v += alpha[s] * model.v[s]
-        val before = tracker.u
-        val factor = tracker.step(
-            acc = (from.accLive + to.accLive) * 0.5, turning = max(from.turning, to.turning),
-            turn = turnBetween(from.liveQ, to.liveQ), v = v, w = agree, wStill = still, wNone = max(1 - agreed - still, 0.0),
-            dq = if (from.resting && to.resting) to.liveQ * from.liveQ.conjugate else null, allDv = p.heard,
-        )
-        val y = tracker.y
-        if (before.known) {
-            step.reading = -(y dot before.u)
-            if (v > model.along.getValue("CROSS_MIN_V")) step.yawCross = -(y.x * before.u.y - y.y * before.u.x) / v
+        // on a fast cruise, the step without the acceleration too: what the tracker checks
+        // gravity along the track against
+        var plain: DoubleArray? = null
+        if (step.known && !step.isStop && turning < along.calmTurning) {
+            var fast = 0.0
+            for (s in nSt until n) if (model.v[s] >= along.fastV) fast += alpha[s]
+            if (fast >= 0.9) plain = normalised(weighed(alpha, b, p.heard, null, sp, mp).first)
         }
-        step.factor = FloatArray(factor.size) { factor[it].toFloat() }
-        step.uFrame = tracker.uFrame
 
-        // this filter's step, weighed
         val (a, jumped) = weighed(alpha, b, p.heard, factor, sp, mp)
-        val total = a.sum()
-        f.alpha = DoubleArray(n) { a[it] / total }
-        // the belief jumped: it wasn't following the train, and so neither was the direction
-        if (p.heard) tracker.forget(pr * jumped * b[chime] / total)
-        learnRumble(f, pr * jumped * b[chime] / total, p)
+        val jump = pr * jumped * b[chime] / a.sum()
+        f.alpha = normalised(a)
+        f.tracker?.let {
+            // the belief jumped at boarding: it wasn't following the train, and so neither was the heading
+            if (p.heard && jump > 0.3 && it.chimeStops <= 1) it.resetForBoarding()
+            if (plain != null) it.cruise(alpha, plain, b, turning, model.v, nSt)
+        }
+        learnRumble(f, jump, p)
         return step
     }
 

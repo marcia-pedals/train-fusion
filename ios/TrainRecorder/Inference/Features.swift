@@ -20,6 +20,10 @@ struct Frame {
     var accLive = SIMD3<Double>()  // mean specific force in it, g
     var liveQ = Quat(0, 0, 0, 1)  // the phone's attitude in it at the second's middle
     var liveOK = true  // whether that frame can be used yet
+    // the carbody's vibration in it, as covariances over the second: the acceleration in
+    // 0.5-1.5 Hz ((m/s^2)^2, sway across the track), the rotation rate in 1-3 Hz ((rad/s)^2,
+    // roll about it)
+    var swayCov = simd_double3x3(), rollCov = simd_double3x3()
     var attitude: Quat?  // iOS's: phone axes -> world (x magnetic north, y west, z up), at the second's middle
     var magAccuracy: Int?  // the magnetometer's calibration then: -1 uncalibrated, 0 low, 1 medium, 2 high
 }
@@ -38,7 +42,8 @@ final class FeatureExtractor {
     /// and seconds wait for it. Without, the bias is taken from the still seconds so far.
     let deviceMotion: Bool
     private let gyroStill: Double, gyroStillMin: Int
-    private let liveQuietRms: Double, liveBiasInit: Int, liveBiasJump: Double, liveBiasSlew: Double
+    private let liveQuietRms: Double, liveBiasInit: Int, liveBiasJump: Double, liveBiasSlew: Double, liveReanchorAC: Double
+    private let g: Double
 
     // audio, 16 kHz, sample k at recording time k / fs
     private var decimator: Decimator
@@ -87,8 +92,12 @@ final class FeatureExtractor {
     // iOS's rate until there is one.
     private var liveBias: SIMD3<Double>?
     private var firstBiases: [SIMD3<Double>] = []  // what the first quiet seconds showed, until there are enough for a bias
+    private var newBiases: [SIMD3<Double>] = []  // what quiet seconds have shown that is a jump from the bias, if it may be believed
     private var lastQuiet = false  // whether the second before was quiet by iOS's rate
     private var frameQ = Quat(0, 0, 0, 1)  // the phone's attitude in the gyro frame, at the next sample to integrate
+    private var gyroLow: [SOSFilter]  // per axis: the low-pass before the gyro's level
+    private var sway: [SOSFilter], roll: [SOSFilter]  // per axis of the gyro frame
+    private var firstGyro: SIMD3<Double>?, firstAcc: SIMD3<Double>?  // where those filters start from
     private var stillMedians: [[Double]] = [[], [], []]  // per axis, sorted: the gyro's median in each still second so far
     private var stillBias = SIMD3<Double>()
     private var mag: [Float] = []  // |accel|, aligned with accel.out
@@ -122,10 +131,15 @@ final class FeatureExtractor {
         liveBiasInit = Int(model.motion["LIVE_BIAS_INIT"]!)
         liveBiasJump = model.motion["LIVE_BIAS_JUMP"]!
         liveBiasSlew = model.motion["LIVE_BIAS_SLEW"]!
+        liveReanchorAC = model.motion["LIVE_REANCHOR_AC"]!
+        g = model.along["G"]!
         gyroStillMin = Int(model.motion["GYRO_STILL_MIN"]!)
         decimator = Decimator(taps: d.decimate_taps)
         rumble = SOSFilter(d.rumble_sos)
         vib = SOSFilter(d.vib_sos)
+        gyroLow = [SOSFilter](repeating: SOSFilter(d.gyro_sos), count: 3)
+        sway = [SOSFilter](repeating: SOSFilter(d.sway_sos), count: 3)
+        roll = [SOSFilter](repeating: SOSFilter(d.roll_sos), count: 3)
         chimeSpec = SegmentSpectrum(window: d.chime.window, nfft: d.chime.nwin, fs: Float(d.fs))
         toneSpec = SegmentSpectrum(window: d.tone.window, nfft: d.tone.nfft, fs: Float(d.fs))
         accelSpec = SegmentSpectrum(window: d.accel.window, nfft: d.accel.nfft, fs: 100)
@@ -240,18 +254,30 @@ final class FeatureExtractor {
         f.liveOK = deviceMotion || stillMedians[0].count >= gyroStillMin
         var sumSq = 0.0
         var (gyroSum, rotSum, rotSq) = (SIMD3<Double>(), SIMD3<Double>(), 0.0)
+        func filtered(_ f: inout [SOSFilter], _ x: SIMD3<Double>) -> SIMD3<Double> {
+            SIMD3(f[0].step(x.x), f[1].step(x.y), f[2].step(x.z))
+        }
+        func addSquare(_ x: SIMD3<Double>, _ m: inout simd_double3x3) {
+            m += simd_double3x3(columns: (x * x.x, x * x.y, x * x.z))
+        }
         for k in (100 * n)..<(100 * n + 100) {
             f.accMean += accel[k]
             f.gyroMean += gyro[k]
             sumSq += simd_length_squared(gyro[k])
             if k == 100 * n + 50 { f.liveQ = single(frameQ) }
-            f.accLive += quatRotate(frameQ, accel[k])
+            let acc = quatRotate(frameQ, accel[k])
+            f.accLive += acc
             if deviceMotion {
                 gyroSum += gyro[k]
                 rotSum += rot[k]
                 rotSq += simd_length_squared(rot[k])
             }
-            let ang = (deviceMotion ? liveBias.map { gyro[k] - $0 } ?? rot[k] : gyro[k] - stillBias) / 100
+            let rate = deviceMotion ? liveBias.map { gyro[k] - $0 } ?? rot[k] : gyro[k] - stillBias
+            // the carbody's vibration (features/frames.py, vibration_covs)
+            if firstAcc == nil { firstAcc = acc }
+            addSquare(filtered(&sway, acc - firstAcc!) * g, &f.swayCov)
+            addSquare(filtered(&roll, quatRotate(frameQ, rate)), &f.rollCov)
+            let ang = rate / 100
             let th = simd_length(ang)
             let half = th > 1e-12 ? sin(th / 2) / th : 0.5
             let q = quatMul(frameQ, Quat(half * ang.x, half * ang.y, half * ang.z, cos(th / 2)))
@@ -260,16 +286,23 @@ final class FeatureExtractor {
         f.accMean = single(f.accMean / 100)
         f.gyroMean = single(f.gyroMean / 100)
         f.accLive = single(f.accLive / 100)
+        f.swayCov = single(f.swayCov * 0.01)
+        f.rollCov = single(f.rollCov * 0.01)
         // the AC part only: less each axis's mean over the second, so neither the gyro's bias
-        // nor a curve's steady yaw counts (features/frames.py, gyro_ac_rms)
-        var acSq = 0.0, gm = SIMD3<Double>()
-        for k in (100 * n)..<(100 * n + 100) { gm += gyro[k] }
-        gm /= 100
-        for k in (100 * n)..<(100 * n + 100) { acSq += simd_length_squared(gyro[k] - gm) }
-        f.gyroRms = Float(0.5 * log10(acSq / 100 + 1e-12))
+        // nor a curve's steady yaw counts; and below 10 Hz only, so that a surface's rocking
+        // doesn't (features/frames.py, gyro_ac_rms)
+        func variance(_ x: [SIMD3<Double>]) -> Double {
+            let mean = x.reduce(SIMD3(), +) / Double(x.count)
+            return x.reduce(0) { $0 + simd_length_squared($1 - mean) } / Double(x.count)
+        }
+        let raw = ((100 * n)..<(100 * n + 100)).map { gyro[$0] }
+        if firstGyro == nil { firstGyro = raw[0] }
+        f.gyroRms = Float(0.5 * log10(variance(raw.map { filtered(&gyroLow, $0 - firstGyro!) }) + 1e-12))
         if deviceMotion {
             // from the next second on: after two quiet seconds running the bias moves towards
-            // what this second shows, a little at most, and not at all if that is a jump
+            // what this second shows, a little at most, and not at all if that is a jump;
+            // unless enough seconds running show the same jump with the phone lying still and
+            // iOS's rate at zero, as it is if its bias is right
             let quiet = (rotSq / 100).squareRoot() < liveQuietRms
             if quiet, lastQuiet {
                 let shown = (gyroSum - rotSum) / 100
@@ -277,15 +310,19 @@ final class FeatureExtractor {
                     let diff = shown - bias
                     if simd_length(diff) <= liveBiasJump {
                         liveBias = bias + simd_clamp(diff, SIMD3(repeating: -liveBiasSlew), SIMD3(repeating: liveBiasSlew))
+                        newBiases = []
+                    } else if variance(raw).squareRoot() < liveReanchorAC, simd_length(rotSum / 100) < liveBiasJump {
+                        if let first = newBiases.first, simd_length(shown - first) > liveBiasJump { newBiases = [] }
+                        newBiases.append(shown)
+                        if newBiases.count >= liveBiasInit {
+                            liveBias = median(newBiases)
+                            newBiases = []
+                        }
                     }
                 } else {
                     // the median of the first few, so that one bad second can't set it
                     firstBiases.append(shown)
-                    if firstBiases.count >= liveBiasInit {
-                        var bias = SIMD3<Double>()
-                        for axis in 0..<3 { bias[axis] = median(firstBiases.map { $0[axis] }) }
-                        liveBias = bias
-                    }
+                    if firstBiases.count >= liveBiasInit { liveBias = median(firstBiases) }
                 }
             }
             lastQuiet = quiet
@@ -324,9 +361,14 @@ final class FeatureExtractor {
         return f
     }
 
-    private func median(_ x: [Double]) -> Double {
-        let s = x.sorted(), m = s.count
-        return m % 2 == 1 ? s[m / 2] : (s[m / 2 - 1] + s[m / 2]) / 2
+    /// Per axis.
+    private func median(_ x: [SIMD3<Double>]) -> SIMD3<Double> {
+        var out = SIMD3<Double>()
+        for axis in 0..<3 {
+            let s = x.map { $0[axis] }.sorted(), m = s.count
+            out[axis] = m % 2 == 1 ? s[m / 2] : (s[m / 2 - 1] + s[m / 2]) / 2
+        }
+        return out
     }
 
     /// Whether the accelerometer line spectrum of second `nextLate` can be made.

@@ -43,6 +43,7 @@ class Model(
     val rumble_live: Map<String, Double>,  // model/emissions.py's RUMBLE_LIVE_*
     val accel: Accel,
     val along: Map<String, Double>,  // model/along.py's constants
+    val reproject_min_t: Int,  // no re-projection at a stop before this second (model/infer.py)
     val motion: Map<String, Double>,  // features/motion.py's and frames.py's
     val phone: Phone,
     val dsp: DSP,
@@ -112,6 +113,8 @@ class Model(
         val accel: LineDSP,
         val rumble_sos: List<DoubleArray>,
         val vib_sos: List<DoubleArray>,
+        val gyro_sos: List<DoubleArray>,  // the low-pass before the gyro's level
+        val sway_sos: List<DoubleArray>, val roll_sos: List<DoubleArray>,  // the carbody's vibration, in the gyro frame
     )
 
     /**

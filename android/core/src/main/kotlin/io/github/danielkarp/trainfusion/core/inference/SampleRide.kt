@@ -33,9 +33,10 @@ import kotlin.math.tanh
  *  - audio: a noise floor, rolling rumble that grows with speed, the traction motor's tone
  *    (two partials proportional to speed) and the door chimes (their partials);
  *  - accelerometer: gravity, the along-track acceleration and some of the centripetal one in
- *    a phone lying flat at an angle to the track, wheel-rotation lines and vibration that
- *    grow with speed;
- *  - gyro: the train's turning (speed × the track's curvature) plus noise and bias;
+ *    a phone lying flat at an angle to the track, the carbody's sway across the track,
+ *    wheel-rotation lines and vibration that grow with speed;
+ *  - gyro: the train's turning (speed × the track's curvature) and the carbody's roll about
+ *    the track, plus noise and bias;
  *  - the OS's device motion: the same turning without the bias, and an attitude that points
  *    along the track's heading, the compass calibrated.
  * Same seed, same ride: replaying it from the start gives the same data.
@@ -165,6 +166,8 @@ class SampleRide(model: Model) : ReplaySource {
     private var rumbleFilter = Biquad.bandpass(40.0, 0.9, 16000.0)
     private var tonePhase = doubleArrayOf(0.0, 0.0)
     private var wheelPhase = doubleArrayOf(0.0, 0.0, 0.0, 0.0)
+    private var swayFilter = Biquad.bandpass(1.0, 2.0, 100.0)
+    private var rollFilter = Biquad.bandpass(2.0, 2.0, 100.0)
     private val rumbleGain: Double  // output rms of the rumble filter for unit white noise
 
     init {
@@ -214,6 +217,8 @@ class SampleRide(model: Model) : ReplaySource {
         rumbleFilter = Biquad.bandpass(40.0, 0.9, 16000.0)
         tonePhase = doubleArrayOf(0.0, 0.0)
         wheelPhase = doubleArrayOf(0.0, 0.0, 0.0, 0.0)
+        swayFilter = Biquad.bandpass(1.0, 2.0, 100.0)
+        rollFilter = Biquad.bandpass(2.0, 2.0, 100.0)
     }
 
     // MARK: one second of every stream
@@ -313,17 +318,21 @@ class SampleRide(model: Model) : ReplaySource {
                     bump += wheelAmp[i] * vib * sin(wheelPhase[i])
                 }
             }
+            // the carbody on its springs: up to 0.06 m/s^2 rms across the track near 1 Hz, and
+            // 0.004 rad/s about it near 2 Hz
+            val sway = 0.06 * tanh(m.v / 10) * swayFilter.step(rng.gaussian()) / swayFilter.noiseGain
+            val roll = 0.004 * tanh(m.v / 20) * rollFilter.step(rng.gaussian()) / rollFilter.noiseGain
             // specific force (m/s^2): the train's acceleration, a third of the centripetal (the
-            // rest is taken by the track's cant), and gravity's reaction; iOS reports its
-            // negative in g
-            val force = forward * m.a + left * (0.3 * m.v * m.v * curvature) + up * 9.81
+            // rest is taken by the track's cant), the sway, and gravity's reaction; iOS reports
+            // its negative in g
+            val force = forward * m.a + left * (0.3 * m.v * m.v * curvature + sway) + up * 9.81
             val nx = 0.002 * rng.gaussian()
             val ny = 0.002 * rng.gaussian()
             f.addAccel(t, -force / 9.81 + Vec3(nx, ny, bump))
             val gx = rng.gaussian()
             val gy = rng.gaussian()
             val gz = rng.gaussian()
-            val turning = up * (m.v * curvature) + Vec3(gx, gy, gz) * 0.0049
+            val turning = up * (m.v * curvature) + forward * roll + Vec3(gx, gy, gz) * 0.0049
             f.addGyro(t, turning + gyroBias)
             // phone -> world (x magnetic north, y west, z up): the train's forward, in the
             // phone's axes, points along the track's heading, east of magnetic north by that
@@ -415,6 +424,9 @@ private class Biquad(val b0: Double, val b1: Double, val b2: Double, val a1: Dou
             return Biquad(alpha / a0, 0.0, -alpha / a0, -2 * cos(w) / a0, (1 - alpha) / a0)
         }
     }
+
+    /** A [bandpass]'s output rms for unit white noise. */
+    val noiseGain get() = sqrt(b0)
 
     fun step(x: Double): Double {
         val y = b0 * x + z1
