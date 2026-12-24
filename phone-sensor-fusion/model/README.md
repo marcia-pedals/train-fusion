@@ -64,112 +64,62 @@ Inference is exact: forward-backward for posteriors (`v`, `mode_p`), the forward
 for what a live filter would say (`v_filt`), Viterbi for one consistent sequence (stops are
 read off that). Distance is the running sum of posterior-mean speed.
 
-The along-track acceleration (`along.py`) is read off the horizontal acceleration in the
-gyro frame (`features/README.md`): axes that don't turn with the phone, so it is there in a
-hand, in a pocket, and while the rider walks to a seat or to the door. Two things about it
-aren't known beforehand: which horizontal direction the train is heading in (it turns only
-as the track does and as the frame drifts), and the zero (gravity leaking sideways through
-the frame's tilt error; it wanders slowly, and steps when the phone is turned over).
-For the smoothed estimates, `infer.py` runs once without the acceleration, then twice more,
-each time first finding:
+The along-track acceleration (`along.py`) is read off the accelerometer in the gyro frame
+(`features/README.md`): axes that don't turn with the phone, so it is there in a hand, in a
+pocket, and while the rider walks to a seat or to the door. Two things about it aren't
+known beforehand: the train's horizontal travel direction `u` (which turns only with track
+curves and slow gyro drift), and gravity `g_hat` in the gyro frame (which drifts slowly and
+steps when the phone is turned over).
 
-- the direction: the horizontal acceleration regressed on the believed change of speed, in
-  a window of some minutes around each moment (after un-rotating resting-phone curve yaw
-  from `resting_turn()`, then rotating back, so sharp curves turn `u` immediately rather
-  than smearing across the 5-minute window). The slope's length says how much of the
-  believed speed change shows (0.98–1.0 with the phone resting or in a hand); where it is
-  under 0.3 the acceleration isn't used;
-- the zero: what is left after the believed speed change (and resting-phone lateral curve
-  acceleration `CROSS_GAIN` × v × w), smoothed as a random walk (a
-  Kalman smoother) that may step by 0.05 m/s² per radian the phone was turned, with a wider
-  believed-acceleration uncertainty (`ZERO_DV_SD_INIT`) on the first un-accelerated pass so
-  a first-pass speed error doesn't bend the zero. Seconds in
-  which the phone is being turned say little about it: there the first pass is least
-  reliable, and a zero fitted to them takes a train's braking for tilt (as when a rider
-  gets up while the train brakes into a stop).
+**The filter (`along.Live`)** runs directly alongside the single forward HMM pass (no
+shadow blind HMM, no 24-direction particle filter), read in the causal gyro frame
+(`acc_live`, `live_q`, `sway_cov_live`, `roll_cov_live`):
 
-Seconds whose believed speed change no train could make (the belief jumping before the
-first door chime) are left out of both: a few of them otherwise outweigh minutes of real
-speed changes and flatten the direction's fit for minutes around them.
+- **Gravity pinning on door chimes**: confirmed 2-second door-open/door-close chimes pin
+  `g_hat` on calm stops (`turning < 0.25 rad/s`), keeping pre-chime platform gravity across
+  boarding and tracking stop-to-stop drift rate on held phones. Between stops, a 1-D
+  cross-track gravity update keeps the lateral zero honest on straight track, a kinematic
+  speed-bound guard prevents runaway along-track drift, and a single peak-confirmed
+  fast-cruise check (`update_cruise`, active only when `P(v >= 12 m/s) >= 0.9` and the
+  non-accel emissions show a clear spectral peak within 3 m/s of current speed) pulls
+  drifted along-track gravity back during long legs.
+- **Unsigned axis from carbody vibration**: while moving (`v >= 5 m/s`) and calm, the
+  2-D horizontal projections of 0.5–1.5 Hz acceleration sway (`sway_cov_live`, perpendicular
+  to the track) and 1.0–3.0 Hz gyro roll (`roll_cov_live`, along the track) accumulate into
+  a nematic tensor that identifies the unsigned track axis without depending on other speed
+  sensors.
+- **Forward sign**: settled by the calm-stop departure burst (when freshly pinned at a calm
+  stop) and by the braking deceleration into calm door-chime stops.
+- **Likelihood factor**: before axis and sign lock, a stateless 24-direction isotropic ring
+  2-D Gaussian factor still detects departures and braking magnitudes; once locked, an exact
+  2-D Gaussian factor (along-track + cross-track, with resting-phone centripetal subtraction
+  on curves) multiplies the HMM transitions.
 
-**The filter** can't use those: they are fitted to the whole recording. It gets its own
-forward pass, in which the direction and the zero are a belief kept up second by second
-(`along.Live`), read in the gyro frame that doesn't look ahead (`acc_live`):
+**Causal stop-time prefix re-projection (`infer.py` `Result.pending_at`).** At each stop
+`t1` detected by the causal station layer, `pending_at(t1)` re-projects the prefix `0..t1`
+strictly causally (using only measurements up to `t1` and respecting `WHEEL_LAG`): any
+pre-lock heading frames are back-filled through resting curves (`along.fill_heading_3d`),
+3-D gravity and residual drift are smoothed anchored at calm stops (`along.smooth_along`),
+the axis sign is verified against speed changes, and the prefix is stepped forward so Leg 1
+and every subsequent leg are measured with the best heading and gravity known by that stop.
 
-- the direction is one of 24, each with a probability. The acceleration shows at full size,
-  so only the angle is unknown, and a train pulling away from a stand can only speed up:
-  the first departure settles it, sign included. Until then the reading still says *how
-  much* the speed is changing, which is enough to see a departure;
-- the zero is a Gaussian (a Kalman filter), kept by tilting the vertical the readings are
-  taken across; it walks and steps as above;
-- each second the filter says how likely each speed change is from everything else; the
-  tracker returns how likely the reading is under each (the direction and the zero summed
-  out: the less is known of them, the less the reading says), and updates its belief.
-
-What the tracker may learn from took the most care; each rule is there because a ride went
-wrong without it:
-
-- **Not from the filter it feeds, alone.** A zero that has once taken a departure for tilt
-  reads "no speed change" from then on; the filter believes that over the motor tone, and
-  the standing train it then believes in confirms the zero. So a second filter runs
-  alongside without the acceleration, and a speed change counts by the product of what the
-  two give it. (The second alone is no good either: it can't tell a standing train from a
-  slow one, takes the end of every stop for braking still, and argues the direction away.)
-- **The zero is pinned where the train certainly stands**: while a door chime sounds, and
-  between the chimes if both filters have it standing. Not while it stands with the doors
-  shut: nothing else tells that from the first seconds of pulling away, and such seconds
-  count as nothing known. If the gyro frame ever drifts far enough that the outlier density
-  beats the tight stopped density at open-door stops (`|y|` past ~0.4 m/s²), persisting as an
-  outlier (or inverted hemisphere) for `ZERO_RECOVER_S` consecutive open-door seconds while
-  not being handled (`turning < ZERO_RECOVER_MAX_TURNING`) inflates the zero covariance back
-  to `ZERO_START_SD`², snaps `up` if inverted, forgets stale heading if `|y| > ZERO_RECOVER_FORGET_Y`,
-  and raises an adaptive drift walk (capped at `ZERO_WALK_MAX`, halving after each clean leg)
-  so the zero recovers at the next stop and stays honest on genuinely drifting phones.
-- **Loosely**: for the direction and the zero a reading counts as good to 0.15 m/s², not
-  0.05. With 0.05 the few hundredths of a cruise steer the direction about, and the braking
-  that follows reads as across the track.
-- **The direction is given up only when the filter's belief jumps** (it had been following
-  a platform's noise, not the train), and end for end a little every second, so that a
-  sign learnt wrong is put right by the next departure.
+**Hindsight (`v`, `mode_p`, `path`)** runs one forward-backward + Viterbi pass in the
+offline gyro frame (`acc_frame`, `frame_q`, `sway_cov_frame`, `roll_cov_frame`): `along.Live`
+collects the stop mask and heading trace, `fill_heading_3d` and `smooth_along` smooth 3-D
+gravity, residual along-track drift, and cross-track zero across the whole recording, and
+one exact HMM pass produces the smoothed posteriors.
 
 **Curves.** A train at speed v turning at w rad/s accelerates sideways at v × w, and its
-direction turns at w in the gyro frame. Sideways it reads 0.3-0.7 m/s² somewhere on every
-ride, as much as a braking, and is above 0.1 for 9-20 % of the time a train moves; against
-a resting phone's gyro and labelled speeds it is 0.9 of v × w (r 0.93-0.96 on most rides,
-0.03 m/s² left over). The tracker uses it (`along.py`, Curves):
+direction turns at w in the gyro frame. With the phone resting, `dq` rotates the vibration
+axis and heading directly with the track and subtracts lateral centripetal acceleration
+(`CROSS_GAIN` × v × w, with cross-track variance for track cant and speed uncertainty).
+Sideways acceleration over speed above `CROSS_MIN_V` (10 m/s) is reported as a yaw rate in
+any phone state (`Result.yaw_cross`, `Result.yaw_cross_filt`), which the station layer takes
+where the gyro's can't be used (`stations.YAW_CROSS_SD`).
 
-- with the phone resting, the gyro has w itself: the direction is kept fixed in the phone's
-  own axes (turned as the phone's attitude in the frame turns), and each candidate direction
-  subtracts its own sideways acceleration (`CROSS_GAIN` × v × w, with cross-track variance
-  for track cant and speed uncertainty) before updating the direction and the zero—so curves
-  work even before the direction is known and actively help identify it;
-- when not resting, the direction follows curves through the angular random walk
-  (`AXIS_WALK`), while both the random walk and end-for-end forgetting (`SIGN_FORGET`)
-  freeze while the train stands with its doors open; the sideways reading over the believed
-  speed above 10 m/s is still reported as a yaw rate that needs no resting phone
-  (`Result.yaw_cross`), which the station layer takes where the gyro's can't be used
-  (`stations.YAW_CROSS_SD`).
-
-Taken out again, each for changing nothing or for the worse when removed one at a time: a
-term for the curves as noise across the track, a loosening of the zero at readings that fit
-nothing, and a separate case for standing with the doors shut. Kept, because a ride gets
-worse without each: the hand-held turning above, the end-for-end forgetting, the loosening
-of the direction at readings that fit nothing.
-
-On leg distances none of this shows (the tables' numbers move by 0.1 at most); the live
-localiser's median time to fix goes from 306 to 207 s, and P(path) from 0.892 to 0.905.
-The numbers below and in the top README are with it.
-
-Against the same filter given the whole recording's direction and zero (and against the
-acceleration read only where the phone lies still, before all this), in the top README's
-table. It is ahead of the second and behind the first, most on each ride's first leg (the
-phone is carried on and put down while the train pulls away, the zero isn't known, and no
-door chime has pinned it) and with the phone in a hand.
-
-Two recordings from before the app recorded iOS's motion data have no rotation rate with
-the bias taken out, and theirs is 6 mrad/s: the filter leaves the acceleration out until
-the phone has lain still for ten seconds (`features/frames.py` `live_ok`), which on the
-one that was in a hand throughout is most of the ride.
+Recordings without OS-calibrated `device_motion` have raw gyro bias ~6 mrad/s: the filter
+leaves the acceleration out until the phone has lain still for ten seconds
+(`features/frames.py` `live_ok`).
 
 ## Layer 2: which station (`stations.py`)
 

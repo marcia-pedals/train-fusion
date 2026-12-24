@@ -22,6 +22,12 @@ Frame n covers recording time [n, n+1) s. Per recording, features/<id>.frames.np
                                with the phone (below)
   frame_q [T, 4]               the phone's attitude in the gyro frame at the second's middle, a
                                quaternion (x, y, z, w) turning phone axes into the frame's
+  sway_cov_frame, roll_cov_frame [T, 3, 3]
+                               per-second covariances in the gyro frame of causal 0.5-1.5 Hz
+                               acceleration ((m/s^2)^2, lateral carbody sway) and 1.0-3.0 Hz
+                               rotation rate ((rad/s)^2, carbody roll)
+  acc_live [T, 3], live_q [T, 4], live_ok [T], sway_cov_live, roll_cov_live [T, 3, 3]
+                               the causal equivalents of the gyro-frame arrays above
 
 Only in recordings that have the sensor (absent otherwise, and everything downstream copes):
 
@@ -109,8 +115,11 @@ LP_RECENT = 16  # samples the rate is judged from
 LP_GAP = 0.02  # s: with samples further apart than this in reach, not filtered
 
 RUMBLE_BAND = (20.0, 70.0)  # below the pitch of voices
-NEWEST = "live_ok"  # a cache without this array was written by older code: rebuilt (_needs)
-FRAMES_VERSION = 7  # bump when an existing cached array's definition changes (_needs)
+NEWEST = "sway_cov_live"  # a cache without this array was written by older code: rebuilt (_needs)
+FRAMES_VERSION = 8  # bump when an existing cached array's definition changes (_needs)
+G = 9.80665
+SWAY_BAND = (0.5, 1.5)  # Hz: lateral carbody sway band (accel in gyro frame, perpendicular to track)
+ROLL_BAND = (1.0, 3.0)  # Hz: carbody roll band (gyro rate in gyro frame, rotation axis along track)
 GYRO_LP_HZ = 10.0  # low-pass cutoff (Hz) for gyro_ac_rms: rejects 20-40 Hz surface rocking resonances
 GYRO_QUIET = 0.3  # the gyro's bias is its median over this share of the seconds, those it turned least in
 GYRO_STILL = 0.02  # still_bias: a second with less rotation than this (rad/s rms) shows the bias
@@ -315,6 +324,36 @@ def gyro_frame(a: np.ndarray, rate: np.ndarray, T: int) -> tuple[np.ndarray, np.
     return per_second(quat_rotate(q, a[:n]), IMU_FS, T), q[mid]
 
 
+def vibration_covs(a_frame: np.ndarray, g_frame: np.ndarray, T: int) -> tuple[np.ndarray, np.ndarray]:
+    """([T, 3, 3] per-second covariance of causal 0.5-1.5 Hz acceleration in (m/s^2)^2,
+    [T, 3, 3] per-second covariance of causal 1.0-3.0 Hz rotation rate in (rad/s)^2),
+    from uniform IMU_FS samples already rotated into the gyro frame."""
+    sos_sway = signal.butter(2, SWAY_BAND, btype="bandpass", fs=IMU_FS, output="sos")
+    sos_roll = signal.butter(2, ROLL_BAND, btype="bandpass", fs=IMU_FS, output="sos")
+    a_sw = signal.sosfilt(sos_sway, a_frame - a_frame[:1], axis=0) * G
+    g_rl = signal.sosfilt(sos_roll, g_frame, axis=0)
+    n_need = T * IMU_FS
+    if len(a_sw) < n_need:
+        pad = n_need - len(a_sw)
+        a_sw = np.r_[a_sw, np.repeat(a_sw[-1:], pad, axis=0)]
+        g_rl = np.r_[g_rl, np.repeat(g_rl[-1:], pad, axis=0)]
+    a_s = a_sw[:n_need].reshape(T, IMU_FS, 3)
+    g_s = g_rl[:n_need].reshape(T, IMU_FS, 3)
+    sway_cov = (np.einsum("tki,tkj->tij", a_s, a_s) / IMU_FS).astype(np.float32)
+    roll_cov = (np.einsum("tki,tkj->tij", g_s, g_s) / IMU_FS).astype(np.float32)
+    return sway_cov, roll_cov
+
+
+def _gyro_frame_all(a: np.ndarray, rate: np.ndarray, T: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    n = min(len(a), len(rate))
+    q = integrate_gyro(rate[:n], IMU_FS)
+    a_fr = quat_rotate(q, a[:n])
+    g_fr = quat_rotate(q, rate[:n])
+    mid = np.minimum(np.arange(T) * IMU_FS + IMU_FS // 2, n - 1)
+    sway_cov, roll_cov = vibration_covs(a_fr, g_fr, T)
+    return per_second(a_fr, IMU_FS, T), q[mid], sway_cov, roll_cov
+
+
 def _extract_audio(x: np.ndarray, T: int) -> dict:
     out = {}
 
@@ -391,8 +430,9 @@ def _extract_imu(rec: Recording, T: int) -> dict:
     out["gyro_rms"] = gyro_ac_rms(g, T)
     out["acc_mean"] = per_second(a, IMU_FS, T).astype(np.float32)
     out["gyro_mean"] = per_second(g, IMU_FS, T).astype(np.float32)
-    acc_frame, frame_q = gyro_frame(a, g - whole_bias(g), T)
+    acc_frame, frame_q, sway_cov_frame, roll_cov_frame = _gyro_frame_all(a, g - whole_bias(g), T)
     out["acc_frame"], out["frame_q"] = acc_frame.astype(np.float32), frame_q.astype(np.float32)
+    out["sway_cov_frame"], out["roll_cov_frame"] = sway_cov_frame, roll_cov_frame
     if rec.has("device_motion"):
         rot = uniform_imu(rec.device_motion["t"], rec.device_motion["rot"])
         live, ok = live_gyro_rate(g, rot), np.ones(T, bool)
@@ -400,8 +440,9 @@ def _extract_imu(rec: Recording, T: int) -> dict:
         bias, n_still = still_bias(g)
         live = g - bias
         ok = np.r_[n_still, np.repeat(n_still[-1:], T)][:T] >= GYRO_STILL_MIN
-    acc_live, live_q = gyro_frame(a, live, T)
+    acc_live, live_q, sway_cov_live, roll_cov_live = _gyro_frame_all(a, live, T)
     out["acc_live"], out["live_q"], out["live_ok"] = acc_live.astype(np.float32), live_q.astype(np.float32), ok
+    out["sway_cov_live"], out["roll_cov_live"] = sway_cov_live, roll_cov_live
     # optional sensors (newer recordings); absent keys = sensor not recorded
     centres = np.arange(T) + 0.5
     if rec.has("device_motion"):

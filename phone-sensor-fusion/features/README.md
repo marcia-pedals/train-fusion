@@ -5,7 +5,7 @@ what the previous ones produced:
 
 | stage | module | learned? | output per second |
 |---|---|---|---|
-| 1 | `frames.py` | no | door-chime presence (open, close); audio line spectrum; accelerometer line spectrum; rumble level; vibration level (2–10 Hz); gyro RMS; mean acceleration and rotation; the acceleration in the gyro frame, and the phone's attitude in it (twice: for hindsight, and without looking ahead). If the recording has it: fused attitude and magnetometer accuracy |
+| 1 | `frames.py` | no | door-chime presence (open, close); audio line spectrum; accelerometer line spectrum; rumble level; vibration level (2–10 Hz); gyro RMS; mean acceleration and rotation; the acceleration in the gyro frame, the phone's attitude in it, and per-second 3×3 covariances of 0.5–1.5 Hz acceleration sway and 1.0–3.0 Hz gyro roll (twice: for hindsight, and without looking ahead). If the recording has it: fused attitude and magnetometer accuracy |
 | 2 | `phone_state.py` | no: thresholds on gyro RMS | phone resting / held / handled |
 | 3 | `motion.py` | no | the horizontal acceleration in the gyro frame, in any phone state (the model finds the train's along-track acceleration in it); the yaw rate, where the phone is resting |
 | – | `comb.py` | yes: which lines are ∝ speed, and likelihood-ratio tables | log-likelihood of each candidate speed, from a line spectrum with its steady lines taken out |
@@ -77,6 +77,12 @@ of it, `exploration/README.md` 11: its gravity estimate follows the acceleromete
 seconds, and a train accelerates for a minute.) The frame drifts only as fast as the gyro's
 errors add up. `python -m exploration.gyro_frame` measures this.
 
+In the same gyro frame, `vibration_covs()` also computes per-second 3×3 covariances of
+causal 2nd-order Butterworth bandpass-filtered acceleration in 0.5–1.5 Hz (`sway_cov_*`,
+lateral carbody sway perpendicular to the track) and rotation rate in 1.0–3.0 Hz
+(`roll_cov_*`, carbody roll about the track axis), which `model/along.py` uses to find the
+train's horizontal axis from the IMU alone.
+
 There are two of them. `acc_frame` takes the gyro's bias out as its median over the
 recording's quietest seconds, which looks ahead; the smoothed estimates use it. `acc_live`
 doesn't look ahead, for the model's filter: where the recording has OS-calibrated
@@ -110,8 +116,9 @@ Everything in stage 1 and 2 needs at most the current second (the accelerometer 
 before the current one. Of the two gyro frames, `acc_live` uses only the past. Stage 3
 does not: the vertical is the mean over ten minutes around each second (or over a whole
 resting stretch). The model's filter doesn't use stage 3's acceleration: it takes
-`acc_live` and keeps its own vertical, direction and zero as it goes (`model/along.py`
-`Live`). The yaw rate's bias (its median over a resting stretch) still looks ahead.
+`acc_live`, `sway_cov_live` and `roll_cov_live`, and tracks its own vertical, travel axis
+and sign as it goes (`model/along.py` `Live`). The yaw rate's bias (its median over a
+resting stretch) still looks ahead.
 
 ## What isn't pulling its weight
 
