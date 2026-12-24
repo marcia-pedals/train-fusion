@@ -23,6 +23,9 @@ func quatRotate(_ q: Quat, _ v: SIMD3<Double>) -> SIMD3<Double> {
 /// A value as the pipeline's float32 arrays hold it.
 func single(_ x: Double) -> Double { Double(Float(x)) }
 func single(_ v: SIMD3<Double>) -> SIMD3<Double> { SIMD3(single(v.x), single(v.y), single(v.z)) }
+func single(_ m: simd_double3x3) -> simd_double3x3 {
+    simd_double3x3(columns: (single(m.columns.0), single(m.columns.1), single(m.columns.2)))
+}
 func single(_ q: Quat) -> Quat { Quat(single(q.x), single(q.y), single(q.z), single(q.w)) }
 
 /// The angle (rad) between two attitudes: the net turn from one to the other
@@ -36,7 +39,8 @@ func turnBetween(_ a: Quat, _ b: Quat) -> Double {
 /// phone, so that the dial can follow the phone between beliefs (LiveDial).
 struct AccelDial: Sendable {
     /// P(the reading for a train speeding up is at the angle `turned + 2 pi k / count` on
-    /// the basis), per k.
+    /// the basis), per k: all in one direction once the train's heading is believed, in two
+    /// opposite ones while only its axis is, else the same in every direction.
     var belief: [Double]
     var turned: Double
     /// The basis, and the reading's direction at rest (down), in the gyro frame.
@@ -97,306 +101,539 @@ struct AccelDial: Sendable {
     }
 }
 
-/// The train's along-track acceleration out of the phone's horizontal acceleration in the
-/// gyro frame, whatever the phone is doing: model/along.py's `Live`, step for step.
+/// The constants of model/along.py, out of model.json once.
+struct AlongConstants {
+    let g: Double
+    let accelSd: Double, accelSdPerRad: Double  // m/s^2; and per rad/s of turning
+    let zeroWalk: Double, zeroWalkHeld: Double, zeroWalkPerRad: Double, zeroSdPerRad: Double, zeroStartSd: Double
+    let maxDv: Double, calmTurning: Double, fastV: Double
+    let ringDirs: Int
+    let crossGain: Double, crossRelSd: Double, crossMinV: Double, crossMaxTurn: Double
+
+    init(_ c: [String: Double]) {
+        g = c["G"]!
+        (accelSd, accelSdPerRad) = (c["ACCEL_SD"]!, c["ACCEL_SD_PER_RAD_S"]!)
+        (zeroWalk, zeroWalkHeld, zeroWalkPerRad) = (c["ZERO_WALK"]!, c["ZERO_WALK_HELD"]!, c["ZERO_WALK_PER_RAD"]!)
+        (zeroSdPerRad, zeroStartSd) = (c["ZERO_SD_PER_RAD_S"]!, c["ZERO_START_SD"]!)
+        (maxDv, calmTurning, fastV) = (c["MAX_DV"]!, c["CALM_TURNING"]!, c["FAST_V"]!)
+        ringDirs = Int(c["RING_DIRS"]!)
+        (crossGain, crossRelSd, crossMinV, crossMaxTurn) = (c["CROSS_GAIN"]!, c["CROSS_REL_SD"]!, c["CROSS_MIN_V"]!, c["CROSS_MAX_TURN"]!)
+    }
+}
+
+/// One second as the tracker and the re-projection read it.
+struct AlongSecond {
+    var acc: SIMD3<Double>  // mean specific force in the gyro frame, g
+    var liveQ: Quat  // the phone's attitude in it at the second's middle
+    var liveOK: Bool  // whether that frame can be used yet
+    var sway: simd_double3x3, roll: simd_double3x3  // the carbody's vibration in it (Frame.swayCov, rollCov)
+    var turning: Double  // rad/s rms
+    var phone: Int, phoneBefore: Int  // resting, held, handled: this second and the one before
+    var turnedBy: Quat?  // how the attitude turned from the second before to this one; nil in the first
+    // door chimes: a strong one for this second and the one before (opening, closing); any
+    // sign of a closing one; a fair sign of either
+    var opening: Bool, closing: Bool, closeHeard: Bool, chimed: Bool
+}
+
+private func square(_ x: Double) -> Double { x * x }
+private func clamp(_ x: Double, _ limit: Double) -> Double { min(max(x, -limit), limit) }
+private func rotated(_ v: SIMD2<Double>, _ a: Double) -> SIMD2<Double> {
+    let (c, s) = (cos(a), sin(a))
+    return SIMD2(c * v.x - s * v.y, s * v.x + c * v.y)
+}
+
+/// The train's along-track acceleration out of the phone's accelerometer in the gyro frame,
+/// whatever the phone is doing: model/along.py's `Live`, step for step.
 ///
-/// Each second the phone reads, across the vertical, h = -u x (the train's acceleration)
-/// + b + noise: u the direction the train is heading in, b the zero. Neither is known
-/// beforehand; this keeps a belief about both that each second's reading updates:
-///  - u is one of `dirs` directions, each with a probability;
-///  - b is a Gaussian (a Kalman filter), kept by tilting the vertical the readings are
-///    taken across.
-/// `step` is given how likely each speed change is from everything else, returns how likely
-/// the reading is under each (u and b summed out), and takes up what the reading says of
-/// u and b. The reasons for each rule are in model/along.py and model/README.md.
+/// Each second the phone reads gravity, less the train's acceleration along its heading u,
+/// plus noise. Neither gravity nor u is known beforehand:
+///  - gravity is pinned while the train certainly stands (a door chime, and between the
+///    chimes), and followed in between: across the track where that is straight, and along it
+///    by the bounds of what speed a train can have and on fast cruises (`cruise`);
+///  - u's axis comes from how the carbody shakes (sideways sway, and roll about the track),
+///    turned along curves with a resting phone's gyro; which end is forward, from pulling
+///    away from a stop and braking into one.
+/// Until both are known the reading still says how much the speed changes, not which way
+/// (the ring of directions). The reasons for each rule are in model/along.py and
+/// model/README.md; the numbers without a name here have none there.
 ///
 /// A value: copying it copies the belief (the engine steps a copy through the seconds
 /// whose measurements aren't all in yet).
 struct AlongLive {
-    private let c: [String: Double]
-    private let g: Double
-    private let dv: [Double], dv2: [Double]  // the distinct speed changes of a step, m/s^2
+    private let c: AlongConstants
+    private let dv: [Double]  // the distinct speed changes of a step, m/s^2
     private let realIdx: [Int]  // those a train can make (|dv| <= MAX_DV)
-    private let dvReal: [Double], dv2Real: [Double]
-    private let eps: Double, sdOut: Double  // share and sd of readings that say nothing
-    private let dirs: Int
-    private let mix: Double
-    private var turned = 0.0  // how far the directions have been turned with the track, rad
-    private var n0: [Double], n1: [Double]  // the reading's direction for a train speeding up (-u), per direction
-    private var p: [Double]
-    private var up: SIMD3<Double>, e1: SIMD3<Double>, e2: SIMD3<Double>
-    private var P: simd_double2x2
-    /// The latest step's reading on the basis (e1, e2) as it was then, m/s^2, about the zero believed.
+    private let eps: Double, outVar: Double  // share and variance of readings that say nothing
+    private let ring: [SIMD2<Double>]
+
+    // gravity (g), its variance along and across the track ((m/s^2)^2), and the horizontal basis about it
+    private var gHat: SIMD3<Double>
+    private var pinned = false
+    private var P: Double, pLat: Double
+    private var e1: SIMD3<Double>, e2: SIMD3<Double>
+    // the axis: the vibration's direction as a doubled angle, accumulated, and its weight
+    private var nem = SIMD2<Double>(), nemW = 0.0
+    private var axis: SIMD2<Double>?
+    private var sign = 0.0  // > 0: forward is along `axis`
+    private var early = SIMD2<Double>()  // forward, from departures and braking
+    // stops
+    private var inStop = false, doorOpen = false, doorOpenS = 0
+    private var sinceStop = 999, burstS = 0, burstRun = 0
+    private var fastSinceStop = false, seenFirstStop = false
+    private(set) var chimeStops = 0
+    private var stopSum = SIMD3<Double>(), stopCount = 0  // the calm readings of this stop
+    private var recent: [SIMD3<Double>] = []  // the latest calm readings since the last one
+    private var lastStop: (g: SIMD3<Double>, t: Int)?
+    private var legTurn = 0.0
+    private var drift = SIMD3<Double>()  // g per second, stop to stop, of a held phone
+    private var vImu = 0.0  // the readings' sum since the last stop, m/s
+
+    /// The latest step: its reading on the basis, m/s^2, about the gravity believed, ...
     private(set) var y = SIMD2<Double>()
+    /// ... along the heading, ...
+    private(set) var reading = 0.0
+    /// ... whether the heading and gravity were both known, and whether the train stood at a chime.
+    private(set) var locked = false, isStop = false
+    private var heading: SIMD2<Double>?  // the train's, on the basis; nil: not known
+    /// The heading as a unit vector in the gyro frame, nil while not known.
+    private(set) var uFrame: SIMD3<Double>?
 
     /// dv: the distinct speed changes of a step. first: the first second's reading (g, in
     /// the gyro frame).
-    init(constants: [String: Double], outlier: Double, sdOutlier: Double, dv: [Double], first: SIMD3<Double>) {
+    init(constants: AlongConstants, outlier: Double, sdOutlier: Double, dv: [Double], first: SIMD3<Double>) {
         c = constants
-        g = constants["G"]!
         self.dv = dv
-        dv2 = dv.map { $0 * $0 }
-        let maxDv = constants["MAX_DV"]!
-        realIdx = dv.indices.filter { abs(dv[$0]) <= maxDv }
-        dvReal = realIdx.map { dv[$0] }
-        dv2Real = realIdx.map { dv[$0] * dv[$0] }
-        (eps, sdOut) = (outlier, sdOutlier)
-        dirs = Int(constants["DIRS"]!)
-        let walk = constants["AXIS_WALK"]!, bin = 2 * Double.pi / Double(dirs)
-        mix = walk * walk / (2 * bin * bin)
-        n0 = [Double](repeating: 0, count: dirs)
-        n1 = n0
-        p = [Double](repeating: 1 / Double(dirs), count: dirs)
-        up = first / simd_length(first)
+        realIdx = dv.indices.filter { abs(dv[$0]) <= constants.maxDv }
+        (eps, outVar) = (outlier, sdOutlier * sdOutlier)
+        ring = (0..<constants.ringDirs).map {
+            let a = 2 * Double.pi * Double($0) / Double(constants.ringDirs)
+            return SIMD2(cos(a), sin(a))
+        }
+        gHat = first
+        P = square(constants.zeroStartSd)
+        pLat = P
+        (_, e1, e2) = Self.basis(first, along: nil)
+    }
+
+    /// (up, e1, e2) about `g`: e1 as near `along` as it can be.
+    private static func basis(_ g: SIMD3<Double>, along: SIMD3<Double>?) -> (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>) {
+        let up = g / max(simd_length(g), 1e-12)
+        if let along {
+            let e = along - simd_dot(along, up) * up, l = simd_length(e)
+            if l > 0.1 { return (up, e / l, simd_cross(up, e / l)) }
+        }
         var e = simd_cross(up, SIMD3(1, 0, 0))
         if simd_length(e) < 0.1 { e = simd_cross(up, SIMD3(0, 1, 0)) }
-        e1 = e / simd_length(e)
-        e2 = simd_cross(up, e1)
-        let s = constants["ZERO_START_SD"]!
-        P = simd_double2x2(diagonal: SIMD2(s * s, s * s))
-        directions()
+        e /= simd_length(e)
+        return (up, e, simd_cross(up, e))
     }
 
-    private mutating func directions() {
-        for k in 0..<dirs {
-            let ang = 2 * Double.pi * Double(k) / Double(dirs) + turned
-            n0[k] = cos(ang)
-            n1[k] = sin(ang)
+    private func onBasis(_ v: SIMD3<Double>) -> SIMD2<Double> { SIMD2(simd_dot(v, e1), simd_dot(v, e2)) }
+    private func inFrame(_ v: SIMD2<Double>) -> SIMD3<Double> { v.x * e1 + v.y * e2 }
+
+    /// The heading on the basis (as model/along.py's `u` has it: x while not known).
+    var u: SIMD2<Double> { heading ?? SIMD2(1, 0) }
+
+    /// The track's axis from the vibration alone, either way round, in the gyro frame.
+    var axisFrame: SIMD3<Double>? { axis.map(inFrame) }
+
+    /// Forget the axis and the heading from before boarding; gravity stays.
+    mutating func resetForBoarding() {
+        seenFirstStop = true
+        (nem, nemW, axis, sign, early) = (SIMD2(), 0, nil, 0, SIMD2())
+        (vImu, burstS, burstRun, fastSinceStop, legTurn) = (0, 0, 0, false, 0)
+    }
+
+    /// One step of the model, t -> t + 1, out of second `now` into `next`. seenChime: a door
+    /// chime has been heard by t + 1; v, pMoving: the filter's belief at t; allDv: false when
+    /// the speed changes no train makes have no weight this step (no re-anchor).
+    /// Returns the reading's likelihood under each speed change (any scale), and the
+    /// acceleration across the track (m/s^2) where it can be trusted.
+    mutating func step(_ t: Int, _ now: AlongSecond, _ next: AlongSecond, seenChime: Bool, v: Double,
+                       pMoving: Double, allDv: Bool) -> (factor: [Double], across: Double?) {
+        let accMid = (now.acc + next.acc) * 0.5, turning = max(now.turning, next.turning)
+        let turn = turnBetween(now.liveQ, next.liveQ), phone = now.phone, resting = phone == 0
+        if now.chimed || seenChime, !seenFirstStop { resetForBoarding() }
+
+        // whether the train stands at a door chime, or between the two
+        let sway3 = max(now.sway[0, 0] + now.sway[1, 1] + now.sway[2, 2], 0).squareRoot()
+        let slow = !resting || sway3 < 0.020
+        var stop = false
+        if now.opening, slow {
+            (doorOpen, doorOpenS, stop) = (true, 0, true)
+        } else if now.closing, slow {
+            (doorOpen, doorOpenS, stop) = (false, 0, true)
+        } else if doorOpen, now.closeHeard, slow, pMoving <= 0.35 {
+            (doorOpen, doorOpenS, stop) = (false, 0, true)
+        } else if doorOpen {
+            doorOpenS += 1
+            let stay = resting ? sway3 < 0.015 && doorOpenS < 180 : phone == 1 ? sway3 < 0.045 && doorOpenS < 40 : doorOpenS < 28
+            if stay, pMoving <= 0.35 { stop = true } else { doorOpen = false }
         }
+
+        // 1. turn what is known of the heading along the curve, with a resting phone's gyro
+        var turnU = 0.0
+        if let dq = now.turnedBy, resting, now.phoneBefore == 0 {
+            let then = quatRotate(dq, e1), a = atan2(simd_dot(then, e2), simd_dot(then, e1))
+            if abs(a) < c.crossMaxTurn { turnU = a }
+        }
+        if turnU != 0 {
+            nem = rotated(nem, 2 * turnU)
+            axis = axis.map { rotated($0, turnU) }
+            early = rotated(early, turnU)
+        }
+        let calm = turning < c.calmTurning
+        if !resting, pinned, !stop { gHat += drift }
+
+        // 2. gravity: pinned at a stop; before the first chime, followed on the platform
+        if stop {
+            if !inStop {
+                inStop = true
+                (stopSum, stopCount) = (SIMD3(), 0)
+                if !seenFirstStop { resetForBoarding() }
+                chimeStops += 1
+            }
+            let r = square(resting ? 0.03 : 0.07) + square(c.zeroSdPerRad * turning), k = P / (P + r)
+            if calm {
+                stopSum += now.acc
+                stopCount += 1
+                if stopCount <= 5 {
+                    gHat = stopSum / Double(stopCount)
+                    P = max(r / Double(stopCount), square(0.015))
+                } else {
+                    gHat = 0.8 * gHat + 0.2 * now.acc
+                    P = max((1 - k) * P, square(0.015))
+                }
+                pinned = true
+                legTurn = 0
+                // braking into a stop points forward
+                if stopCount == 3, recent.count >= 5 {
+                    let before = recent.suffix(10).dropLast()
+                    let b = onBasis((before.reduce(SIMD3(), +) / Double(before.count) - gHat) * c.g)
+                    if simd_length(b) > 0.2 {
+                        early = resting && simd_dot(early, b) < 0 ? 2 * b : early + b
+                        if let axis { sign += (resting ? 5 : 3) * simd_dot(b, axis) }
+                    }
+                }
+            } else {
+                gHat += k * (now.acc - gHat)
+                P = max((1 - k) * P, square(0.08))
+            }
+            pLat = P
+            (vImu, sinceStop, burstS, burstRun, fastSinceStop) = (0, 0, 0, 0, false)
+        } else {
+            if inStop {
+                inStop = false
+                if stopCount >= 3 {
+                    let g = stopSum / Double(stopCount)
+                    if let last = lastStop, t - last.t >= 40, legTurn < 4 {
+                        let rate = (g - last.g) / Double(t - last.t)
+                        if simd_length(rate) * c.g < 0.006, !resting { drift = 0.65 * drift + 0.35 * rate }
+                    }
+                    lastStop = (g, t)
+                    legTurn = 0
+                }
+                recent = []
+            }
+            if !seenFirstStop {
+                let r = square(0.22) + square(c.zeroSdPerRad * turning), k = P / (P + r)
+                gHat += k * (now.acc - gHat)
+                P = max((1 - k) * P, square(calm ? 0.14 : 0.18))
+                pLat = P
+            }
+            sinceStop += 1
+            legTurn += turn
+            if calm {
+                recent.append(now.acc)
+                if recent.count > 15 { recent.removeFirst() }
+            }
+        }
+        (_, e1, e2) = Self.basis(gHat, along: e1)
+        let hNow = onBasis((now.acc - gHat) * c.g), h = onBasis((accMid - gHat) * c.g)
+
+        // 3. the axis from the vibration, and which end is forward from pulling away
+        var swaying = false
+        if seenFirstStop, !stop, calm {
+            func onto(_ m: simd_double3x3) -> (xx: Double, xy: Double, yy: Double) {
+                let (a, b) = (m * e1, m * e2)
+                return (simd_dot(e1, a), simd_dot(e1, b), simd_dot(e2, b))
+            }
+            let a = onto(now.sway), w = onto(now.roll), ta = a.xx + a.yy, tw = w.xx + w.yy
+            swaying = max(ta, 0).squareRoot() > (resting ? 0.015 : 0.035)
+            let rolling = resting && max(tw, 0).squareRoot() > 0.0008
+            if swaying || rolling, pMoving > 0.5, v >= 5, sinceStop > 6 {
+                let decay = resting ? 0.996 : 0.985
+                nem *= decay
+                nemW *= decay
+                if swaying, burstS == 0 || burstS > 8 {  // (sway is across the track)
+                    let weight = resting ? 1 : 0.7
+                    nem += weight * SIMD2(-(a.xx - a.yy), -2 * a.xy) / ta
+                    nemW += weight
+                }
+                if rolling {  // (roll is about it)
+                    nem += 0.6 * SIMD2(w.xx - w.yy, 2 * w.xy) / tw
+                    nemW += 0.6
+                }
+            }
+            if nemW > 4, simd_length(nem) / nemW > (axis != nil ? 0.08 : 0.15) {
+                let half = 0.5 * atan2(nem.y, nem.x)
+                var to = SIMD2(cos(half), sin(half))
+                if let axis {
+                    if simd_dot(to, axis) < 0 { to = -to }
+                } else {
+                    if simd_length(early) > 0.3, simd_dot(to, early) < 0 { to = -to }
+                    if simd_length(early) > 0.3 { sign += simd_dot(to, early) }
+                }
+                axis = to
+            }
+            if v >= c.fastV { fastSinceStop = true }
+
+            // accelerating away from a freshly pinned stop: the reading points backwards
+            let sd = P.squareRoot()
+            if pinned, P < square(0.06), legTurn < 0.4, phone <= 1, turning < 0.15, pMoving > 0.10, !fastSinceStop,
+               (1...90).contains(sinceStop), burstS <= 12 {
+                let size = simd_length(hNow)
+                var counts = false
+                if burstS > 0 {
+                    burstS += 1
+                    counts = size > max(0.25, 2.2 * sd)
+                } else if size > max(0.35, 3 * sd) {
+                    burstRun += 1
+                    if burstRun >= 2 { (burstS, counts) = (1, true) }
+                } else {
+                    burstRun = 0
+                }
+                if counts {
+                    let weight = resting ? 1 : 0.6
+                    early -= weight * hNow
+                    if let axis { sign -= weight * simd_dot(hNow, axis) }
+                }
+            }
+        }
+        if !resting, !stop, pMoving > 0.5 {
+            early *= 0.992
+            sign *= 0.998
+        }
+        var earlySize = simd_length(early)
+        if earlySize > 6 {
+            early *= 6 / earlySize
+            earlySize = 6
+        }
+        sign = clamp(sign, 6)
+
+        // 4. the heading: the axis with its sign, and the departures and braking themselves
+        let hasG = pinned || (P < square(0.25) && chimeStops >= 1)
+        heading = nil
+        if let axis, abs(sign) > 0.3 {
+            let signed = sign > 0 ? axis : -axis
+            if earlySize > 0.5, simd_dot(early, signed) > 0 {
+                let blend = nemW * (resting ? 1 : 0.08) * signed + early
+                heading = blend / max(simd_length(blend), 1e-9)
+            } else {
+                heading = signed
+            }
+        } else if earlySize > 0.5 {
+            heading = early / earlySize
+        }
+        let known = heading != nil, u = self.u
+        locked = known && hasG
+        if !(stop && calm) {
+            let walk = square(resting ? c.zeroWalk : c.zeroWalkHeld) + square(c.zeroWalkPerRad * turn)
+            P = min(P + walk, square(c.zeroStartSd))
+            pLat = min(pLat + walk, square(c.zeroStartSd))
+        }
+        let along = -simd_dot(h, u), left = SIMD2(-u.y, u.x), side = simd_dot(h, left)
+        let u3 = inFrame(u)
+        let across: Double? = locked && pLat < square(0.25) ? side : nil
+
+        // 5. gravity across the track, where that is straight
+        if known, !stop, turning < 0.40, abs(turnU) < 0.003 {
+            let k = pLat / (pLat + square(0.32) + square(c.zeroSdPerRad * turning))
+            gHat += k * clamp(side, 0.4) / c.g * inFrame(left)
+            if abs(side) <= 0.4 { pLat = max((1 - k) * pLat, square(0.03)) }
+        }
+        // 6. ... and along it, once the readings add up to a speed no train has
+        if locked, !stop {
+            vImu += along
+            let under = min(vImu + (swaying ? 4 : 8), 0), excess = vImu > 44 ? vImu - 44 : under
+            if excess != 0 {
+                P = max(P, square(0.35))
+                gHat -= clamp(0.015 * excess, 0.08) / c.g * u3
+                vImu -= 0.05 * excess
+            }
+        }
+
+        // 7. how likely the reading is under each speed change
+        let noise = square(c.accelSd) + square(c.accelSdPerRad * turning), iso = 0.5 * (P + pLat)
+        var log1: [Double]  // per speed change (known), or per direction and speed change
+        let use = allDv ? Array(dv.indices) : realIdx
+        let hh = simd_dot(h, h)
+        if locked {
+            let va = noise + P
+            let vc = noise + pLat + square(c.crossRelSd * v * turnU) + square(resting ? 0.08 : 0.25)
+            let lateral = -h.x * u.y + h.y * u.x + c.crossGain * v * turnU
+            let rest = -0.5 * lateral * lateral / vc - 0.5 * log(va * vc)
+            log1 = use.map { -0.5 * square(along - dv[$0]) / va + rest }
+        } else {
+            let variance = noise + iso
+            log1 = []
+            log1.reserveCapacity(ring.count * use.count)
+            for n in ring {
+                let hn = simd_dot(n, h)
+                for d in use { log1.append(-0.5 * (hh - 2 * hn * dv[d] + dv[d] * dv[d]) / variance - log(variance)) }
+            }
+        }
+        let vo = iso + outVar, logOut = -0.5 * hh / vo - log(vo)
+        let top = max(log1.max()!, logOut), out = eps * exp(logOut - top)
+        var factor = [Double](repeating: out, count: dv.count)
+        let share = (1 - eps) / Double(log1.count / use.count)
+        for (i, x) in log1.enumerated() { factor[use[i % use.count]] += share * exp(x - top) }
+
+        (y, reading, isStop) = (h, along, stop)
+        uFrame = known ? u3 : nil
+        return (factor, across)
     }
 
-    /// The mean of the reading's direction for a train speeding up, over the belief.
-    private var mean: SIMD2<Double> {
-        var m = SIMD2<Double>()
-        for k in 0..<dirs { m += p[k] * SIMD2(n0[k], n1[k]) }
-        return m
-    }
-
-    /// The direction believed (on the basis the readings are taken on), and whether it
-    /// counts as known.
-    var u: (u: SIMD2<Double>, known: Bool) {
-        let m = mean, r = simd_length(m)
-        return (-m / max(r, 1e-9), r > c["KNOWN"]!)
-    }
-
-    /// The direction believed as a unit vector in the gyro frame, nil while not known
-    /// (model/along.py, Live.u_frame): what the station layer's compass reads.
-    var uFrame: SIMD3<Double>? {
-        let (u2, known) = u
-        return known ? u2.x * e1 + u2.y * e2 : nil
+    /// Gravity along the track on a fast cruise, after the step (model/along.py,
+    /// update_cruise): where the filter with the acceleration (`alpha`, the belief stepped
+    /// from) and one step of it without (`plain`) are both sure, and the emissions `b` have a
+    /// clear peak near that speed, the reading must be the speed change the rest shows.
+    mutating func cruise(alpha: [Double], plain: [Double], b: [Double], turning: Double, speeds: [Double], standing: Int) {
+        guard !isStop, locked, turning < c.calmTurning, let u3 = uFrame else { return }
+        func sure(_ p: [Double]) -> Double? {
+            var (fast, m, m2) = (0.0, 0.0, 0.0)
+            for k in p.indices {
+                if speeds[k] >= c.fastV { fast += p[k] }
+                m += p[k] * speeds[k]
+                m2 += p[k] * speeds[k] * speeds[k]
+            }
+            return fast >= 0.9 && max(m2 - m * m, 0).squareRoot() <= 2 ? m : nil
+        }
+        guard let v = sure(alpha), let vPlain = sure(plain), abs(vPlain - v) <= c.maxDv else { return }
+        let moving = b[standing...], sorted = moving.sorted(), n = sorted.count
+        guard let peak = sorted.last, peak > 0 else { return }
+        let median = n % 2 == 1 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2
+        guard peak >= 3 * median, abs(speeds[moving.firstIndex(of: peak)!] - v) <= 3 else { return }
+        let error = vPlain - v - reading
+        let k = P / (P + square(0.22) + square(c.zeroSdPerRad * turning))
+        gHat += k * clamp(error, 0.6) / c.g * u3
+        if abs(error) <= 0.6 {
+            P = max((1 - k) * P, square(0.03))
+            pinned = true
+            if P < square(0.25) { vImu = 0.9 * vImu + 0.1 * vPlain }
+        }
     }
 
     /// The belief for showing (AccelDial). attitude: the phone's in the gyro frame at
     /// `time`, seconds into the recording.
     func dial(attitude: Quat, time: Double) -> AccelDial {
-        var out = AccelDial(belief: p, turned: turned, e1: e1, e2: e2, down: up, g: g, reading: y,
-                            zero: SIMD3(P[0, 0], P[1, 0], P[1, 1]), attitude: attitude, time: time)
-        if axis > c["KNOWN"]! {
-            var (a, b) = (0.0, 0.0)
-            for k in 0..<dirs {
-                a += p[k] * (n0[k] * n0[k] - n1[k] * n1[k])
-                b += p[k] * 2 * n0[k] * n1[k]
-            }
-            let half = atan2(b, a) / 2
-            out.axis = SIMD2(cos(half), sin(half))
+        // the basis about gravity as it is now, after the step's own corrections
+        let (up, e1, e2) = Self.basis(gHat, along: self.e1)
+        let n = c.ringDirs
+        // the reading for a train speeding up is backwards
+        let back = heading.map { -$0 } ?? axis
+        var belief = [Double](repeating: back == nil ? 1 / Double(n) : 0, count: n)
+        if heading != nil { belief[0] = 1 } else if axis != nil { (belief[0], belief[n / 2]) = (0.5, 0.5) }
+        var zero = SIMD3(P, 0, P)
+        if let back {  // P along the track, pLat across it
+            zero = SIMD3(P * back.x * back.x + pLat * back.y * back.y, (P - pLat) * back.x * back.y,
+                         P * back.y * back.y + pLat * back.x * back.x)
         }
-        let mu = mean, r = simd_length(mu)
-        if r > c["KNOWN"]! { out.forward = mu / r }
+        return AccelDial(belief: belief, turned: back.map { atan2($0.y, $0.x) } ?? 0, e1: e1, e2: e2, down: up, g: c.g, reading: y,
+                         zero: zero, axis: back, forward: heading.map { -$0 }, attitude: attitude, time: time)
+    }
+}
+
+/// The re-projection at a stop (model/infer.py, _run_pending_reproj): the ride so far, read
+/// again with the heading and gravity as they are known by now.
+enum AlongPrefix {
+    /// The posterior mean of a random walk (steps of variance q[t], from 0 with variance 1)
+    /// given y[t] = it + noise of variance r[t]: Kalman filter, then Rauch-Tung-Striebel.
+    static func smoothWalk(_ y: [Double], _ r: [Double], _ q: [Double]) -> [Double] {
+        let T = y.count
+        var m = [Double](repeating: 0, count: T), p = m, mPred = m, pPred = m
+        var mean = 0.0, variance = 1.0
+        for t in 0..<T {
+            (mPred[t], pPred[t]) = (mean, variance)
+            let k = variance / (variance + r[t])
+            mean += k * (y[t] - mean)
+            variance *= 1 - k
+            (m[t], p[t]) = (mean, variance)
+            variance += q[t]
+        }
+        for t in stride(from: T - 2, through: 0, by: -1) { m[t] += p[t] / pPred[t + 1] * (m[t + 1] - mPred[t + 1]) }
+        return m
+    }
+
+    /// The headings `u` (one per step), the unknown ones filled from the nearest known one,
+    /// first backwards from the first and then forwards, along the curves where the phone
+    /// rests. `s`: the seconds, one more than steps. nil: none is known.
+    static func fill(_ u: [SIMD3<Double>?], _ s: [AlongSecond]) -> [SIMD3<Double>]? {
+        guard let first = u.firstIndex(where: { $0 != nil }) else { return nil }
+        var out = u.map { $0 ?? SIMD3() }
+        func turned(_ q: Quat, _ v: SIMD3<Double>) -> SIMD3<Double> {
+            let r = quatRotate(q, v)
+            return r / max(simd_length(r), 1e-9)
+        }
+        func rests(_ t: Int) -> Bool { s[t].phone == 0 && s[t + 1].phone == 0 }
+        for t in stride(from: first - 1, through: 0, by: -1) {
+            out[t] = rests(t) ? turned(quatConj(s[t + 1].turnedBy!), out[t + 1]) : out[t + 1]
+        }
+        for t in (first + 1)..<max(u.count, first + 1) where u[t] == nil {
+            out[t] = rests(t - 1) ? turned(s[t].turnedBy!, out[t - 1]) : out[t - 1]
+        }
         return out
     }
 
-    /// How well the axis is known, whichever end is the front: the resultant length of
-    /// the belief over twice the angle.
-    private var axis: Double {
-        var a = 0.0, b = 0.0
-        for k in 0..<dirs {
-            a += p[k] * (n0[k] * n0[k] - n1[k] * n1[k])
-            b += p[k] * 2 * n0[k] * n1[k]
-        }
-        return hypot(a, b)
+    struct Smoothed {
+        var a: [Double], sd: [Double]  // per step: the acceleration along the track, and how good it is
+        var u: [SIMD3<Double>]  // the headings, the right way round
+        var across: [Double]
     }
 
-    /// Give up this share of what is believed of u.
-    mutating func forget(_ share: Double) {
-        let s = min(max(share, 0), 1)
-        for k in 0..<dirs { p[k] = (1 - s) * p[k] + s / Double(dirs) }
-    }
+    /// model/along.py, smooth_along on a prefix. s, isStop, v, vSd, pMoving (v >= 3 m/s): per
+    /// second; u: per step, one fewer. flipBelow: the headings are turned round if the
+    /// readings and the believed speed changes agree by less than this.
+    static func smooth(_ c: AlongConstants, _ s: [AlongSecond], isStop: [Bool], u: [SIMD3<Double>],
+                       v: [Double], vSd: [Double], pMoving: [Double], flipBelow: Double) -> Smoothed {
+        let L = s.count, M = u.count
+        let calmStop = (0..<L).map { isStop[$0] && s[$0].turning < c.calmTurning && s[$0].liveOK }
+        let few = calmStop.filter { $0 }.count < 2
+        let turning = (0..<M).map { max(s[$0].turning, s[$0 + 1].turning) }
+        let turn = (0..<M).map { turnBetween(s[$0].liveQ, s[$0 + 1].liveQ) }
 
-    /// inv(P + v I) and log det(P + v I).
-    private func inverse(_ v: Double) -> (inv: simd_double2x2, logDet: Double) {
-        let a = P[0, 0] + v, b = P[1, 0], d = P[1, 1] + v
-        let det = a * d - b * b
-        return (simd_double2x2(rows: [SIMD2(d / det, -b / det), SIMD2(-b / det, a / det)]), log(det))
-    }
-
-    /// What a reading says of each direction and speed change: log N(y_k - dv n_k; 0,
-    /// P + v I + cross a_k a_k') up to a constant, [direction * D + speed change], y_k the
-    /// reading less that direction's own sideways acceleration and a_k = (-n1, n0) across
-    /// it; with what the zero's update needs, per direction.
-    private func logGauss(_ v: Double, _ yk: [SIMD2<Double>], _ dv: [Double], _ dv2: [Double], cross: Double)
-        -> (log: [Double], inv: [simd_double2x2], ny: [Double], nn: [Double]) {
-        let D = dv.count
-        var out = [Double](repeating: 0, count: dirs * D)
-        var inv = [simd_double2x2](repeating: simd_double2x2(), count: dirs)
-        var ny = [Double](repeating: 0, count: dirs), nn = ny
-        for k in 0..<dirs {
-            let (c0, c1) = (n0[k], n1[k])
-            let a = P[0, 0] + v + cross * c1 * c1, b = P[1, 0] - cross * c0 * c1, d = P[1, 1] + v + cross * c0 * c0
-            let det = a * d - b * b, half = 0.5 * log(det)
-            let (i00, i01, i11) = (d / det, -b / det, a / det)
-            inv[k] = simd_double2x2(rows: [SIMD2(i00, i01), SIMD2(i01, i11)])
-            let y = yk[k], iy = SIMD2(i00 * y.x + i01 * y.y, i01 * y.x + i11 * y.y)
-            let yiy = simd_dot(y, iy)
-            ny[k] = c0 * iy.x + c1 * iy.y
-            nn[k] = i00 * c0 * c0 + 2 * i01 * c0 * c1 + i11 * c1 * c1
-            for i in 0..<D { out[k * D + i] = -0.5 * (yiy - 2 * ny[k] * dv[i] + nn[k] * dv2[i]) - half }
+        // gravity: a random walk pinned at the stops
+        let rG = (0..<L).map { t -> Double in
+            if few { return isStop[t] && s[t].liveOK ? square(0.07 / c.g) + square(c.zeroSdPerRad * s[t].turning / c.g) : 1e6 }
+            return calmStop[t] ? square(0.03 / c.g) + square(0.2 * s[t].turning / c.g) : 1e6
         }
-        return (out, inv, ny, nn)
-    }
+        let qG = (0..<L).map { square(c.zeroWalk / c.g) + square(c.zeroWalkPerRad * ($0 < M ? turn[$0] : 0) / c.g) }
+        let g = (0..<3).map { axis in smoothWalk(s.map { $0.acc[axis] }, rG, qG) }
+        let h = (0..<M).map { ((s[$0].acc + s[$0 + 1].acc) * 0.5 - SIMD3(g[0][$0], g[1][$0], g[2][$0])) * c.g }
 
-    private func logGaussZero(_ v: Double, _ y: SIMD2<Double>) -> (log: Double, inv: simd_double2x2) {
-        let (inv, logDet) = inverse(v)
-        return (-0.5 * simd_dot(y, inv * y) - 0.5 * logDet, inv)
-    }
-
-    /// One step of the model, t -> t + 1. acc: the reading (g), averaged over the two
-    /// seconds; turning: the larger of their turning rates (rad/s rms); turn: the net angle
-    /// the phone turned by (rad); v: the speed believed at t; w: how likely each speed
-    /// change of a moving train is from everything but this reading; wStill: how likely
-    /// that the train stands through the step with its doors open; wNone: that nothing is
-    /// known of the speed change. dq: with the phone resting, how its attitude in the frame
-    /// turned over the step; nil otherwise. allDv: false when the speed changes no train
-    /// makes have no weight this step (no re-anchor).
-    /// Returns the reading's likelihood under each speed change (any scale).
-    mutating func step(acc: SIMD3<Double>, turning: Double, turn: Double, v: Double, w: [Double], wStill: Double,
-                       wNone: Double, dq: Quat?, allDv: Bool) -> [Double] {
-        let y = SIMD2(g * simd_dot(acc, e1), g * simd_dot(acc, e2))
-        self.y = y
-        // the curve: with a resting phone, turn u with the phone's attitude in the frame, and
-        // take out of the reading, per direction, the sideways acceleration that would go with
-        // it, CROSS_GAIN x v x w (otherwise u follows curves only through its random walk)
-        var turnU = 0.0
-        if let dq {
-            let then = quatRotate(dq, e1)
-            let tu = atan2(simd_dot(then, e2), simd_dot(then, e1))
-            if abs(tu) < c["CROSS_MAX_TURN"]! { turnU = tu }
-        }
-        let lateral = c["CROSS_GAIN"]! * v * turnU, crossSd = c["CROSS_REL_SD"]! * v * turnU
-        let cross = crossSd * crossSd
-        let yk = (0..<dirs).map { y - lateral * SIMD2(-n1[$0], n0[$0]) }
-
-        let (dvUse, dv2Use) = allDv ? (dv, dv2) : (dvReal, dv2Real)
-        let D = dvUse.count
-        let sd = c["ACCEL_SD"]!, perRad = c["ACCEL_SD_PER_RAD_S"]!, zeroPerRad = c["ZERO_SD_PER_RAD_S"]!, zeroDv = c["ZERO_DV_SD"]!
-        let logl = logGauss(sd * sd + (perRad * turning) * (perRad * turning), yk, dvUse, dv2Use, cross: cross).log
-        let logo = logGaussZero(sdOut * sdOut, y).log
-        var top = max(logl.max()!, logo)
-        let lo = exp(logo - top)
-        var fUse = [Double](repeating: 0, count: D)
-        for k in 0..<dirs where p[k] > 0 {
-            for d in 0..<D { fUse[d] += p[k] * exp(logl[k * D + d] - top) }
-        }
-        for d in 0..<D { fUse[d] = (1 - eps) * fUse[d] + eps * lo }
-        var factor = fUse
-        if !allDv {
-            factor = [Double](repeating: eps * lo, count: dv.count)
-            for (i, d) in realIdx.enumerated() { factor[d] = fUse[i] }
+        // which way round
+        var u = u
+        var a = (0..<M).map { -simd_dot(h[$0], u[$0]) }
+        let dv = (0..<M).map { v[$0 + 1] - v[$0] }
+        let usable = (0..<M).map { !isStop[$0] && turning[$0] < c.calmTurning && abs(dv[$0]) <= c.maxDv && s[$0].liveOK }
+        let telling = (0..<M).filter { usable[$0] && pMoving[$0] > 0.7 }
+        if !telling.isEmpty, telling.reduce(0, { $0 + a[$1] * dv[$1] }) < flipBelow {
+            u = u.map { -$0 }
+            a = a.map { -$0 }
         }
 
-        // for u and b the reading is taken as looser than that: the model's speed changes
-        // of one second are themselves rough
-        let varC = sd * sd + (zeroPerRad * turning) * (zeroPerRad * turning) + zeroDv * zeroDv
-        let (logc, inv, ny, nn) = logGauss(varC, yk, dvUse, dv2Use, cross: cross)
-        // ... except for a train that stands with its doors open: no speed change, exactly,
-        // so the reading is the zero. This is what pins the zero at every stop
-        let (logs, invS) = logGaussZero(sd * sd + (zeroPerRad * turning) * (zeroPerRad * turning), y)
-        var logcMax = logc.max()!
-        if !allDv, (0..<dirs).contains(where: { abs(ny[$0] / nn[$0]) > c["MAX_DV"]! }) {
-            // a speed change no train makes would fit best: keep wNone on the scale of the whole grid
-            logcMax = logGauss(varC, yk, dv, dv2, cross: cross).log.max()!
+        // what is left of gravity along the track, and across it
+        let sure = (0..<M).map { usable[$0] && pMoving[$0] > 0.85 && pMoving[$0 + 1] > 0.85 && vSd[$0] < 2 && vSd[$0 + 1] < 2 }
+        let q = turn.map { square(c.zeroWalk) + square(c.zeroWalkPerRad * $0) }
+        let loose = turning.map { square(0.25) + square(c.zeroSdPerRad * $0) }
+        let rest = smoothWalk((0..<M).map { !calmStop[$0] && sure[$0] ? a[$0] - dv[$0] : 0 },
+                              (0..<M).map { calmStop[$0] ? square(0.03) : sure[$0] ? loose[$0] : 1e6 }, q)
+        let side = (0..<M).map { t -> Double in
+            let up = SIMD3(g[0][t], g[1][t], g[2][t])
+            return simd_dot(h[t], simd_cross(up / max(simd_length(up), 1e-9), u[t]))
         }
-        top = max(logcMax, logo, logs)
-        var joint = [Double](repeating: 0, count: dirs * D)
-        var total = 0.0, wSum = 0.0
-        for x in w { wSum += x }
-        for k in 0..<dirs {
-            for d in 0..<D {
-                let x = (1 - eps) * p[k] * (allDv ? w[d] : w[realIdx[d]]) * exp(logc[k * D + d] - top)
-                joint[k * D + d] = x
-                total += x
-            }
-        }
-        var still = (1 - eps) * wStill * exp(logs - top)
-        var out = eps * exp(logo - top) * (wSum + wStill)
-        var stood = 0.0  // P(the train stood through the step with its doors open)
-        let Z = total + still + out + wNone  // (nothing known: fits as well as the best)
-        if Z.isFinite, Z > 0 {
-            still /= Z
-            stood = still
-            out /= Z
-            // a speed change no train makes says nothing of u or b
-            var w0 = [Double](repeating: 0, count: dirs), w1 = w0, w2 = w0
-            var rSum = 0.0
-            for k in 0..<dirs {
-                if allDv {
-                    for d in realIdx {
-                        let x = joint[k * D + d] / Z
-                        w0[k] += x; w1[k] += x * dv[d]; w2[k] += x * dv2[d]
-                    }
-                } else {
-                    for d in 0..<D {
-                        let x = joint[k * D + d] / Z
-                        w0[k] += x; w1[k] += x * dvReal[d]; w2[k] += x * dv2Real[d]
-                    }
-                }
-                rSum += w0[k]
-            }
-            let rest = 1 - rSum
-            var pSum = 0.0
-            for k in 0..<dirs { p[k] = w0[k] + p[k] * rest; pSum += p[k] }
-            for k in 0..<dirs { p[k] /= pSum }
-            forget(c["AXIS_RESET"]! * out)
-            // the zero: each (direction, speed change)'s Kalman update, weighed, as one Gaussian
-            let Ks = P * invS
-            let ksY = Ks * y
-            var shift = still * ksY
-            var second = still * outer(ksY, ksY)
-            var gained = still * Ks  // the Kalman gains, weighed
-            for k in 0..<dirs {
-                let K = P * inv[k], nk = SIMD2(n0[k], n1[k]), y = yk[k]
-                shift += K * (w0[k] * y - w1[k] * nk)
-                let yn = outer(y, nk)
-                let ee = w0[k] * outer(y, y) - w1[k] * (yn + yn.transpose) + w2[k] * outer(nk, nk)
-                second += K * ee * K.transpose
-                gained += w0[k] * K
-            }
-            var next = P - gained * P + second - outer(shift, shift)
-            next = 0.5 * (next + next.transpose)
-            P = next
-            // ... kept by tilting the vertical, and carrying the basis along
-            let tilted = up + (shift.x * e1 + shift.y * e2) / g
-            up = tilted / simd_length(tilted)
-            let flat = e1 - simd_dot(e1, up) * up
-            e1 = flat / simd_length(flat)
-            e2 = simd_cross(up, e1)
-        }
-        let zw = c["ZERO_WALK"]!, zwr = c["ZERO_WALK_PER_RAD"]! * turn
-        let walk = zw * zw + zwr * zwr
-        P = P + simd_double2x2(diagonal: SIMD2(walk, walk))
-        // (u can't turn while the train stands)
-        let moving = 1 - stood, mix = self.mix * moving
-        var q = p
-        for k in 0..<dirs { q[k] = (1 - 2 * mix) * p[k] + mix * (p[(k + dirs - 1) % dirs] + p[(k + 1) % dirs]) }
-        let forget = c["SIGN_FORGET"]! * moving
-        for k in 0..<dirs { p[k] = (1 - forget) * q[k] + forget * q[(k + dirs / 2) % dirs] }
-        if turnU != 0 {
-            turned += turnU
-            directions()
-        }
-        return factor
-    }
-
-    private func outer(_ a: SIMD2<Double>, _ b: SIMD2<Double>) -> simd_double2x2 {
-        simd_double2x2(rows: [a.x * b, a.y * b])
+        let sideRest = smoothWalk(side, (0..<M).map { calmStop[$0] ? square(0.03) : loose[$0] }, q)
+        return Smoothed(a: zip(a, rest).map { $0 - $1 }, sd: turning.map { hypot(c.accelSd, c.accelSdPerRad * $0) },
+                        u: u, across: zip(side, sideRest).map { $0 - $1 })
     }
 }

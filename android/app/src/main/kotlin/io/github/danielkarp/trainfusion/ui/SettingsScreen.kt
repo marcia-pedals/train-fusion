@@ -61,6 +61,7 @@ import io.github.danielkarp.trainfusion.core.backend.ApiError
 import io.github.danielkarp.trainfusion.core.recording.KeepRecordings
 import io.github.danielkarp.trainfusion.platform.BackendConfig
 import io.github.danielkarp.trainfusion.recording.MotionCapture
+import io.github.danielkarp.trainfusion.recording.Recorder
 import io.github.danielkarp.trainfusion.store.Account
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -146,6 +147,7 @@ fun SettingsScreen(app: TrainFusionApp, openAccount: Boolean = false) {
                 FormButtonRow("Privacy policy") { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
             }
         }
+        FormSection(null) { FormValueRow("Version", Recorder.appVersion) }
     }
 
     info?.let { SharingInfoSheet(it) { info = null } }

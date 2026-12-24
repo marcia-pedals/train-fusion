@@ -352,16 +352,6 @@ private struct StationBar: View {
     }
 }
 
-/// The names that don't fit on a small screen, shortened.
-func stationShortName(_ name: String) -> String {
-    [
-        "San Francisco 4th & King Street": "San Francisco",
-        "South San Francisco": "South SF",
-        "California Avenue": "California Ave",
-        "San Jose Diridon": "San Jose",
-    ][name] ?? name
-}
-
 /// The stops, in order: those so far, then, once the trip is known, the stops still to come
 /// on its schedule. Like the position card, the stops so far are counted ("Stop 1", "Stop
 /// 2", ...) until the station is fairly sure, then named, each marked "?" until it is

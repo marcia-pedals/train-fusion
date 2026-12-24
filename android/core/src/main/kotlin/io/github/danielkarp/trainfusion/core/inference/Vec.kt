@@ -82,6 +82,7 @@ data class Quat(val x: Double, val y: Double, val z: Double, val w: Double) {
 /** A value as the pipeline's float32 arrays hold it. */
 fun single(x: Double): Double = x.toFloat().toDouble()
 fun single(v: Vec3) = Vec3(single(v.x), single(v.y), single(v.z))
+fun single(m: Mat3) = Mat3(DoubleArray(9) { single(m.m[it]) })
 fun single(q: Quat) = Quat(single(q.x), single(q.y), single(q.z), single(q.w))
 
 /** The angle (rad) between two attitudes: the net turn from one to the other (model/along.py, turned). */

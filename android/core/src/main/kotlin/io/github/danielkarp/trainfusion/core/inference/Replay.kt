@@ -483,6 +483,7 @@ class ReplayDump(folder: File, id: String) : Closeable {
             put("acc_mean", nums(f.accMean.x, f.accMean.y, f.accMean.z))
             put("acc_live", nums(f.accLive.x, f.accLive.y, f.accLive.z))
             put("live_q", nums(f.liveQ.x, f.liveQ.y, f.liveQ.z, f.liveQ.w))
+            put("sway_cov", entries(f.swayCov)); put("roll_cov", entries(f.rollCov))
             put("tone_spec", picks(f.toneSpec, 150, 300, 475, 700))
             // the settled belief (all measurements of its second) is for an earlier second
             // than the rest of the line; so are the accelerometer spectrum and the tracker's belief
@@ -526,6 +527,8 @@ class ReplayDump(folder: File, id: String) : Closeable {
         out.close(); tone.close(); accel.close()
     }
 
+    /** xx, yy, zz, xy, xz, yz. */
+    private fun entries(m: Mat3) = nums(doubleArrayOf(m.m[0], m.m[4], m.m[8], m.m[1], m.m[2], m.m[5]))
     private fun nums(a: DoubleArray) = buildJsonArray { a.forEach { add(JsonPrimitive(it)) } }
     private fun nums(x: Double, y: Double) = nums(doubleArrayOf(x, y))
     private fun nums(x: Double, y: Double, z: Double) = nums(doubleArrayOf(x, y, z))

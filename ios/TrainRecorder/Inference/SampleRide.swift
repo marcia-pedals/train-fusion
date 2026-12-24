@@ -16,9 +16,10 @@ import simd
 ///  - audio: a noise floor, rolling rumble that grows with speed, the traction motor's tone
 ///    (two partials proportional to speed) and the door chimes (their partials);
 ///  - accelerometer: gravity, the along-track acceleration and some of the centripetal one
-///    in a phone lying flat at an angle to the track, wheel-rotation lines and vibration
-///    that grow with speed;
-///  - gyro: the train's turning (speed x the track's curvature) plus noise and bias;
+///    in a phone lying flat at an angle to the track, the carbody's sway across the track,
+///    wheel-rotation lines and vibration that grow with speed;
+///  - gyro: the train's turning (speed x the track's curvature) and the carbody's roll about
+///    the track, plus noise and bias;
 ///  - iOS's device motion: the same turning without the bias, and an attitude that
 ///    points along the track's heading, the compass calibrated.
 /// Same seed, same ride: replaying it from the start gives the same data.
@@ -72,6 +73,7 @@ final class SampleRide: ReplaySource {
     private var rumbleFilter = Biquad.bandpass(f0: 40, q: 0.9, fs: 16000)
     private var tonePhase = [0.0, 0.0]
     private var wheelPhase = [0.0, 0.0, 0.0, 0.0]
+    private var swayFilter = Biquad.bandpass(f0: 1, q: 2, fs: 100), rollFilter = Biquad.bandpass(f0: 2, q: 2, fs: 100)
     private let rumbleGain: Double  // output rms of the rumble filter for unit white noise
 
     init(model: Model) {
@@ -121,6 +123,7 @@ final class SampleRide: ReplaySource {
         rumbleFilter = Biquad.bandpass(f0: 40, q: 0.9, fs: 16000)
         tonePhase = [0, 0]
         wheelPhase = [0, 0, 0, 0]
+        (swayFilter, rollFilter) = (Biquad.bandpass(f0: 1, q: 2, fs: 100), Biquad.bandpass(f0: 2, q: 2, fs: 100))
     }
 
     /// The speed limit at map position x (m): the line's, a curve's (the sharpest within
@@ -283,14 +286,18 @@ final class SampleRide: ReplaySource {
                     bump += wheelAmp[i] * vib * sin(wheelPhase[i])
                 }
             }
+            // the carbody on its springs: up to 0.06 m/s^2 rms across the track near 1 Hz,
+            // and 0.004 rad/s about it near 2 Hz
+            let sway = 0.06 * tanh(m.v / 10) * swayFilter.step(rng.gaussian()) / swayFilter.noiseGain
+            let roll = 0.004 * tanh(m.v / 20) * rollFilter.step(rng.gaussian()) / rollFilter.noiseGain
             // specific force (m/s^2): the train's acceleration, a third of the centripetal
-            // (the rest is taken by the track's cant), and gravity's reaction; iOS reports
-            // its negative in g
-            let force = m.a * forward + 0.3 * m.v * m.v * curvature * left + 9.81 * up
+            // (the rest is taken by the track's cant), the sway, and gravity's reaction; iOS
+            // reports its negative in g
+            let force = m.a * forward + (0.3 * m.v * m.v * curvature + sway) * left + 9.81 * up
             var acc = -force / 9.81
             acc += SIMD3(0.002 * rng.gaussian(), 0.002 * rng.gaussian(), bump)
             f.addAccel(t, acc)
-            let turning = m.v * curvature * up + SIMD3(rng.gaussian(), rng.gaussian(), rng.gaussian()) * 0.0049
+            let turning = m.v * curvature * up + roll * forward + SIMD3(rng.gaussian(), rng.gaussian(), rng.gaussian()) * 0.0049
             f.addGyro(t, turning + gyroBias)
             // phone -> world (x magnetic north, y west, z up): the train's forward, in the
             // phone's axes, points along the track's heading, east of magnetic north by
@@ -367,6 +374,9 @@ private struct Random {
 private struct Biquad {
     let b0, b1, b2, a1, a2: Double
     var z1 = 0.0, z2 = 0.0
+
+    /// A `bandpass`'s output rms for unit white noise.
+    var noiseGain: Double { b0.squareRoot() }
 
     /// Band-pass with 0 dB peak gain.
     static func bandpass(f0: Double, q: Double, fs: Double) -> Biquad {

@@ -45,6 +45,8 @@ struct Model: Decodable {
         let accel: LineDSP
         let rumble_sos: [[Double]]
         let vib_sos: [[Double]]
+        let gyro_sos: [[Double]]  // the low-pass before the gyro's level
+        let sway_sos: [[Double]]; let roll_sos: [[Double]]  // the carbody's vibration, in the gyro frame
     }
     /// One track of one section of the line. Positions on it are metres into the section
     /// along this track, increasing southwards; not comparable with another track's.
@@ -88,6 +90,7 @@ struct Model: Decodable {
     let rumble_live: [String: Double]  // model/emissions.py's RUMBLE_LIVE_*
     let accel: Accel
     let along: [String: Double]  // model/along.py's constants
+    let reproject_min_t: Int  // no re-projection at a stop before this second (model/infer.py)
     let motion: [String: Double]  // features/motion.py's and frames.py's
     let phone: Phone
     let dsp: DSP

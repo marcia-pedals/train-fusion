@@ -347,8 +347,9 @@ written so the Python pipeline reads them unchanged:
   and "current P(moving)" lines (the belief shown, before the wheel lines of the latest
   seconds are in) can read DIFFERENT: replay feeds each second's audio and IMU together, so
   both apps have their latest 2 seconds unsettled where the pipeline's `v_now` assumes 3
-  (`WHEEL_LAG`). The iOS app's replay is the same. With `infer.WHEEL_LAG = 2` they agree to
-  rounding.
+  (`WHEEL_LAG`). On the made-up ride so can the leg distances and P(station), a little: each
+  stop reads the ride so far again from the belief as it is then. The iOS app's replay is the
+  same. With `infer.WHEEL_LAG = 2` they agree to rounding on the app's own features.
 - On real recordings, on a laptop (the Android `bin/ios-replay-cli`):
   `./gradlew :core:replay --args="[-causal | -exact] <recording dir | sample> <out>"` writes
   the same dump as the app's replay (`<out>/<id>.jsonl`, `.tone.f32`, `.accel.f32`), then
