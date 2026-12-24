@@ -89,6 +89,7 @@ import androidx.compose.ui.unit.sp
 import io.github.danielkarp.trainfusion.core.inference.AccelDial
 import io.github.danielkarp.trainfusion.core.inference.Belief
 import io.github.danielkarp.trainfusion.core.inference.LiveDial
+import io.github.danielkarp.trainfusion.core.inference.Track
 import io.github.danielkarp.trainfusion.core.inference.Replay
 import io.github.danielkarp.trainfusion.core.inference.StopPattern
 import io.github.danielkarp.trainfusion.core.inference.Vec2
@@ -112,14 +113,14 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** The tabs under the status card. */
-enum class BeliefTab(val title: String) { TRIP("Trip"), SENSORS("Sensors"), BELIEF("Belief"), TRAIN("Train") }
+enum class BeliefTab(val title: String) { TRIP("Trip"), SENSORS("Sensors"), BELIEF("Belief"), LABEL("Labels") }
 
 /**
  * What the model believes, for someone glancing at their phone on a train: what the train is
  * doing, and under it tabs: the trip (where the train is, and where it has stopped), the
  * sensors (what they measure), the localiser's belief (where the train last stopped, and
- * which stop pattern it runs, as probabilities) and, while recording, the train (the car typed
- * in, with a way to change it) (ios/TrainRecorder/BeliefView.swift).
+ * which stop pattern it runs, as probabilities) and the labels (what the rider says about the
+ * ride: LabelTab.kt) (ios/TrainRecorder/BeliefView.swift).
  *
  * Fills the height it is given: what doesn't fit scrolls, in the Trip tab only the stops,
  * the rest of the screen staying put.
@@ -127,8 +128,9 @@ enum class BeliefTab(val title: String) { TRIP("Trip"), SENSORS("Sensors"), BELI
  * `dial`: the acceleration dial between beliefs; `initialTab`: for screenshots.
  * `rawSpectra`: the Sensors tab's spectra as measured rather than as the combs read them
  * (Settings keeps it; `onRawSpectra` changes it, and without it the view keeps its own).
- * `ride`, `onEditRide`: the car typed in, and how to change it: the Train tab, shown only with
- * onEditRide. `tripOverride`, `onSetTrip`: the trip typed in over the inferred one, and how to
+ * `ride`, `wheelTimes` (seconds into the recording), `labelling`: the Labels tab's, the car typed
+ * in and the marked wheel times, and how to change them (null: a playback, where they're only
+ * shown). `track`: a playback's, from the whole ride (a recording's is the belief's). `tripOverride`, `onSetTrip`: the trip typed in over the inferred one, and how to
  * change it (the trip sheet).
  */
 @Composable
@@ -144,7 +146,9 @@ fun BeliefView(
     onRawSpectra: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
     ride: RideInfo? = null,
-    onEditRide: (() -> Unit)? = null,
+    wheelTimes: List<Double> = emptyList(),
+    track: Track? = null,
+    labelling: Labelling? = null,
     tripOverride: Int? = null,
     onSetTrip: ((Int?) -> Unit)? = null,
     editingTrip: Boolean = false,  // (the trip sheet open, for screenshots)
@@ -158,7 +162,7 @@ fun BeliefView(
         if (message != null) Text(message, style = MaterialTheme.typography.bodySmall, color = Palette.red)
         StatusCard(b, if (belief == null) waiting else null, units)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            val all = BeliefTab.entries.filter { it != BeliefTab.TRAIN || onEditRide != null }
+            val all = BeliefTab.entries
             all.forEachIndexed { i, t ->
                 SegmentedButton(selected = tab == t, onClick = { tab = t }, shape = SegmentedButtonDefaults.itemShape(i, all.size), icon = {}) {
                     Text(t.title, maxLines = 1, fontSize = 13.sp)
@@ -185,29 +189,8 @@ fun BeliefView(
                 LocaliserCard(b)
                 PatternsCard(b)
             }
-            BeliefTab.TRAIN -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TrainCard(ride, onEdit = onEditRide ?: {})
-                Card {
-                    Text("We can probably measure some interesting stuff about the train and show it here, but I haven't implemented that yet.",
-                        color = Palette.secondary, modifier = Modifier.padding(8.dp))
-                }
-            }
+            BeliefTab.LABEL -> LabelTab(start, ride, wheelTimes, if (labelling == null) track else b.track, labelling, Modifier.weight(1f))
         }
-    }
-}
-
-/** The car typed in and where in it, on one line, and Edit (the sheet that asked for it). */
-@Composable
-private fun TrainCard(ride: RideInfo?, onEdit: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        val car = ride?.car
-        if (car != null) {
-            Text(listOfNotNull(car.toString(), ride.position.takeIf { it != RideInfo.Position.UNSPECIFIED }?.raw?.replaceFirstChar { it.uppercase() },
-                ride.end.label).joinToString(" · "), style = Mono, modifier = Modifier.weight(1f))
-        } else {
-            Text("No car entered", color = Palette.secondary, modifier = Modifier.weight(1f))
-        }
-        TextButton(onClick = onEdit) { Text(if (car == null) "Enter" else "Edit") }
     }
 }
 

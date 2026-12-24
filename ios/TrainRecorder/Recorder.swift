@@ -66,6 +66,9 @@ final class Recorder {
     }
 
     private(set) var activeID: String?
+    private var startingID: String?  // while it starts: its directory is there already
+    /// The recording in progress or being started, which isn't a ride yet.
+    var currentID: String? { activeID ?? startingID }
     private(set) var startedAt: Date?
     private(set) var live = Live()
     private(set) var busy = false  // starting or stopping
@@ -78,6 +81,9 @@ final class Recorder {
     /// Car (and where in it) of the recording in progress (or, typed in before starting,
     /// of the next one). Set with `setRide`.
     private(set) var ride: RideInfo?
+    /// When the rider marked the wheels starting or stopping (the Labels tab), uptime seconds,
+    /// in order. Saved in meta.json at every change.
+    private(set) var wheelTimes: [Double] = []
     /// What the model believes about the recording in progress (Inference/).
     let inference = InferenceStore()
 
@@ -104,7 +110,7 @@ final class Recorder {
     func start() async {
         guard !isRecording, !busy else { return }
         (busy, starting) = (true, true)
-        defer { (busy, starting) = (false, false) }
+        defer { (busy, starting, startingID) = (false, false, nil) }
         error = nil
         microphoneDenied = !(await AVAudioApplication.requestRecordPermission())
         guard !microphoneDenied else { return }
@@ -113,6 +119,7 @@ final class Recorder {
         let now = Clock.now()
         let id = RecordingID.make(Date(timeIntervalSince1970: now.unix))
         let dir = RideStore.root.appendingPathComponent(id)
+        startingID = id
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             RideStore.root.excludeFromBackup()
@@ -144,6 +151,7 @@ final class Recorder {
         startedAt = Date(timeIntervalSince1970: now.unix)
         activeID = id
         live = Live()
+        wheelTimes = []
         writeMeta(ended: nil)  // so a recording that never gets stopped is still described
 
         poll = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -160,6 +168,24 @@ final class Recorder {
     func setRide(_ ride: RideInfo?) {
         self.ride = ride?.orNil
         writeMeta(ended: nil)  // nothing happens if no recording is in progress yet
+    }
+
+    /// The wheels started or stopped at `uptime`.
+    func markWheel(_ uptime: Double) {
+        guard isRecording else { return }
+        wheelTimes.append(uptime)
+        wheelTimes.sort()
+        writeMeta(ended: nil)
+    }
+
+    /// wheelTimes in seconds into the recording.
+    var wheelSeconds: [Double] { wheelTimes.map { $0 - started.uptime } }
+
+    /// Forgets wheelTimes[index].
+    func deleteWheel(at index: Int) {
+        guard isRecording, wheelTimes.indices.contains(index) else { return }
+        wheelTimes.remove(at: index)
+        writeMeta(ended: nil)
     }
 
     func stop() async {
@@ -192,6 +218,7 @@ final class Recorder {
         activeID = nil
         startedAt = nil
         ride = nil  // the next recording is another train
+        wheelTimes = []
     }
 
     private func refreshLive() {
@@ -275,8 +302,9 @@ final class Recorder {
             "ntp_server": NTP.server,
             "audio": audio?.meta ?? [:],
             "motion": motion?.meta ?? [:],
-            // typed in by the rider; null if they didn't
             "inferred": ended == nil ? NSNull() : inferred(final),
+            "wheel_start_stop_uptime_s": wheelTimes,
+            // typed in by the rider; null if they didn't
             "ride": ride.map {
                 ["trip_number": $0.trip ?? NSNull(), "car_number": $0.car ?? NSNull(), "car_position": $0.position.rawValue,
                  "car_end": $0.end.rawValue] as [String: Any]

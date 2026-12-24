@@ -57,6 +57,7 @@ class BackendClientTest {
             train = Ride.Train(123, 312, "upper", "north"), direction = "southbound", stationConfidence = 0.976,
             stops = listOf(Ride.Stop("Example", 1100.0, 1150.0, 1101.5, 1148.25, 1140.0), Ride.Stop(null, 1500.0)),
             trajectory = Ride.Trajectory(1000.123, 2.0, listOf(0.0, 4.214, 18.75), listOf(0.0, 21.4, null)),
+            wheelStartStop = listOf(1099.1234, 1150.5),
         )
         api.call("PUT", "v1/measurements/${ride.id}", ride.apiBody(), Api.Auth.IF_SIGNED_IN, device = true)
         api.call("PUT", "v1/measurements/${ride.id}", ride.apiBody(), Api.Auth.IF_SIGNED_IN, device = true)  // replaced
@@ -69,6 +70,7 @@ class BackendClientTest {
         assertEquals(listOf(0.0, 4.21, 18.75), back.trajectory!!.speedMps)
         assertEquals(listOf(0.0, 21.4, null), back.trajectory!!.positionM)
         assertEquals(1000.12, back.started!!, 0.0)
+        assertEquals(listOf(1099.123, 1150.5), back.wheelStartStop)
         assertEquals(ride.modelHash, back.modelHash)
 
         // its sufficient statistics, then

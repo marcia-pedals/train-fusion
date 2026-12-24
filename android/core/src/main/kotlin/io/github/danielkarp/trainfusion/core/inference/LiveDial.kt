@@ -34,6 +34,7 @@ class LiveDial {
 
     private companion object {
         const val SMOOTH = 0.3  // s: the reading's time constant
+        const val ACCEL_STEP = 0.008  // s
         const val KEPT = 6.0  // s of attitudes kept, to tie to a belief that comes late
     }
 
@@ -48,6 +49,10 @@ class LiveDial {
     private var dial: AccelDial? = null
     private var reading: Vec2? = null
     private var lastAccel: Double? = null
+    // accelerometer samples since the last one queued, to be queued as their mean
+    private var pending = Vec3()
+    private var pendingN = 0
+    private var queuedAt = Double.NEGATIVE_INFINITY
     // a replay: recording time `from` is shown at `at` (any clock, s), going at `speed`
     // (null: at once) up to `until`
     private var playing: Playing? = null
@@ -56,13 +61,24 @@ class LiveDial {
         rates.clear(); accels.clear(); history.clear()
         q = Quat.IDENTITY
         lastRate = null; tie = null; waiting = null; dial = null; reading = null; lastAccel = null; playing = null
+        pending = Vec3(); pendingN = 0; queuedAt = Double.NEGATIVE_INFINITY
     }
 
     /** The rotation rate (rad/s, the gyro's bias out) at t, seconds into the recording. */
     fun addRate(t: Double, w: Vec3) = synchronized(lock) { rates.addLast(Sample(t, w)) }
 
-    /** The accelerometer's reading (g, iOS's sign) at t. */
-    fun addAccel(t: Double, a: Vec3) = synchronized(lock) { accels.addLast(Sample(t, a)) }
+    /**
+     * The accelerometer's reading (g, iOS's sign) at t. A phone may give 500 a second: they are
+     * queued as means over [ACCEL_STEP] or so (at 100 Hz, each as it is).
+     */
+    fun addAccel(t: Double, a: Vec3) = synchronized(lock) {
+        pending += a
+        pendingN += 1
+        if (t - queuedAt >= ACCEL_STEP) {
+            accels.addLast(Sample(t, pending / pendingN.toDouble()))
+            pending = Vec3(); pendingN = 0; queuedAt = t
+        }
+    }
 
     /** The latest belief's dial (null: the tracker isn't running). */
     fun believe(d: AccelDial?) = synchronized(lock) {

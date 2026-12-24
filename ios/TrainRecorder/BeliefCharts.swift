@@ -161,7 +161,7 @@ struct LevelBars: View {
         HStack(alignment: .bottom, spacing: 6) {
             ForEach(levels, id: \.name) { l in
                 VStack(spacing: 4) {
-                    Text(l.name).font(.caption2.weight(.medium)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                    Text(l.name).font(.caption2.weight(.medium)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.5)
                     bar(l)
                     Text(String(format: "%.0f", l.x)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                 }

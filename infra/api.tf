@@ -54,7 +54,7 @@ resource "google_cloud_run_v2_service" "api" {
         for_each = {
           GCP_PROJECT               = var.project
           RECORDINGS_BUCKET         = google_storage_bucket.recordings.name
-          MAX_UPLOAD_BYTES          = "200000000"
+          MAX_UPLOAD_BYTES          = "300000000"
           MAX_POSTERIOR_BYTES       = "25000000"
           ANON_UPLOADS_PER_DAY      = "100"
           USER_UPLOADS_PER_DAY      = "12"

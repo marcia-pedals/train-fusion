@@ -24,7 +24,7 @@ struct ContentView: View {
     }
 
     /// Recordings that mustn't be deleted from under the app.
-    private var protecting: Set<String> { Set([replay.recording?.id, recorder.activeID].compactMap { $0 }) }
+    private var protecting: Set<String> { Set([replay.recording?.id, recorder.currentID].compactMap { $0 }) }
 
     /// The sample ride's recording, while it's on the phone.
     private var sample: Recording? { store.rides.first(where: \.isSample).flatMap { store.recordings[$0.id] } }
@@ -38,7 +38,8 @@ struct ContentView: View {
                 tab = new
             })
         ) {
-            TrackScreen(recorder: recorder, replay: replay, sample: sample, onPlay: { replay.play($0) })
+            TrackScreen(recorder: recorder, replay: replay, replayed: replay.recording.flatMap { store.ride($0.id) },
+                        sample: sample, onPlay: { replay.play($0) })
                 .tabItem { Label("Measure", systemImage: "tram.fill") }
                 .tag(Tab.track)
             HistoryScreen(
@@ -103,7 +104,7 @@ struct ContentView: View {
     }
 
     private func refresh() {
-        store.refresh(excluding: recorder.activeID)
+        store.refresh(excluding: recorder.currentID)
         store.prune(protecting: protecting)
     }
 
@@ -165,7 +166,7 @@ struct ContentView: View {
     }
 
     /// For testing from the command line (the simulator):
-    ///   -autoreplay <recording id> [-replayspeed <x> | max] [-dump] [-causal | -exact] [-replayskips n,n,p] [-sensors | -belief]
+    ///   -autoreplay <recording id> [-replayspeed <x> | max] [-dump] [-causal | -exact] [-replayskips n,n,p] [-sensors | -belief | -label]
     /// (causal: without the gyro's yaw rate; exact: without acceleration, yaw and heading: Replay.run)
     /// (skips: next / previous stop, one every two seconds, to exercise the controls)
     private func autoReplay() {
@@ -192,6 +193,8 @@ struct ContentView: View {
 private struct TrackScreen: View {
     let recorder: Recorder
     let replay: ReplayPlayer
+    /// The ride being played back: its labels are shown.
+    let replayed: Ride?
     /// Offered on the idle screen, for trying the app off a train.
     let sample: Recording?
     let onPlay: (Recording) -> Void
@@ -218,13 +221,18 @@ private struct TrackScreen: View {
                     if replay.recording != nil {
                         BeliefView(belief: replay.store.belief, start: replay.recording?.started,
                                    message: replay.store.message, waiting: "Loading the recording…", dial: replay.store.dial,
+                                   ride: replayed?.train.map(RideInfo.init), wheelTimes: replayed?.wheelSeconds ?? [],
+                                   track: replayed?.track,
                                    tripOverride: replayTrip, onSetTrip: { replayTrip = $0 })
                             .onChange(of: replay.recording?.id) { replayTrip = nil }
                     } else {
                         if recorder.ride?.car == nil { carButton }
                         BeliefView(belief: recorder.inference.belief, start: recorder.startedAt,
                                    message: recorder.inference.message, waiting: "Listening…", dial: recorder.inference.dial,
-                                   ride: recorder.ride, onEditRide: { editingRide = true },
+                                   ride: recorder.ride, wheelTimes: recorder.wheelSeconds,
+                                   labelling: Labelling(editRide: { editingRide = true },
+                                                        markWheel: { recorder.markWheel($0) },
+                                                        deleteWheel: { recorder.deleteWheel(at: $0) }),
                                    tripOverride: recorder.ride?.trip, onSetTrip: { trip in
                                        var ride = recorder.ride ?? RideInfo()
                                        ride.trip = trip
@@ -294,7 +302,7 @@ private struct TrackScreen: View {
     }
 
     /// The first row while recording, until a car is saved: tap to enter it. After that
-    /// the Train tab shows it, with a way back here.
+    /// the Labels tab shows it, with a way back here.
     private var carButton: some View {
         Button { editingRide = true } label: {
             HStack(spacing: 10) {

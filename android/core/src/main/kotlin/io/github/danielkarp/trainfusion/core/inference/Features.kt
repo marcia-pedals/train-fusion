@@ -35,6 +35,7 @@ class Frame(val second: Int) {
  * A second comes out in two parts: almost everything as soon as the second is over
  * ([makePromptFrame]), and the accelerometer line spectrum about 3 s later
  * ([makeAccelSpec]), because its 5 s window is centred on the second.
+ * The motion sensors may come at any rate ([Resampler] brings them to the model's 100 Hz).
  * Not thread-safe: use from one thread. A port of ios/TrainRecorder/Inference/Features.swift.
  *
  * Accelerometer samples are in g with iOS's sign (a phone lying face up reads z = -1),
@@ -71,33 +72,6 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
     private val tonePool = FloatArray(d.tone.bins)
 
     // IMU, resampled to 100 Hz from t = 0
-    private class Resampler {
-        var prevT = Double.NEGATIVE_INFINITY
-        var prev = Vec3()
-        val out = ArrayList<Vec3>()
-        var base = 0
-        val count: Int get() = base + out.size
-
-        fun add(t: Double, v: Vec3) {
-            // np.interp onto the grid k / 100: linear between samples, the first value held before it
-            while (count.toDouble() * 0.01 <= t) {
-                val g = count.toDouble() * 0.01
-                out.add(if (prevT == Double.NEGATIVE_INFINITY || t == prevT) v else prev + (v - prev) * ((g - prevT) / (t - prevT)))
-            }
-            prevT = t
-            prev = v
-        }
-
-        operator fun get(i: Int): Vec3 = out[maxOf(i, base) - base]
-
-        fun trim(before: Int) {
-            if (before <= base) return
-            val k = minOf(before - base, out.size)
-            out.subList(0, k).clear()
-            base = before
-        }
-    }
-
     private val accel = Resampler()
     private val gyro = Resampler()
     private val rot = Resampler()  // the OS's bias-corrected rotation rate

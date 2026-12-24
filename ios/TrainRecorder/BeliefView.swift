@@ -4,29 +4,30 @@ import simd
 /// What the model believes, for someone glancing at their phone on a train: what the
 /// train is doing, and under it tabs: the trip (where the train is, and where it has
 /// stopped), the sensors (what they measure), the localiser's belief (where the train
-/// last stopped, and which stop pattern it runs, as probabilities) and, while recording,
-/// the train (the car typed in, with a way to change it).
+/// last stopped, and which stop pattern it runs, as probabilities) and the labels (what the
+/// rider says about the ride: LabelTab.swift).
 struct BeliefView: View {
     let belief: Belief?
     let start: Date?  // when the recording started, to show door times as clock times
     let message: String?
     let waiting: String
     var dial: LiveDial?  // the acceleration dial between beliefs
-    /// The car typed in, and how to change it: the Train tab, shown only with onEditRide.
+    /// The Labels tab's: the car typed in and the marked wheel times, and how to change them
+    /// (nil: a playback, where they're only shown).
     var ride: RideInfo?
-    var onEditRide: (() -> Void)?
+    var wheelTimes: [Double] = []  // seconds into the recording
+    var track: Track?  // a playback's, from the whole ride; else the belief's
+    var labelling: Labelling?
     /// The trip typed in over the inferred one, and how to change it (the trip sheet).
     var tripOverride: Int?
     var onSetTrip: ((Int?) -> Void)?
 
-    enum Tab: String, CaseIterable { case trip = "Trip", sensors = "Sensors", belief = "Belief", train = "Train" }
+    enum Tab: String, CaseIterable { case trip = "Trip", sensors = "Sensors", belief = "Belief", label = "Labels" }
     @State private var tab: Tab = {  // (the flags: for screenshots)
         let args = ProcessInfo.processInfo.arguments
         return args.contains("-sensors") ? .sensors : args.contains("-belief") ? .belief
-            : args.contains("-train") ? .train : .trip
+            : args.contains("-label") ? .label : .trip
     }()
-
-    private var tabs: [Tab] { Tab.allCases.filter { $0 != .train || onEditRide != nil } }
 
     var body: some View {
         let b = belief ?? Belief()
@@ -34,7 +35,7 @@ struct BeliefView: View {
             if let message { Text(message).font(.footnote).foregroundStyle(.red) }
             StatusCard(belief: b, waiting: belief == nil ? waiting : nil)
             Picker("View", selection: $tab) {
-                ForEach(tabs, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
             switch tab {
@@ -55,41 +56,11 @@ struct BeliefView: View {
                         PatternsCard(belief: b)
                     }
                 }
-            case .train:
-                ScrollView {
-                    VStack(spacing: 8) {
-                        TrainCard(ride: ride, onEdit: onEditRide ?? {})
-                        card {
-                            Text("We can probably measure some interesting stuff about the train and show it here, but I haven't implemented that yet.")
-                                .foregroundStyle(.secondary)
-                                .padding(8)
-                        }
-                    }
-                }
+            case .label:
+                LabelTab(start: start, ride: ride, wheelTimes: wheelTimes, track: labelling == nil ? track : b.track, labelling: labelling)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-}
-
-/// The car typed in and where in it, on one line, and Edit (the sheet that asked for it).
-private struct TrainCard: View {
-    let ride: RideInfo?
-    let onEdit: () -> Void
-
-    var body: some View {
-        HStack {
-            if let ride, let car = ride.car {
-                Text(([String(car), ride.position == .unspecified ? nil : ride.position.rawValue.capitalized, ride.end.label]
-                    .compactMap { $0 }).joined(separator: " · "))
-                    .monospacedDigit()
-            } else {
-                Text("No car entered").foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button(ride?.car == nil ? "Enter" : "Edit", action: onEdit)
-        }
-        .padding(.horizontal, 4).padding(.vertical, 8)
     }
 }
 
@@ -829,7 +800,8 @@ private struct AccelDialView: View {
             let reading = on.m * (now?.reading ?? d.reading)
             Canvas { g, size in draw(&g, size, d.belief, on, reading) }
         }
-        .frame(width: Self.size, height: Self.size)
+        .aspectRatio(1, contentMode: .fit)
+        .frame(maxWidth: Self.size)  // (smaller where the screen is narrow)
         .accessibilityHidden(true)
     }
 }
@@ -852,7 +824,8 @@ private struct SensorsCard: View {
                     } else {
                         Text("Waiting for the accelerometer…").font(.subheadline).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
-                            .frame(width: AccelDialView.size, height: AccelDialView.size)
+                            .frame(maxWidth: AccelDialView.size, maxHeight: .infinity)
+                            .aspectRatio(1, contentMode: .fit)
                     }
                 }
                 .padding(8)
@@ -877,7 +850,7 @@ private struct SensorsCard: View {
     private func levelCard(_ levels: [Belief.Level]) -> some View {
         LevelBars(levels: levels)
             .padding(.vertical, 10).padding(.horizontal, 6)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 60, maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 }

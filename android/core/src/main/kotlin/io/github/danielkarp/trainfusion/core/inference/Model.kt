@@ -131,7 +131,10 @@ class Model(
         val profiles: List<Profile>,
         val south: Int, val north: Int,  // in profiles: the track a train of each direction runs on
         val declination: Double,
-    )
+    ) {
+        /** Where a train of a direction stands at each of `stations`, on its usual track. */
+        fun stationM(southbound: Boolean): List<Double> = profiles[if (southbound) south else north].station_s.toList()
+    }
 
     val n: Int get() = n_stopped + n_r * n_v
 
@@ -146,6 +149,7 @@ class Model(
 /** What the app shows: the model's belief about one second, using only the past. */
 data class Belief(
     var stopLog: List<Stop> = emptyList(),  // oldest first
+    var track: Track? = null,  // where on the line it has been
     var place: Place? = null,  // null until the first stop, and while no station is likely enough
     var second: Int = 0,  // recording time this belief is about: the latest second that is complete
     var speedMean: Double = 0.0,  // m/s

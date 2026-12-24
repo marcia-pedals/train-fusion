@@ -40,6 +40,17 @@ Three, behind a tab bar:
   going back replays from the start, flat out, to the place (a second or two). Tapping the
   Measure tab again leaves replay.
 
+  Under the status line are four tabs: Trip, Sensors, Belief and **Labels**, what the rider
+  says about the ride. Labels has the car typed in (with Edit), then a button, "Wheel
+  start/stop", to tap as the wheels start or stop turning, and a table of the times tapped
+  (the moment the finger came down), newest first, each with the station nearest to where the
+  train was then, and a delete button (confirmed first). Where it was is from the current
+  belief: the distance run, fixed at the stops. The nearest station can be one the train runs
+  through. Until the station is fairly sure it
+  says –. The model uses none of it. When
+  a recording is replayed the tab shows what was saved, with nothing to change it: the car,
+  and all the times at once, each with its station from the ride's saved trajectory.
+
   The beliefs are shown for a rider, not a statistician, in four compact cards. Each
   keeps its size whether or not it has anything to show yet (a greyed-out skeleton stands
   in), so the screen doesn't jump as fixes arrive:
@@ -306,7 +317,7 @@ the start time in UTC, e.g. `20261115T181502Z`.
 | `baro.csv.gz` | `uptime_s,pressure_kpa,relative_altitude_m`: barometer, about 1 Hz. The altitude is iOS's, relative to the start of the recording. Empty unless Record Barometer (Settings, Advanced) is on and "Motion & Fitness" access was given |
 | `device_motion.csv.gz` | iOS's own fusion of the motion sensors, 100 Hz (below) |
 | `clock.csv` | `uptime_s,unix_s,ntp_offset_s,ntp_round_trip_s`: how uptime maps to clock time (below) |
-| `meta.json` | device, app version, start/end, audio format and input, sample counts, and `ride`: what the rider typed in about the train (`trip_number`: the trip the rider overrode the inferred one with, or null; `car_number`, or null; `car_position`: `unspecified` / `upper` / `lower` / `vestibule`; `car_end`, which end of the car along the line, missing from older recordings: `unspecified` / `north` / `middle` / `south`), or null; and `inferred` (below). Uploaded last: if it's in the bucket, everything is |
+| `meta.json` | device, app version, start/end, audio format and input, sample counts, and `ride`: what the rider typed in about the train (`trip_number`: the trip the rider overrode the inferred one with, or null; `car_number`, or null; `car_position`: `unspecified` / `upper` / `lower` / `vestibule`; `car_end`, which end of the car along the line, missing from older recordings: `unspecified` / `north` / `middle` / `south`), or null; `wheel_start_stop_uptime_s`, when the rider tapped that the wheels started or stopped (which of the two isn't said), in order, missing from older recordings; and `inferred` (below). Uploaded last: if it's in the bucket, everything is |
 
 `meta.json`'s `inferred` is what the app's model believed when the recording was stopped
 (null if it wasn't stopped properly, or the model never ran): `stops`, one per stop it
@@ -397,9 +408,10 @@ timestamps are on the uptime clock as assumed.
 `android/` is a port of this app to Android: the same screens, the same recordings and the
 same online model, against the same backend. Its recordings are in this format, converted
 as they're written (Android's sensors use other units and signs), so everything above holds
-for them, with a few additions to `meta.json`: `platform: "android"` and the Android
-version and device instead of `ios_version`; `motion.sensors` and
-`motion.timestamp_clocks`; `audio.segments[].encoder_delay_frames` (the priming the .m4a's
+for them, but that `accel` and `gyro` are asked for at 400 Hz
+(and come at a rate of the sensor's own near it, often 400 to 500 Hz) rather than at 100 Hz, and with a few additions to `meta.json`: `platform: "android"` and the Android
+version and device instead of `ios_version`; `motion.sensors`, `motion.timestamp_clocks`
+and `motion.accel_gyro_requested_rate_hz`; `audio.segments[].encoder_delay_frames` (the priming the .m4a's
 edit list skips, measured on the phone), `audio.silenced` (stretches when another app had
 the microphone and Android gave this one silence) and `audio.timestamps`. What differs and
 why: [android/README.md](../android/README.md).

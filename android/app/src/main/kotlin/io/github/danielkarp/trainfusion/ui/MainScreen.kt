@@ -93,6 +93,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import io.github.danielkarp.trainfusion.TrainFusionApp
 import io.github.danielkarp.trainfusion.core.inference.InferenceEngine
+import io.github.danielkarp.trainfusion.recording.SharedModel
 import io.github.danielkarp.trainfusion.core.recording.RideInfo
 import io.github.danielkarp.trainfusion.store.Recording
 import kotlinx.coroutines.delay
@@ -306,16 +307,24 @@ private fun TrackScreen(app: TrainFusionApp, args: LaunchArgs, sample: Recording
                 verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 if (replay.recording != null) {
+                    val replayed = replay.recording?.let { app.store.ride(it.id) }  // its labels are shown
+                    // (the model has been loaded, off this thread, once there is a belief)
+                    val track = if (replay.store.belief == null) null else remember(replayed) {
+                        SharedModel.get(app).getOrNull()?.let { replayed?.track(it.track) }
+                    }
                     BeliefView(replay.store.belief, replay.recording?.started?.time, replay.store.message,
                         "Loading the recording…", units, replay.store.dial, args.beliefTab,
                         app.settings.rawSpectra, { app.settings.rawSpectra = it }, Modifier.weight(1f),
+                        ride = replayed?.train?.let(RideInfo::of), wheelTimes = replayed?.wheelSeconds ?: emptyList(), track = track,
                         tripOverride = replayTrip, onSetTrip = { replayTrip = it }, editingTrip = args.editTrip)
                 } else {
                     if (recorder.ride?.car == null) CarButton(onClick = { editingRide = true })
                     BeliefView(recorder.inference.belief, recorder.startedAt, recorder.inference.message, "Listening…", units,
                         recorder.inference.dial, args.beliefTab,
                         app.settings.rawSpectra, { app.settings.rawSpectra = it }, Modifier.weight(1f),
-                        ride = recorder.ride, onEditRide = { editingRide = true },
+                        ride = recorder.ride, wheelTimes = recorder.wheelSeconds,
+                        labelling = Labelling(editRide = { editingRide = true }, markWheel = { recorder.markWheel(it) },
+                            deleteWheel = { recorder.deleteWheel(it) }),
                         tripOverride = recorder.ride?.trip, onSetTrip = { trip -> recorder.setRide((recorder.ride ?: RideInfo()).copy(trip = trip)) },
                         editingTrip = args.editTrip)
                     recorder.live.audio.error?.let { Text(it, fontSize = 13.sp, color = Palette.red) }
@@ -379,7 +388,7 @@ private fun PermissionBanner(icon: ImageVector, text: String) {
 }
 
 /**
- * The first row while recording, until a car is saved: tap to enter it. After that the Train
+ * The first row while recording, until a car is saved: tap to enter it. After that the Label
  * tab shows it, with a way back here.
  */
 @Composable

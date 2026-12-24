@@ -228,6 +228,7 @@ class InferenceEngine(
     private var firstHeard: Int? = null  // the first second a door-open chime was heard in (prompt)
     private val kept = ArrayList<Kept>()  // every settled second (indexed by second t)
     private val seconds = ArrayList<Second>()  // every settled second
+    private val run = arrayListOf(0.0)  // m run by the start of each settled second, and by the end of the last
     private var since = 0.0  // m since the latest stop, from settled seconds strictly after it
     private val stationLayer: StationLayer
 
@@ -297,7 +298,11 @@ class InferenceEngine(
     /** The belief about every second that has become available since the last call. */
     fun process(): List<Belief> {
         val out = ArrayList<Belief>()
-        while (true) out.add(processNext() ?: break)
+        while (true) {
+            val b = processNext() ?: break
+            out.lastOrNull()?.track = null  // (as long as the ride: only the latest is of use)
+            out.add(b)
+        }
         return out
     }
 
@@ -318,6 +323,7 @@ class InferenceEngine(
         }
         // the current belief: the settled one carried through what is still pending
         val now = settled.copy()
+        val run = ArrayList(run)  // ... and of each pending one
         var ahead = 0.0  // m beyond the settled belief (from pending seconds strictly after the latest stop)
         var reading: Double? = null
         val pendingKept = ArrayList<Kept>(pending.size)
@@ -331,7 +337,9 @@ class InferenceEngine(
                 p.heardSmooth, p.heard, step.factor, step.ar,
             ))
             val lastStop = stopTimes.lastOrNull()
-            if (lastStop != null && p.frame.second > lastStop) ahead += travelled(now.alpha)
+            val ran = travelled(now.alpha)
+            run.add(run.last() + ran)
+            if (lastStop != null && p.frame.second > lastStop) ahead += ran
         }
         val b = summarise(now.alpha, frame.second)
 
@@ -389,6 +397,11 @@ class InferenceEngine(
         b.pReal = stationLayer.pReal
         b.place = stationLayer.place(since + ahead)
         b.stopLog = stopLog()
+        b.track = Track(
+            1.0, stationLayer.positions(stopTimes, run.toDoubleArray())?.asList(),
+            stationLayer.pathDirection?.let { model.track.stationM(southbound = it == 0) } ?: emptyList(),
+            model.track.stations, b.place?.confidence ?: 0.0,
+        )
         val (trip, schedule) = trip(b)
         b.trip = trip
         b.schedule = schedule
@@ -506,7 +519,9 @@ class InferenceEngine(
             p.heardSmooth, p.heard, step.factor, step.ar,
         ))
         val lastStop = stopTimes.lastOrNull()
-        if (lastStop != null && t > lastStop) since += travelled(settled.alpha)
+        val ran = travelled(settled.alpha)
+        run.add(run.last() + ran)
+        if (lastStop != null && t > lastStop) since += ran
     }
 
     /** Per-second mean speed, standing flag, and cumulative distance since the first second smoothed. */

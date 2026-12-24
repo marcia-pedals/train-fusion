@@ -98,7 +98,8 @@ most 256 KB):
     "step_s": 2.0,
     "speed_mps": [0.0, 4.21, 18.75],
     "position_m": [0.0, 21.4, 184.2]
-  }
+  },
+  "wheel_start_stop_unix_s": [1763230597.812, 1763230645.304]
 }
 ```
 
@@ -111,8 +112,11 @@ linked to the account signed in now, or to none). The deletion request still lis
 `trajectory.position_m`, every field of `train` but the positions, and every field of a stop
 may be null. `car_position`: `unspecified` / `upper` / `lower` / `vestibule`; `car_end`
 (which end of the car, along the line): `unspecified` / `north` / `middle` / `south`. At most 200 stops and 10,000 trajectory
-samples. The app sends a sample every 2 s (every few more for a ride over 5.5 hours, to stay
-within that), and every number with at most two decimals. Unknown fields are refused.
+samples. `wheel_start_stop_unix_s`: when the rider marked the wheels starting or stopping, in
+order, at most 1000; may be missing (stored as an empty list), and the app leaves it out when
+there are none. The app sends a sample every 2 s (every few more for a ride over 5.5 hours, to stay
+within that), and every number with at most two decimals, but for `wheel_start_stop_unix_s`, which has
+three. Unknown fields are refused.
 
 - new: `201 {"id": "<ride_id>"}`, counted against today's limit: 500 without an account
   (all devices together), 50 per account; over it, `429 rate_limited` with
@@ -157,7 +161,7 @@ Auth: device secret and/or account. This device's and the account's:
 Query: `summary=true` projects only the table metadata from Firestore (`id`, `ride_id`,
 `started_unix_s`, `ended_unix_s`, `train`, `direction`, `station_confidence`, `route`
 computed from `stops`, `linked`, `shared_at_unix_s`, `deletion_requested`), omitting
-`stops`, `trajectory`, `app_version`, `model_hash`, and posterior fields.
+`stops`, `trajectory`, `wheel_start_stop_unix_s`, `app_version`, `model_hash`, and posterior fields.
 
 ### `POST /v1/measurements/deletion-request`
 
@@ -190,7 +194,7 @@ Checks, in order:
 1. `recording_id` matches `^[0-9]{8}T[0-9]{6}Z$`; 1–50 files; names match
    `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`, distinct, one of them `meta.json`; sizes ≥ 0:
    else `400 bad_request`;
-2. total size ≤ 200,000,000 bytes: else `413 too_large`;
+2. total size ≤ 300,000,000 bytes: else `413 too_large`;
 3. if this device already has an unfinished (`pending`) upload of this recording with the
    same files and sizes: reuse it, with fresh URLs, not counted again (and linked to the
    account if one is signed in now and it wasn't);
@@ -282,7 +286,7 @@ Query: `summary=true` projects only measurement summary metadata (as in
 | Collection | Document | Fields |
 |---|---|---|
 | `users` | `<uid>` | `created_at`, `email` (verified email from the token; `null` once deleted), `blocked`, `role` (`member` / `admin`), `speed_unit` (`mph` / `kmh`), `deleted_at` (set on account deletion tombstone) |
-| `measurements` | `<ride_id>-<first 16 of device_hash>` | the body (incl. `model_hash`, `stops`, `trajectory`), `ride_id`, `device_hash`, `uid` (or null), `shared_at`, `deletion_requested_at`, `posterior_blob`, `posterior_bytes`, `pending_posterior_blob`, `pending_posterior_bytes`, `pending_posterior_content_type` |
+| `measurements` | `<ride_id>-<first 16 of device_hash>` | the body (incl. `model_hash`, `stops`, `trajectory`, `wheel_start_stop_unix_s`), `ride_id`, `device_hash`, `uid` (or null), `shared_at`, `deletion_requested_at`, `posterior_blob`, `posterior_bytes`, `pending_posterior_blob`, `pending_posterior_bytes`, `pending_posterior_content_type` |
 | `uploads` | `<upload_id>` | `recording_id`, `uid` (or null), `device_hash`, `files` [{name, size, content_type}], `total_bytes`, `status`, `created_at`, `completed_at`, `deletion_requested_at` |
 | `deletion_requests` | auto id | `requested_at`, `reason` (`requested` / `account_deleted`), `uid`, `device_hash`, `upload_ids`, `measurement_ids`, `done_at` |
 | `counters` | `signups-<YYYY-MM-DD>`, `anon-uploads-<day>`, `user-uploads-<uid>-<day>`, `anon-measurements-<day>`, `user-measurements-<uid>-<day>`, `anon-posteriors-<day>`, `user-posteriors-<uid>-<day>` | `count` |

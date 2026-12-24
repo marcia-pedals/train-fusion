@@ -7,6 +7,7 @@ import io.github.danielkarp.trainfusion.core.inference.Replay
 import io.github.danielkarp.trainfusion.core.inference.ReplayControl
 import io.github.danielkarp.trainfusion.core.inference.SampleRide
 import io.github.danielkarp.trainfusion.core.recording.Ride
+import io.github.danielkarp.trainfusion.core.recording.stationShortName
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -52,6 +53,12 @@ class SampleRideTest {
         assertEquals(sample.stops.map { it.station }, last.stopLog.map { it.station })
         assertTrue(last.stations.first().southbound)
         assertTrue("sure of it: ${last.stations.first().p}", last.stations.first().p > 0.9)
+        // and a time marked as the wheels stopped or started at each is put at that station
+        val track = last.track!!
+        for (stop in last.stopLog) {
+            assertEquals(stationShortName(stop.station!!), track.nearestStation(stop.stood.toDouble()))
+            stop.left?.let { assertEquals(stationShortName(stop.station!!), track.nearestStation(it.toDouble())) }
+        }
     }
 
     @Test

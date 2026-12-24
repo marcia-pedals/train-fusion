@@ -117,6 +117,7 @@ class RecordingFormatTest {
         )
         File(dir, "meta.json").writeText(
             """{"started_uptime_s": 100.0, "started_unix_s": 1000.0, "ended_uptime_s": 700.0, "complete": true,
+               "wheel_start_stop_uptime_s": [194.8761, 235.5],
                "app_version": "0.1 (1)", "ride": {"trip_number": null, "car_number": 312, "car_position": "upper", "car_end": "north"},
                "inferred": {"model_hash": "abc123", "direction": "southbound", "station_confidence": 0.95,
                "trajectory": {"started_uptime_s": 100.0, "step_s": 2.0, "speed_mps": [0.0, 1.25, 3], "position_m": [0.0, null, 5.5]},
@@ -135,6 +136,8 @@ class RecordingFormatTest {
         assertEquals(1135.25, ride.stops[0].lastStationary!!, 1e-9)
         assertEquals(1100.25, ride.stops[0].doorsOpened!!, 1e-9)
         assertEquals(1130.0, ride.stops[0].scheduledDeparture!!, 1e-9)  // (unix already)
+        assertEquals(1095.1261, ride.wheelStartStop[0], 1e-9)
+        assertEquals(94.8761, ride.wheelSeconds[0], 1e-9)
         assertNull(ride.stops[1].doorsClosed)
         assertNull(ride.stops[1].firstStationary)  // (from before it was saved)
         assertEquals(io.github.danielkarp.trainfusion.core.inference.Belief.Trip.Named("101"), ride.inferredTrip?.trip)
@@ -143,6 +146,8 @@ class RecordingFormatTest {
         assertEquals("Example → Other", ride.place)
         assertEquals("Jan 2 · Example → Other", ride.title { "Jan 2" })
         val body = ride.apiBody()
+        assertEquals("[1095.126,1135.75]", body["wheel_start_stop_unix_s"].toString())  // to the millisecond
+        assertTrue("wheel_start_stop_unix_s" !in Ride("x").apiBody())
         assertEquals("southbound", body["direction"]!!.jsonPrimitive.content)
         assertEquals(JsonNull, body["stops"]!!.jsonArray[1].jsonObject["doors_closed_unix_s"])
         assertEquals(312, body["train"]!!.jsonObject["car_number"]!!.jsonPrimitive.content.toInt())

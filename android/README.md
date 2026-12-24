@@ -197,11 +197,19 @@ What can't be replicated cleanly, and what the Android app does instead:
   as "held" while lying still, and then the along-track acceleration and the resting phone's
   wheel lines aren't used. Only a recording from an Android phone will tell, and fitting on
   it is the fix (the author expects to retrain per phone anyway).
-- **Sample rates.** Android treats the 100 Hz asked for as a hint: phones may deliver
-  faster or unevenly. Everything delivered is recorded. The features interpolate onto a
-  100 Hz grid as on iOS, without a low-pass first, so a faster stream can alias vibration
-  above 50 Hz into the wheel lines and vibration levels; worth a look in the first Android
-  recordings (`meta.json`'s `motion.*_samples` against the duration).
+- **Sample rates.** The accelerometer and the raw gyroscope are asked for at 400 Hz
+  (with the `HIGH_SAMPLING_RATE_SENSORS` permission that Android 12+ wants above 200 Hz; it's
+  granted at install). A sensor only runs at a few rates of its own, which Android doesn't
+  list, and the phone's driver picks one near the rate asked for (by its contract 0.9 to 2.2
+  times it): typically 400, 416 or 500 Hz, by the make of the chip. Every sample is recorded as
+  it comes, not resampled (`meta.json`: `motion.accel_samples` against the duration). The rest is asked for at 100 Hz, which Android treats
+  as a hint; everything delivered is recorded. The model still reads 100 Hz: the features
+  bring a stream of 150 Hz or more down to it through a low-pass (`core/…/inference/Resampler`),
+  so that vibration above 50 Hz isn't folded into the wheel lines and vibration levels, and
+  interpolate a slower one as iOS does. Replay does the same with the recorded samples, and so
+  does the Python pipeline (`features/frames.py`, `uniform_imu`). Each 100 Hz of both sensors
+  is about 12 MB an hour, so at 400 Hz a recording is some 120 MB an hour, and reaches the
+  300 MB an upload may be at about two and a half hours.
 - **Device motion is assembled, not fused by the OS in one sample.** iOS's
   `CMDeviceMotion` gives attitude, bias-free rotation, gravity, user acceleration and the
   calibrated field together. Android has a sensor for each; each row of
@@ -242,8 +250,8 @@ What can't be replicated cleanly, and what the Android app does instead:
 - **Smaller things:** the testing launch arguments are intent extras
   (`adb shell am start … --es autoreplay <id> --es replayspeed max --ez dump true`, with
   `--ez causal true` or `--ez exact true` as iOS's `-causal` / `-exact`, `--ez sensors
-  true`, `--ez belief true` or `--ez train true` for the Measure screen's tab, as `-sensors` /
-  `-belief` / `-train`, `--es ride <car>,<position>,<end>`, `--es trip <trip>` and `--ez
+  true`, `--ez belief true` or `--ez label true` for the Measure screen's tab, as `-sensors` /
+  `-belief` / `-label`, `--es ride <car>,<position>,<end>`, `--es trip <trip>` and `--ez
   edittrip true` as `-ride`, `-trip` and `-edittrip`, and `--ez ridesettings true` as
   `-ridesettings`); a
   privacy manifest has no Android equivalent (Play's Data safety form is filled in on the
@@ -387,7 +395,7 @@ What only a phone can tell (`crashes/` should stay empty throughout):
 4. The model while riding (status card, the Trip tab's stops with their departure, delay
    and dwell, and the trip; the Sensors tab's dial following the phone as it turns, its
    level bars and spectra; the Belief tab's charts), and replay of that recording.
-   Entering the car (and changing it from the Train tab), and overriding the trip from the
+   Entering the car (and changing it from the Labels tab), and overriding the trip from the
    trip sheet: the stops then take the override's schedule; after the ride, History's ride
    screen shows the same stops (only those found), with the override. Stopping a long
    recording: the header says "Saving…" while the ride is smoothed (how long, on that
