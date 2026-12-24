@@ -59,8 +59,8 @@ struct LabelTab: View {
     private var table: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("wheel start/stop").frame(maxWidth: .infinity, alignment: .leading)
-                Text("closest station").frame(maxWidth: .infinity, alignment: .leading)
+                Text("time").frame(maxWidth: .infinity, alignment: .leading)
+                Text("station").frame(maxWidth: .infinity, alignment: .leading)
                 if labelling != nil { Color.clear.frame(width: 44, height: 1) }
             }
             .font(.subheadline).foregroundStyle(.secondary)

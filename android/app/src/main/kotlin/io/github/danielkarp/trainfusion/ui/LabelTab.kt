@@ -76,8 +76,8 @@ internal fun LabelTab(start: Long?, ride: RideInfo?, wheelTimes: List<Double>, t
         if (labelling != null) WheelButton(labelling.markWheel)
         Column(Modifier.padding(horizontal = 4.dp)) {
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                Text("wheel start/stop", fontSize = 15.sp, color = Palette.secondary, modifier = Modifier.weight(1f))
-                Text("closest station", fontSize = 15.sp, color = Palette.secondary, modifier = Modifier.weight(1f))
+                Text("time", fontSize = 15.sp, color = Palette.secondary, modifier = Modifier.weight(1f))
+                Text("station", fontSize = 15.sp, color = Palette.secondary, modifier = Modifier.weight(1f))
                 if (labelling != null) Spacer(Modifier.width(48.dp))
             }
             HorizontalDivider(color = Palette.separator, thickness = 0.5.dp)
