@@ -32,11 +32,12 @@ import numpy as np
 
 from scipy.ndimage import uniform_filter1d
 
-from common.dsp import quat_conj, quat_rotate
+from common.dsp import quat_conj, quat_mul, quat_rotate
 from maps.track import DECLINATION_DEG
 
 G = 9.80665
 MIN_STRETCH_S = 30
+MIN_YAW_STRETCH_S = 5
 EDGE_S = 2  # drop the first/last seconds of a stretch (being put down / picked up)
 # horizontal(): the vertical at each second is the mean reading over this long around it.
 # Long, so that the train's own acceleration (which averages out over a few legs) isn't
@@ -112,10 +113,33 @@ def stretches(p_rest: np.ndarray) -> list[tuple[int, int]]:
     return [(a, b) for a, b in out if b - a >= MIN_STRETCH_S]
 
 
-def yaw_rate(f: dict, p_rest: np.ndarray) -> np.ndarray:
-    """[T] rotation rate about the vertical per resting stretch (rad/s, positive = left turn);
-    nan outside resting stretches."""
-    yaw = np.full(len(p_rest), np.nan)
+def yaw_rate(f: dict, p_rest: np.ndarray, causal: bool = False) -> np.ndarray:
+    """[T] rotation rate about the vertical while resting (rad/s, positive = left turn);
+    nan outside resting stretches. Reads directly from the bias-corrected gyro frame
+    (`live_q` causally, `frame_q` offline) so a short resting stretch sitting on a curve
+    does not have its turn subtracted away as gyro bias."""
+    T = len(p_rest)
+    yaw = np.full(T, np.nan)
+    q_key, acc_key = ("live_q", "acc_live") if causal else ("frame_q", "acc_frame")
+    if q_key in f and acc_key in f and T > 1:
+        q = np.asarray(f[q_key], float)[:T]
+        acc = np.asarray(f[acc_key], float)[:T]
+        ok = np.asarray(f["live_ok"], bool)[:T] if (causal and "live_ok" in f) else np.ones(T, bool)
+        dq = quat_mul(q[1:], quat_conj(q[:-1]))
+        dq = np.where(dq[:, 3:4] < 0, -dq, dq)
+        vn = np.linalg.norm(dq[:, :3], axis=1)
+        ang = 2.0 * np.arctan2(vn, dq[:, 3])
+        rotvec = dq[:, :3] * np.where(vn > 1e-12, ang / np.maximum(vn, 1e-12), 2.0)[:, None]
+        a_mid = 0.5 * (acc[:-1] + acc[1:])
+        up = -a_mid / np.maximum(np.linalg.norm(a_mid, axis=1, keepdims=True), 1e-9)
+        y_step = (rotvec * up).sum(axis=1)
+        on = np.r_[False, (p_rest > 0.5) & ok, False]
+        edges = np.flatnonzero(on[1:] != on[:-1])
+        for a, b in zip(edges[::2], edges[1::2]):
+            a2, b2 = max(int(a) + EDGE_S, 1), int(b) - EDGE_S
+            if b2 - a2 >= MIN_YAW_STRETCH_S:
+                yaw[a2:b2] = y_step[a2 - 1:b2 - 1]
+        return yaw
     for a, b in stretches(p_rest):
         acc, gyr = f["acc_mean"][a:b].astype(float), f["gyro_mean"][a:b].astype(float)
         g = acc.mean(axis=0)

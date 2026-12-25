@@ -432,7 +432,7 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE,
     # acceleration implies (model/along.py, Curves), which needs no resting phone
     yaw = yaw_sd = yaw_gyro = None
     if "yaw" in use:
-        yaw_gyro = motion.yaw_rate(f, (res.phone == phone_state.RESTING).astype(float))
+        yaw_gyro = motion.yaw_rate(f, (res.phone == phone_state.RESTING).astype(float), causal=causal)
         yaw_sd = np.full(len(yaw_gyro), YAW_SD)
         cross = res.yaw_cross_filt if causal else res.yaw_cross
         if cross is not None:
