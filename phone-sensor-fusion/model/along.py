@@ -485,6 +485,7 @@ class Live:
 
         # 3. Pure-IMU nematic vibration axis + calm-stop departure sign
         sway_moving = False
+        dep_started_now = False
         if self.seen_first_stop and (not is_chime_stop) and calm:
             B = np.stack([self.e1, self.e2], axis=0)
             Ca = B @ sway_cov @ B.T
@@ -534,7 +535,6 @@ class Live:
                     and (1 <= self.since_stop <= 90) and self.dep_burst_s <= 12):
                 h_mag = math.hypot(float(h2_cur[0]), float(h2_cur[1]))
                 if self.dep_burst_s > 0:
-                    self.dep_burst_s += 1
                     if h_mag > max(0.25, 2.2 * p_sd):
                         w_dep = 1.0 if pstate_cur == 0 else 0.6
                         self.early_vec += w_dep * (-h2_cur)
@@ -545,12 +545,16 @@ class Live:
                         self.dep_consec += 1
                         if self.dep_consec >= 2:
                             self.dep_burst_s = 1
+                            dep_started_now = True
                             w_dep = 1.0 if pstate_cur == 0 else 0.6
                             self.early_vec += w_dep * (-h2_cur)
                             if self.u_nem is not None:
                                 self.s_score += w_dep * float((-h2_cur) @ self.u_nem)
                     else:
                         self.dep_consec = 0
+
+        if (not is_chime_stop) and self.dep_burst_s > 0 and not dep_started_now:
+            self.dep_burst_s += 1
 
         if pstate_cur > 0 and (not is_chime_stop) and p_mov > 0.5:
             self.early_vec *= 0.992
