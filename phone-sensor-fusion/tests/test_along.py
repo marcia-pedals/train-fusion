@@ -255,7 +255,7 @@ def test_live_locks_from_calm_stop0_departure_and_reads_braking():
     dv, v, acc, open_ch, close_ch, u3_true = _two_leg_ride(rng)
     T = len(dv)
     C3_a, C3_g = _vib_covs_for_heading(u3_true, v > 3.0)
-    oc2, cc2, cc_any, any20 = along.chime_flags(open_ch, close_ch, 0.15)
+    oc2, cc2, cc_any = along.chime_flags(open_ch, close_ch, 0.15)
     grid = np.round(np.arange(-1.5, 1.51, 0.1), 2)
     live = along.Live(grid, acc[0], (0.05, 1.0))
     factors = np.zeros((T, len(grid)))
@@ -263,7 +263,7 @@ def test_live_locks_from_calm_stop0_departure_and_reads_braking():
         factors[t], _ = live.step(
             t, (acc[t] + acc[t + 1]) * 0.5, acc[t], C3_a[t], C3_g[t],
             0.006, 0.0, 0, 0, None, bool(oc2[t]), bool(cc2[t]), bool(cc_any[t]),
-            bool(any20[t]), t >= 2, float(v[t]), float(v[t] > 0.5),
+            t >= 2, float(v[t]), float(v[t] > 0.5),
         )
     assert live.locked
     assert float(live.u_frame @ u3_true) > 0.99
@@ -281,7 +281,7 @@ def test_live_finds_axis_from_vibration_and_sign_from_stop1_braking():
     dv, v, acc, open_ch, close_ch, u3_true = _two_leg_ride(rng, tilt=(0.0, 0.0), heading=1.2)
     T = len(dv)
     C3_a, C3_g = _vib_covs_for_heading(u3_true, v > 3.0)
-    oc2, cc2, cc_any, any20 = along.chime_flags(open_ch, close_ch, 0.15)
+    oc2, cc2, cc_any = along.chime_flags(open_ch, close_ch, 0.15)
     grid = np.round(np.arange(-1.5, 1.51, 0.1), 2)
     live = along.Live(grid, acc[0], (0.05, 1.0))
     factors = np.zeros((T, len(grid)))
@@ -294,7 +294,7 @@ def test_live_finds_axis_from_vibration_and_sign_from_stop1_braking():
         factors[t], _ = live.step(
             t, (acc[t] + acc[t + 1]) * 0.5, acc[t], C3_a[t], C3_g[t],
             turning, 0.0, pstate, pstate_prev, None, bool(oc2[t]), bool(cc2[t]),
-            bool(cc_any[t]), bool(any20[t]), t >= 2, float(v[t]), float(v[t] > 0.5),
+            bool(cc_any[t]), t >= 2, float(v[t]), float(v[t] > 0.5),
         )
         if t == 90:
             # Mid-Leg-1: unsigned vibration axis is locked onto +/- u3_true, sign not yet known
@@ -327,7 +327,7 @@ def test_live_rotates_heading_and_subtracts_centripetal_through_resting_curve():
     acc = np.r_[acc, acc[-1:]]
     open_ch = np.zeros(T); close_ch = np.zeros(T)
     open_ch[2:5] = 0.8; close_ch[14:17] = 0.8
-    oc2, cc2, cc_any, any20 = along.chime_flags(open_ch, close_ch, 0.15)
+    oc2, cc2, cc_any = along.chime_flags(open_ch, close_ch, 0.15)
     z3 = np.zeros((3, 3))
 
     live = along.Live(grid, acc[0], (0.05, 1.0))
@@ -337,7 +337,7 @@ def test_live_rotates_heading_and_subtracts_centripetal_through_resting_curve():
         fac, _ = live.step(
             t, (acc[t] + acc[t + 1]) * 0.5, acc[t], z3, z3, 0.006, 0.0, 0, 0,
             dq if t > 0 else None, bool(oc2[t]), bool(cc2[t]), bool(cc_any[t]),
-            bool(any20[t]), t >= 2, float(v[t]), float(v[t] > 0.5),
+            t >= 2, float(v[t]), float(v[t] > 0.5),
         )
         read[t] = grid[fac.argmax()]
         if t == 109:
@@ -363,9 +363,9 @@ def test_live_all_dv_false_matches_full_grid():
             a.early_vec = np.array([2.0, 0.0])
             b.early_vec = np.array([2.0, 0.0])
         fa, _ = a.step(t, (acc[t] + acc[t + 1]) * 0.5, acc[t], z3, z3, 0.2, 0.05, 1, 1,
-                       None, False, False, False, False, True, 15.0, 1.0, all_dv=True)
+                       None, False, False, False, True, 15.0, 1.0, all_dv=True)
         fb, _ = b.step(t, (acc[t] + acc[t + 1]) * 0.5, acc[t], z3, z3, 0.2, 0.05, 1, 1,
-                       None, False, False, False, False, True, 15.0, 1.0, all_dv=False)
+                       None, False, False, False, True, 15.0, 1.0, all_dv=False)
         assert np.allclose(fa[real] / fa[real].max(), fb[real] / fb[real].max(), atol=1e-12)
         assert np.allclose(a.g_hat, b.g_hat, atol=1e-12) and a.P == b.P
 
@@ -375,19 +375,19 @@ def test_live_preserves_heading_during_long_stand():
     rng = np.random.default_rng(13)
     dv, v, acc, open_ch, close_ch, u3_true = _two_leg_ride(rng)
     C3_a, C3_g = _vib_covs_for_heading(u3_true, v > 3.0)
-    oc2, cc2, cc_any, any20 = along.chime_flags(open_ch, close_ch, 0.15)
+    oc2, cc2, cc_any = along.chime_flags(open_ch, close_ch, 0.15)
     grid = np.round(np.arange(-1.5, 1.51, 0.1), 2)
     live = along.Live(grid, acc[0], (0.05, 1.0))
     for t in range(55):
         live.step(t, (acc[t] + acc[t + 1]) * 0.5, acc[t], C3_a[t], C3_g[t],
                   0.006, 0.0, 0, 0, None, bool(oc2[t]), bool(cc2[t]), bool(cc_any[t]),
-                  bool(any20[t]), t >= 2, float(v[t]), float(v[t] > 0.5))
+                  t >= 2, float(v[t]), float(v[t] > 0.5))
     assert live.locked
     u_before = live.u_frame.copy()
     z3 = np.zeros((3, 3))
     for k in range(180):
         live.step(55 + k, acc[0], acc[0], z3, z3, 0.006, 0.0, 0, 0, None,
-                  k < 3, False, False, k < 3, True, 0.0, 0.0)
+                  k < 3, False, False, True, 0.0, 0.0)
     assert live.locked
     assert float(live.u_frame @ u_before) > 0.99
 
@@ -404,11 +404,11 @@ def test_live_update_cruise_requires_confirmed_spectral_peak():
     z3 = np.zeros((3, 3))
     # Plant a 0.35 m/s^2 along-track gravity error so acc reads a_along = +0.35 while train cruises (dv = 0)
     live.step(0, np.array([0.0, 0.0, -1.0]), np.array([0.0, 0.0, -1.0]), z3, z3,
-              0.006, 0.0, 0, 0, None, False, False, False, False, True, 20.0, 1.0)
+              0.006, 0.0, 0, 0, None, False, False, False, True, 20.0, 1.0)
     u3 = live.u_frame.copy()
     acc_drift = np.array([0.0, 0.0, -1.0]) - (0.35 / along.G) * u3
     live.step(1, acc_drift, acc_drift, z3, z3, 0.006, 0.0, 0, 0, None,
-              False, False, False, False, True, 20.0, 1.0)
+              False, False, False, True, 20.0, 1.0)
     assert abs(live._last_a - 0.35) < 0.02
 
     fast_mask = states.V >= along.FAST_V
@@ -494,7 +494,7 @@ def test_live_dep_burst_does_not_freeze_sway_updates():
     # Pin gravity at a calm chime stop and seed an initial heading along +x
     for t in range(5):
         live.step(t, g0, g0, z3, z3, 0.05, 0.0, 1, 1, None,
-                  t >= 1, False, False, True, True, 0.0, 0.0)
+                  t >= 1, False, False, True, 0.0, 0.0)
     live.u_nem = np.array([1.0, 0.0])
     live.nem = np.array([10.0, 0.0])
     live.nem_w = 10.0
@@ -506,7 +506,7 @@ def test_live_dep_burst_does_not_freeze_sway_updates():
     for t in range(5, 10):
         turn = 0.45 if t == 8 else 0.02
         live.step(t, acc_dep, acc_dep, z3, z3, 0.05, turn, 1, 1, None,
-                  False, False, False, False, True, 2.0, 0.8)
+                  False, False, False, True, 2.0, 0.8)
     assert live.dep_burst_s > 0
 
     # Cruise along a new 60-deg curved heading with lateral sway for 40 s (held phone)
@@ -514,7 +514,7 @@ def test_live_dep_burst_does_not_freeze_sway_updates():
     C3_a, _ = _vib_covs_for_heading(u_new, np.ones(40, bool))
     for k in range(40):
         live.step(10 + k, g0, g0, C3_a[k], z3, 0.08, 0.02, 1, 1, None,
-                  False, False, False, False, True, 25.0, 1.0)
+                  False, False, False, True, 25.0, 1.0)
     assert live.dep_burst_s > 8
     # Heading must have rotated toward the new 60-deg track direction rather than freezing at 0 deg
     assert abs(float(live.u_nem_frame @ u_new)) > 0.90
