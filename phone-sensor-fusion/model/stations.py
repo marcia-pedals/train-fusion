@@ -84,6 +84,15 @@ YAW_WEIGHT = 0.2  # consecutive seconds of yaw residual are correlated: count 1 
 YAW_FREE_FALLBACK = 0.05  # share of leg weight kept yaw-free (for severely misaligned outlier legs)
 MIN_YAW_SPEED = 5.0  # m/s; below this v x curvature is too small to matter
 YAW_CROSS_SD = 0.008  # rad/s: that yaw rate's error (7 mrad/s against the map, in a hand)
+# Marginalize yaw over a small constant longitudinal shift (m): a 7-car consist is ~175 m
+# long (front vs rear car shifts track position by +/-85 m), plus platform spotting and
+# minor odometry skew. Shifting preserves sharp S-curve signatures without smearing them.
+YAW_SHIFT_MAX_M = 120.0
+YAW_SHIFT_STEP_M = 30.0
+YAW_SHIFT_SD_M = 80.0
+_YAW_SHIFTS = np.arange(-YAW_SHIFT_MAX_M, YAW_SHIFT_MAX_M + 0.5 * YAW_SHIFT_STEP_M, YAW_SHIFT_STEP_M)
+_YAW_SHIFT_LOG_P = -0.5 * (_YAW_SHIFTS / YAW_SHIFT_SD_M) ** 2
+_YAW_SHIFT_LOG_P = _YAW_SHIFT_LOG_P - float(np.log(np.sum(np.exp(_YAW_SHIFT_LOG_P))))
 # heading (recordings with fused attitude): on most rides it is within 20 degrees of the
 # track, with a slow steady offset of ~5-15 degrees, so the sd is set wide: heading then
 # settles north- or southbound early and barely votes on position. Three layers guard
@@ -139,16 +148,23 @@ def _robust(r, outlier, weight):
 
 
 def _leg_yaw_ll(tr, dist, v, meas, t0, t1, a, b, d_meas):
-    """[P] yaw log-likelihood along the leg for P station-pair hypotheses."""
+    """[P] yaw log-likelihood along the leg for P station-pair hypotheses, marginalized
+    over a small constant longitudinal shift `_YAW_SHIFTS`."""
     ll = np.zeros(len(a))
     if meas["yaw"] is None:
         return ll
     v = v[t0:t1]
     ok = np.isfinite(meas["yaw"][t0:t1]) & (v > MIN_YAW_SPEED)
     if ok.sum() >= 5:
-        pos = (dist[t0:t1] - dist[t0]) * tr.leg_m(a, b)[:, None] / d_meas
-        pred = v[ok] * tr.curvature_on_leg(a, b, pos[:, ok])
-        ll += _robust((meas["yaw"][t0:t1][ok] - pred) / meas["yaw_sd"][t0:t1][ok], YAW_OUTLIER, YAW_WEIGHT)
+        pos_ok = ((dist[t0:t1] - dist[t0]) * tr.leg_m(a, b)[:, None] / d_meas)[:, ok]
+        y_ok = meas["yaw"][t0:t1][ok]
+        sd_ok = meas["yaw_sd"][t0:t1][ok]
+        v_ok = v[ok]
+        per_shift = np.empty((len(_YAW_SHIFTS), len(a)))
+        for k, sh in enumerate(_YAW_SHIFTS):
+            pred = v_ok * tr.curvature_on_leg(a, b, pos_ok + sh)
+            per_shift[k] = _YAW_SHIFT_LOG_P[k] + _robust((y_ok - pred) / sd_ok, YAW_OUTLIER, YAW_WEIGHT)
+        ll += _lse(per_shift, axis=0)
     return ll
 
 
