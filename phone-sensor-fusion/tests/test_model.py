@@ -553,6 +553,29 @@ def test_rumble_live_is_causal_shift_invariant_and_forgets_platform():
     assert t0.delta == prev_d
 
 
+def test_rumble_live_escapes_loud_initial_burst_and_adapts():
+    """A sustained loud burst during the first ~10 s (e.g. loud platform/boarding audio) must
+    not trap RumbleLive in the wrong mode once quieter carriage frames arrive."""
+    q = {"knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
+         "mean": [0.0, -1.5, 0.8, 3.3, 6.4, 8.7, 9.2, 10.3, 10.2],
+         "sd": 2.4, "weight": 0.05}
+    open_post = np.zeros(states.N); open_post[states.idx(3)] = 1.0
+    trk = emissions.RumbleLive(q)
+
+    # 10 loud frames (+12 dB above true carriage offset -46 dB) lock onto -34 dB initially
+    for _ in range(10):
+        trk.update(-34.0, open_post)
+    assert trk.delta is not None and abs(trk.delta - (-34.0)) < 0.3
+
+    # 20 clean carriage frames at -46 dB must overtake the loud initial mode cleanly
+    peak_var = 0.0
+    for _ in range(20):
+        trk.update(-46.0, open_post)
+        peak_var = max(peak_var, trk._offset_var())
+    assert peak_var > 10.0  # bimodal transition inflates uncertainty while both modes compete
+    assert abs(trk.delta - (-46.0)) < 0.5
+
+
 def test_fit_level_stopped_modes_and_ar1():
     """fit_level(..., per_ride_offset=True, stopped_modes=True, ar1=True) recovers distinct
     doors-open vs doors-closed standing means, AR(1) phi/sd, and steady-state calibrated ar_weight."""
@@ -673,3 +696,111 @@ def test_streaming_comb_fit_matches_single_recording():
     assert p_stream["n_frames"] == p_single["n_frames"]
     assert np.allclose(p_stream["ratios"], p_single["ratios"], atol=1e-9)
     assert p_stream["llr"] == p_single["llr"]
+
+
+def test_seen_door_ignores_false_chime_and_multistep_reanchor_forgets_rumble():
+    """1. A weak 1-frame platform chime while moving does not unlock RumbleLive (`seen_door`).
+    2. If an earlier door cycle did unlock `seen_door` and the filter later drifted to high speed,
+    a multi-second boarding P_REANCHOR jump still resets the contaminated RumbleLive offset."""
+    from model import infer
+
+    T = 60
+    f_tone = np.arange(0, 600.0, 2.0)
+    f_acc = np.arange(0, 50.0, 0.25)
+    # Strong tone comb pointing to 30 m/s during bogus platform cruise
+    tone_table = [[round(-2.0 + 0.5 * z, 3) for z in range(len(comb.Z_EDGES) + 1)]
+                  for _ in range(len(comb.V_EDGES) + 1)]
+    p = {
+        "dynamics": _dynamics(),
+        "dwell": {"1": 2.0, "2": 6.0, "3": 20.0, "4": 8.0, "5": 5.0},
+        "chime": {
+            "open": {"in": [0.05, 0.25, 0.70], "out": [0.99, 0.008, 0.002]},
+            "close": {"in": [0.05, 0.25, 0.70], "out": [0.99, 0.008, 0.002]},
+        },
+        "tone": {"ratios": [10.0], "llr": [tone_table]},
+        "wheel": {"resting": None, "held": None},
+        "level": {
+            "rumble": {
+                "knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
+                "mean": [0.0, -1.0, 1.0, 3.0, 5.0, 7.0, 8.5, 9.5, 10.0],
+                "stopped_mean": [-3.0, -1.5, 0.0, -0.5, -3.5],
+                "sd": 2.0, "weight": 0.1, "ar_phi": 0.7, "ar_sd": 1.5, "ar_weight": 0.3,
+            },
+            "vib": None,
+        },
+    }
+    tone_spec = np.zeros((T, len(f_tone)), np.float32)
+    # Plant a strong tone line at 300 Hz (= 10 * 30 m/s) during pre-boarding
+    tone_spec[:, int(round(300.0 / 2.0))] = 20.0
+    q_id = np.tile([0.0, 0.0, 0.0, 1.0], (T, 1)).astype(np.float32)
+    acc = np.tile([0.0, 0.0, -1.0], (T, 1)).astype(np.float32)
+
+    def _make_f(open_ch, rumble_db):
+        return {
+            "open_chime": open_ch.astype(np.float32),
+            "close_chime": np.zeros(T, np.float32),
+            "tone_spec": tone_spec,
+            "tone_f": f_tone,
+            "accel_spec": np.zeros((T, len(f_acc)), np.float32),
+            "accel_f": f_acc,
+            "_steady_tone_spec": tone_spec.copy(),
+            "_steady_accel_spec": np.zeros((T, len(f_acc)), np.float32),
+            "rumble_db": rumble_db.astype(np.float32),
+            "vib_db": np.full(T, -30.0, np.float32),
+            "gyro_rms": np.full(T, -2.0, np.float32),
+            "acc_frame": acc,
+            "frame_q": q_id,
+            "acc_live": acc,
+            "live_q": q_id,
+            "live_ok": np.ones(T, bool),
+        }
+
+    # Case 1: single weak false chime at t=5 while cruising at 30 m/s must NOT unlock RumbleLive
+    oc1 = np.zeros(T)
+    oc1[5] = 0.25
+    rmb1 = np.full(T, -52.0)
+    for use in (("chime", "tone", "rumble", "accel"), ("chime", "tone", "rumble")):
+        res1 = infer.infer(p, _make_f(oc1, rmb1), use=use)
+        assert res1.v_filt[15] > 20.0
+        assert np.all(np.isnan(res1.rumble_offset_live)), use
+
+    # Case 2: mid-ride P_REANCHOR jump (after leaving the first door stop) must NOT wipe
+    # RumbleLive back to NaN, and RumbleLive.update skips handled frames.
+    T2 = 90
+    tone_spec_2 = np.zeros((T2, len(f_tone)), np.float32)
+    tone_spec_2[10:65, int(round(300.0 / 2.0))] = 20.0
+    oc2 = np.zeros(T2, np.float32)
+    oc2[2:7] = 0.9
+    oc2[65:73] = 0.9
+    rmb2 = np.full(T2, -47.0, np.float32)
+    rmb2[10:65] = -37.5  # consistent with true offset -47 dB at 30 m/s (mu=9.5)
+    rmb2[65:73] = -30.0  # loud handling burst at Stop 1
+    q_id2 = np.tile([0.0, 0.0, 0.0, 1.0], (T2, 1)).astype(np.float32)
+    acc2 = np.tile([0.0, 0.0, -1.0], (T2, 1)).astype(np.float32)
+    gyro2 = np.full(T2, -2.0, np.float32)
+    gyro2[65:73] = 0.0  # HANDLED during Stop 1
+    f2 = {
+        "open_chime": oc2,
+        "close_chime": np.zeros(T2, np.float32),
+        "tone_spec": tone_spec_2,
+        "tone_f": f_tone,
+        "accel_spec": np.zeros((T2, len(f_acc)), np.float32),
+        "accel_f": f_acc,
+        "_steady_tone_spec": tone_spec_2.copy(),
+        "_steady_accel_spec": np.zeros((T2, len(f_acc)), np.float32),
+        "rumble_db": rmb2,
+        "vib_db": np.full(T2, -30.0, np.float32),
+        "gyro_rms": gyro2,
+        "acc_frame": acc2,
+        "frame_q": q_id2,
+        "acc_live": acc2,
+        "live_q": q_id2,
+        "live_ok": np.ones(T2, bool),
+    }
+    for use in (("chime", "tone", "rumble", "accel"), ("chime", "tone", "rumble")):
+        res2 = infer.infer(p, f2, use=use)
+        assert res2.v_filt[63] > 20.0
+        assert res2.v_filt[70] < 0.5  # re-anchored onto Stop 1 chime
+        # Offset was NOT wiped mid-ride and ignored the -30 dB HANDLED burst at Stop 1
+        assert np.all(np.isfinite(res2.rumble_offset_live[64:75])), (use, res2.rumble_offset_live[64:75])
+        assert abs(res2.rumble_offset_live[74] - (-47.0)) < 1.5, (use, res2.rumble_offset_live[64:75])

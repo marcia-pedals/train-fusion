@@ -167,20 +167,19 @@ def turned(frame_q: np.ndarray) -> np.ndarray:
 
 
 def chime_flags(open_chime: np.ndarray, close_chime: np.ndarray,
-                chime_edge: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+                chime_edge: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Causal per-second door-chime flags used by `Live`:
-    `(open_ch_2s, close_ch_2s, cc_any, any_chime_20)`."""
+    `(open_ch_2s, close_ch_2s, cc_any)`."""
     T = len(open_chime)
     oc_hi = open_chime >= CHIME_STRONG
     cc_hi = close_chime >= CHIME_STRONG
     cc_any = close_chime >= chime_edge
-    any_chime_20 = (open_chime >= 0.2) | (close_chime >= 0.2)
     open_ch_2s = np.zeros(T, bool)
     close_ch_2s = np.zeros(T, bool)
     if T > 1:
         open_ch_2s[1:] = oc_hi[1:] & oc_hi[:-1]
         close_ch_2s[1:] = cc_hi[1:] & cc_hi[:-1]
-    return open_ch_2s, close_ch_2s, cc_any, any_chime_20
+    return open_ch_2s, close_ch_2s, cc_any
 
 
 def _factor_2d_single(h2: np.ndarray, u_axis: np.ndarray, var_a: float, var_c: float,
@@ -347,10 +346,10 @@ class Live:
              sway_cov: np.ndarray, roll_cov: np.ndarray,
              turning: float, turn: float, pstate_cur: int, pstate_prev: int,
              dq: np.ndarray | None, open_ch_2s: bool, close_ch_2s: bool,
-             cc_any: bool, any_chime_t: bool, seen_chime_ever: bool,
+             cc_any: bool, seen_door: bool,
              v_t: float, p_mov: float, all_dv: bool = True) -> tuple[np.ndarray, float]:
         """Advance one step t -> t + 1 and return `(factor [D], yaw_cross_num)`."""
-        if (any_chime_t or seen_chime_ever) and not self.seen_first_stop:
+        if seen_door and not self.seen_first_stop:
             self.reset_for_boarding()
 
         sw_3d = math.sqrt(max(float(np.trace(sway_cov)), 0.0))

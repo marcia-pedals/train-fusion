@@ -230,6 +230,8 @@ def _prep_transitions(p: dict) -> dict:
     aq_rows = Aq_csc.indices
     Aq_dv_at = np.searchsorted(dv_u, states.V[aq_cols] - states.V[aq_rows])
     Aq_T_perm = sparse.csc_array((np.arange(len(Aq_csc.data)), Aq_csc.indices, Aq_csc.indptr), shape=Aq_csc.shape).tocsr().data
+    open_chime_st = states.idx(OPEN_CHIME)
+    open_self_idx = int(np.flatnonzero((aq_rows == open_chime_st) & (aq_cols == open_chime_st))[0])
     with np.errstate(divide="ignore"):
         log_A, log_Aq = np.log(A.data), np.log(A_quiet.data)
     return {
@@ -238,6 +240,7 @@ def _prep_transitions(p: dict) -> dict:
         "Aq_T_perm": Aq_T_perm, "A_is_aq": A_quiet.data > 0,
         "Aq_plain_bwd": sparse.csr_array(Aq_dense),
         "re_to_u": np.searchsorted(dv_u, -states.V),
+        "open_self_idx": open_self_idx,
     }
 
 
@@ -298,10 +301,8 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
     dv_u = base["dv_u"]
     gate_chime = "chime" in use
     heard = np.zeros(T, bool)  # [t]: the step t -> t + 1 may re-anchor (online filter)
-    any_chime = np.zeros(T, bool)
     if gate_chime:
         heard[:-1] = f["open_chime"][1:T] >= CHIME_EDGES[0]
-        any_chime = (f["open_chime"][:T] >= CHIME_EDGES[0]) | (f["close_chime"][:T] >= CHIME_EDGES[0])
     heard_smooth = _first_chime_only(heard)
     prior = emissions.prior()
 
@@ -334,7 +335,7 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
     if "accel" in use:
         return _infer_with_accel(
             f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_prompt, base,
-            has_wheel, gate_chime, heard, any_chime, heard_smooth, prior,
+            has_wheel, gate_chime, heard, heard_smooth, prior,
             q_rmb, use_rumble, use_ar_rumble, rumble_x, ar_dmu, ar_u_dmu, ar_inv, ar_w, _rumble_inputs,
         )
 
@@ -411,6 +412,8 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
     if use_rumble:
         N = states.N
         open_chime_st = states.idx(OPEN_CHIME)
+        open_self_idx = base["open_self_idx"]
+        door_states = list(emissions.DOOR_STATES)
         jump_states = states.V > along.MAX_DV * states.DT
         P_R = emissions.P_REANCHOR
         log_b_live = log_b_base.copy()
@@ -425,18 +428,15 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
         plain_buf = np.empty(N)
         door_only = not has_speed_base
 
-        def _step_rumble(t: int, al_t: np.ndarray, r_trk, seen_ch: bool,
+        def _step_rumble(t: int, al_t: np.ndarray, r_trk, seen_door: bool, left_first_door: bool, q_jump: float,
                          lb_next_base: np.ndarray, b_next_in: np.ndarray):
             h_t = bool(heard[t])
-            if gate_chime and any_chime[t + 1] and not seen_ch:
-                seen_ch = True
-                r_trk.forget(1.0)
             ar_f = None
             ar_obs = None
             r_off = np.nan
             lb_next = lb_next_base
             b_next = b_next_in
-            if seen_ch and r_trk.delta is not None:
+            if seen_door and r_trk.delta is not None:
                 r_off = r_trk.delta
                 if use_ar_rumble:
                     obs = r_trk.ar_obs(rumble_x[t], rumble_x[t + 1])
@@ -458,24 +458,39 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
             a_n = plain_buf * b_next
             c_n = float(a_n.sum())
             al_n = a_n / c_n
-            if h_t:
-                r_trk.forget(P_R * float(al_t[jump_states].sum()) * float(b_next[open_chime_st]) / c_n)
-            if seen_ch:
-                r_trk.update(rumble_x[t + 1], al_n, door_only=door_only)
-            return al_n, c_n, seen_ch, lb_next, b_next, ar_obs, r_off
+            # Track posterior mass in OPEN_CHIME whose visit originated from a P_REANCHOR jump
+            q_stay = q_jump * float(d_ar[open_self_idx]) * (1.0 - P_R if h_t else 1.0)
+            q_new = P_R * float(al_t[jump_states].sum()) if h_t else 0.0
+            q_jump = (q_stay + q_new) * float(b_next[open_chime_st]) / c_n
+            if q_jump > 0.5:
+                if not left_first_door:
+                    r_trk.forget(1.0)
+                q_jump = 0.0
+            p_door = float(al_n[door_states].sum())
+            if not seen_door and p_door > 0.8:
+                seen_door = True
+            elif seen_door and not left_first_door and p_door < 0.2:
+                left_first_door = True
+            if seen_door:
+                r_trk.update(rumble_x[t + 1], al_n, door_only=door_only,
+                             handled=bool(phone[t + 1] == phone_state.HANDLED))
+            return al_n, c_n, seen_door, left_first_door, q_jump, lb_next, b_next, ar_obs, r_off
 
         a = prior * b[0]
         c[0] = a.sum()
         alpha[0] = a / c[0]
-        seen_chime = (not gate_chime) or bool(any_chime[0])
-        if seen_chime:
-            r_tracker.update(rumble_x[0], alpha[0], door_only=door_only)
+        seen_door = (not gate_chime) or (float(alpha[0, door_states].sum()) > 0.8)
+        left_first_door = False
+        q_jump = 0.0
+        if seen_door:
+            r_tracker.update(rumble_x[0], alpha[0], door_only=door_only,
+                             handled=bool(phone[0] == phone_state.HANDLED))
         snaps = [None] * T if has_wheel else None
         if has_wheel:
-            snaps[0] = (r_tracker.copy(), seen_chime)
+            snaps[0] = (r_tracker.copy(), seen_door, left_first_door, q_jump)
         for t in range(T - 1):
-            al_n, c_n, seen_chime, lb_n, b_n, ar_obs, r_off = _step_rumble(
-                t, alpha[t], r_tracker, seen_chime, log_b_base[t + 1], b[t + 1])
+            al_n, c_n, seen_door, left_first_door, q_jump, lb_n, b_n, ar_obs, r_off = _step_rumble(
+                t, alpha[t], r_tracker, seen_door, left_first_door, q_jump, log_b_base[t + 1], b[t + 1])
             alpha[t + 1], c[t + 1] = al_n, c_n
             if np.isfinite(r_off):
                 rumble_offset_live[t + 1] = r_off
@@ -484,7 +499,7 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
             elif not use_ar_rumble:
                 log_b_live[t + 1], b[t + 1] = lb_n, b_n
             if has_wheel:
-                snaps[t + 1] = (r_tracker.copy(), seen_chime)
+                snaps[t + 1] = (r_tracker.copy(), seen_door, left_first_door, q_jump)
         msgs = hmm.Messages(None, alpha, c, float(np.log(c).sum() + log_b_live.max(axis=1).sum()), b=b)
         log_b_out = log_b_live
         ar_live_arg = (ar_dmu, ar_y_live, ar_sd_live, ar_w) if use_ar_rumble else None
@@ -493,19 +508,20 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
         if has_wheel:
             def _init_start_rumble(al0):
                 r0 = emissions.RumbleLive(q_rmb)
-                sc0 = (not gate_chime) or bool(any_chime[0])
-                if sc0:
-                    r0.update(rumble_x[0], al0, door_only=door_only)
-                return r0, sc0
+                sd0 = (not gate_chime) or (float(al0[door_states].sum()) > 0.8)
+                if sd0:
+                    r0.update(rumble_x[0], al0, door_only=door_only,
+                              handled=bool(phone[0] == phone_state.HANDLED))
+                return r0, sd0, False, 0.0
 
             def _init_snap_rumble(s_end):
-                r_s, sc = snaps[s_end]
-                return r_s.copy(), sc
+                r_s, sd, lfd, qj = snaps[s_end]
+                return r_s.copy(), sd, lfd, qj
 
             def _step_one_rumble(st, al_cur, state, lb_n, b_n):
-                r_cur, sc = state
-                al_n, _, sc, _, b_out, ar_obs, _ = _step_rumble(st, al_cur, r_cur, sc, lb_n, b_n)
-                return al_n, (r_cur, sc), b_out, ar_obs
+                r_cur, sd, lfd, qj = state
+                al_n, _, sd, lfd, qj, _, b_out, ar_obs, _ = _step_rumble(st, al_cur, r_cur, sd, lfd, qj, lb_n, b_n)
+                return al_n, (r_cur, sd, lfd, qj), b_out, ar_obs
 
             pending_fn, alpha_now = _build_pending(
                 alpha, _init_start_rumble, _init_snap_rumble, _step_one_rumble)
@@ -538,15 +554,17 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
 
 
 def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_prompt, base,
-                      has_wheel, gate_chime, heard, any_chime, heard_smooth, prior,
+                      has_wheel, gate_chime, heard, heard_smooth, prior,
                       q_rmb, use_rumble, use_ar_rumble, rumble_x, ar_dmu, ar_u_dmu, ar_inv, ar_w,
                       rumble_inputs) -> Result:
     dv_u = base["dv_u"]
     dv_rate = dv_u / states.DT
     Aq_csc, Aq_dv_at = base["Aq_csc"], base["Aq_dv_at"]
     re_to_u = base["re_to_u"]
+    open_self_idx = base["open_self_idx"]
     N, N_ST = states.N, states.N_STOPPED
     open_chime_st = states.idx(OPEN_CHIME)
+    door_states = list(emissions.DOOR_STATES)
     jump_states = states.V > along.MAX_DV * states.DT
     P_R = emissions.P_REANCHOR
     plain_buf = np.empty(N)
@@ -561,10 +579,10 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
     C3_a = _cov_array(f, "sway_cov_live", T)
     C3_g = _cov_array(f, "roll_cov_live", T)
     if gate_chime:
-        open_ch_2s, close_ch_2s, cc_any, any_chime_20 = along.chime_flags(
+        open_ch_2s, close_ch_2s, cc_any = along.chime_flags(
             f["open_chime"][:T], f["close_chime"][:T], CHIME_EDGES[0])
     else:
-        open_ch_2s = close_ch_2s = cc_any = any_chime_20 = np.zeros(T, bool)
+        open_ch_2s = close_ch_2s = cc_any = np.zeros(T, bool)
 
     log_b_live = log_b_base.copy()
     b = b_base.copy()
@@ -573,28 +591,24 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
     ar_y_live = np.full(max(T - 1, 0), np.nan) if use_ar_rumble else None
     ar_sd_live = np.full(max(T - 1, 0), float(q_rmb["ar_sd"])) if use_ar_rumble else None
 
-    def _step_one(t: int, al_t: np.ndarray, cal: along.Live | None, r_cur, seen_ch: bool,
-                  lb_n_base: np.ndarray, b_n_in: np.ndarray):
+    def _step_one(t: int, al_t: np.ndarray, cal: along.Live | None, r_cur, seen_door: bool,
+                  left_first_door: bool, q_jump: float, lb_n_base: np.ndarray, b_n_in: np.ndarray):
         h_t = bool(heard[t])
         ar_f = ar_obs = None
         r_off = np.nan
         lb_n, b_n = lb_n_base, b_n_in
-        if r_cur is not None:
-            if gate_chime and any_chime[t + 1] and not seen_ch:
-                seen_ch = True
-                r_cur.forget(1.0)
-            if seen_ch and r_cur.delta is not None:
-                r_off = r_cur.delta
-                if use_ar_rumble:
-                    obs = r_cur.ar_obs(rumble_x[t], rumble_x[t + 1])
-                    if obs is not None:
-                        ar_obs = obs
-                        ar_f = emissions.ar1_rumble_factor(obs[0], ar_u_dmu, obs[1], r_cur.ar_weight)[ar_inv]
-                else:
-                    r_ll = r_cur.emit(rumble_x[t + 1])
-                    if isinstance(r_ll, np.ndarray):
-                        lb_n = lb_n_base + r_ll
-                        b_n = np.exp(lb_n - lb_n.max())
+        if r_cur is not None and seen_door and r_cur.delta is not None:
+            r_off = r_cur.delta
+            if use_ar_rumble:
+                obs = r_cur.ar_obs(rumble_x[t], rumble_x[t + 1])
+                if obs is not None:
+                    ar_obs = obs
+                    ar_f = emissions.ar1_rumble_factor(obs[0], ar_u_dmu, obs[1], r_cur.ar_weight)[ar_inv]
+            else:
+                r_ll = r_cur.emit(rumble_x[t + 1])
+                if isinstance(r_ll, np.ndarray):
+                    lb_n = lb_n_base + r_ll
+                    b_n = np.exp(lb_n - lb_n.max())
 
         f_all = None
         locked = False
@@ -612,7 +626,7 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
                 C3_a[t], C3_g[t], float(turning[t]), float(turn[t]),
                 int(phone[t]), int(phone[t - 1]) if t > 0 else int(phone[t]),
                 dq[t - 1] if t > 0 else None, bool(open_ch_2s[t]), bool(close_ch_2s[t]), bool(cc_any[t]),
-                bool(any_chime_20[t]), bool(seen_ch), v_t, p_mov, all_dv=h_t,
+                bool(seen_door), v_t, p_mov, all_dv=h_t,
             )
             locked = cal.locked
             cur_is_stop = cal.is_stop
@@ -649,22 +663,35 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
         c_n = float(a_n.sum())
         al_n = a_n / c_n
 
+        # Exact posterior mass in OPEN_CHIME whose current visit originated from a P_REANCHOR jump
+        # (handles multi-second re-anchors where P_REANCHOR seeds OPEN_CHIME on frame 1 and
+        # OPEN_CHIME -> OPEN_CHIME amplifies it to ~1 over frames 2-3).
+        q_stay = q_jump * float(d_full[open_self_idx]) * (1.0 - P_R if h_t else 1.0)
         if h_t:
-            if f_all is not None:
-                jump_p = P_R * float(al_t[jump_states] @ f_all[re_to_u][jump_states]) * float(b_n[open_chime_st]) / c_n
-            else:
-                jump_p = P_R * float(al_t[jump_states].sum()) * float(b_n[open_chime_st]) / c_n
-            if cal is not None and jump_p > 0.3 and cal.n_chime_stops <= 1:
+            q_new = P_R * (float(al_t[jump_states] @ f_all[re_to_u][jump_states])
+                           if f_all is not None else float(al_t[jump_states].sum()))
+        else:
+            q_new = 0.0
+        q_jump = (q_stay + q_new) * float(b_n[open_chime_st]) / c_n
+        if q_jump > 0.5:
+            if cal is not None and cal.n_chime_stops <= 1:
                 cal.reset_for_boarding()
-            if r_cur is not None:
-                r_cur.forget(jump_p)
+            if r_cur is not None and not left_first_door:
+                r_cur.forget(1.0)
+            q_jump = 0.0
 
         if cal is not None:
             cal.update_cruise(al_t, al_no_acc, b_n, float(turning[t]), _FAST_MASK, states.V, N_ST)
 
-        if r_cur is not None and seen_ch:
-            r_cur.update(rumble_x[t + 1], al_n)
-        return al_n, c_n, cal, seen_ch, lb_n, b_n, f_all, locked, ar_obs, r_off, uf, unem_f, yc, cur_is_stop
+        p_door = float(al_n[door_states].sum())
+        if not seen_door and p_door > 0.8:
+            seen_door = True
+        elif seen_door and not left_first_door and p_door < 0.2:
+            left_first_door = True
+        if r_cur is not None and seen_door:
+            r_cur.update(rumble_x[t + 1], al_n, handled=bool(phone[t + 1] == phone_state.HANDLED))
+        return (al_n, c_n, cal, seen_door, left_first_door, q_jump,
+                lb_n, b_n, f_all, locked, ar_obs, r_off, uf, unem_f, yc, cur_is_stop)
 
     # 1. Online causal forward pass
     cal: along.Live | None = None
@@ -673,9 +700,11 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
     a0 = prior * b[0]
     c[0] = float(a0.sum())
     alpha[0] = a0 / c[0]
-    seen_chime = (not gate_chime) or bool(any_chime[0])
-    if r_trk is not None and seen_chime:
-        r_trk.update(rumble_x[0], alpha[0])
+    seen_door = (not gate_chime) or (float(alpha[0, door_states].sum()) > 0.8)
+    left_first_door = False
+    q_jump = 0.0
+    if r_trk is not None and seen_door:
+        r_trk.update(rumble_x[0], alpha[0], handled=bool(phone[0] == phone_state.HANDLED))
 
     D = len(dv_u)
     live = along.LiveTrace(np.ones((T, D)), np.zeros((T, 2)), np.zeros(T, bool),
@@ -685,12 +714,12 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
     u_nem_live = np.full((T, 3), np.nan)
     snaps = [None] * T if has_wheel else None
     if snaps is not None:
-        snaps[0] = (None, None if r_trk is None else r_trk.copy(), seen_chime)
+        snaps[0] = (None, None if r_trk is None else r_trk.copy(), seen_door, left_first_door, q_jump)
 
     for t in range(T - 1):
-        (al_n, c_n, cal, seen_chime, lb_n, b_n, f_all, locked, ar_obs, r_off,
+        (al_n, c_n, cal, seen_door, left_first_door, q_jump, lb_n, b_n, f_all, locked, ar_obs, r_off,
          uf, unem_f, yc, cur_stp) = _step_one(
-            t, alpha[t], cal, r_trk, seen_chime, log_b_base[t + 1], b[t + 1])
+            t, alpha[t], cal, r_trk, seen_door, left_first_door, q_jump, log_b_base[t + 1], b[t + 1])
         alpha[t + 1], c[t + 1] = al_n, c_n
         is_stop_live[t] = cur_stp
         if np.isfinite(unem_f[0]):
@@ -714,7 +743,7 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
             yaw_cross_filt[t] = yc
         if snaps is not None:
             snaps[t + 1] = (None if cal is None else cal.copy(),
-                            None if r_trk is None else r_trk.copy(), seen_chime)
+                            None if r_trk is None else r_trk.copy(), seen_door, left_first_door, q_jump)
 
     msgs_live = hmm.Messages(None, alpha, c, float(np.log(c).sum() + log_b_live.max(axis=1).sum()), b=b)
     ar_live_arg = (ar_dmu, ar_y_live, ar_sd_live, ar_w) if use_ar_rumble else None
@@ -738,23 +767,25 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
             a0p = prior * b_prompt[0]
             al_cur = a0p / a0p.sum()
             r0 = emissions.RumbleLive(q_rmb) if use_rumble else None
-            sc = ((not gate_chime) or bool(any_chime[0])) if r0 is not None else False
-            if r0 is not None and sc:
-                r0.update(rumble_x[0], al_cur)
+            sd_p = (not gate_chime) or (float(al_cur[door_states].sum()) > 0.8)
+            lfd_p = False
+            qj_p = 0.0
+            if r0 is not None and sd_p:
+                r0.update(rumble_x[0], al_cur, handled=bool(phone[0] == phone_state.HANDLED))
             cal_c = None
             al_p[0], b_p[0] = al_cur, b_prompt[0]
             k0 = 1
         else:
             al_cur = alpha[s_end]
-            cal_s, r_s, sc = snaps[s_end]
+            cal_s, r_s, sd_p, lfd_p, qj_p = snaps[s_end]
             cal_c = None if cal_s is None else cal_s.copy()
             r0 = None if r_s is None else r_s.copy()
             k0 = 0
         for k in range(k0, L):
             st = t_start + k - 1
-            (al_cur, _, cal_c, sc, _, b_out, f_all, _, ar_obs, _,
+            (al_cur, _, cal_c, sd_p, lfd_p, qj_p, _, b_out, f_all, _, ar_obs, _,
              uf, unem_f, yc, cur_stp) = _step_one(
-                st, al_cur, cal_c, r0, sc, log_b_prompt[st + 1], b_prompt[st + 1])
+                st, al_cur, cal_c, r0, sd_p, lfd_p, qj_p, log_b_prompt[st + 1], b_prompt[st + 1])
             al_p[k], b_p[k], f_p[k], ar_p[k] = al_cur, b_out, f_all, ar_obs
             idx = st - step_start
             uf_p[idx] = uf
@@ -931,16 +962,16 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
     v_f = alpha @ states.V
     p_mov_f = alpha[:, N_ST:].sum(axis=1)
     cal_off = along.Live(dv_rate, acc_off[0], emissions.ACCEL_OUTLIER) if T > 0 else None
-    seen_ch_off = not gate_chime
+    seen_door_off = not gate_chime
     for t in range(T - 1):
-        if gate_chime and any_chime_20[t]:
-            seen_ch_off = True
+        if not seen_door_off and float(alpha[t, door_states].sum()) > 0.8:
+            seen_door_off = True
         cal_off.step(
             t, (acc_off[t] + acc_off[t + 1]) * 0.5, acc_off[t],
             C3_a_off[t], C3_g_off[t], float(turning[t]), float(turn_off[t]),
             int(phone[t]), int(phone[t - 1]) if t > 0 else int(phone[t]),
             dq_off[t - 1] if t > 0 else None, bool(open_ch_2s[t]), bool(close_ch_2s[t]), bool(cc_any[t]),
-            bool(any_chime_20[t]), seen_ch_off, float(v_f[t]), float(p_mov_f[t]), all_dv=False,
+            seen_door_off, float(v_f[t]), float(p_mov_f[t]), all_dv=False,
         )
         is_stop_off[t] = cal_off.is_stop
         if cal_off.u_nem is not None:
