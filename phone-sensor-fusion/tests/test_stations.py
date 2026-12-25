@@ -521,3 +521,27 @@ def test_yaw_disambiguates_moderate_error_curvy_leg_and_preserves_p_real():
     assert loc_yaw.smooth[1, i_sjd, 1] > 0.80
     assert loc_yaw.smooth[1, i_sjd, 1] > loc_no.smooth[1, i_sjd, 1] + 0.5
     assert np.allclose(loc_yaw.p_real, loc_no.p_real, rtol=0, atol=1e-9)
+
+
+def test_yaw_marginalizes_car_position_longitudinal_shift():
+    """A curvy leg shifted longitudinally by -95 m (e.g. sitting near the end of a 7-car
+    consist) must still score far higher than a straighter lookalike leg."""
+    tr = trackmod.load()
+    i_sjd = tr.stations.index("San Jose Diridon")
+    i_scl = tr.stations.index("Santa Clara")
+    i_mlb = tr.stations.index("Millbrae")
+    i_brg = tr.stations.index("Burlingame")
+    _, res, f = _ride([i_sjd, i_scl], {})
+    T = len(res.v)
+    t_stop = stations.stops(res, f, causal=False)
+    t0, t1 = int(t_stop[0]), int(t_stop[1])
+    stand = stations.standing(res, False)
+    dist = np.r_[0, np.cumsum(np.where(stand, 0.0, res.v) * stations.DT)]
+    d = float(dist[t1] - dist[t0])
+    pos = (dist[t0:t1] - dist[t0]) * float(tr.leg_m(i_sjd, i_scl)) / d
+    yaw = np.full(T, np.nan)
+    yaw[t0:t1] = res.v[t0:t1] * tr.curvature_on_leg([i_sjd], [i_scl], pos - 95.0)[0]
+    meas = {"yaw": yaw, "yaw_sd": np.full(T, stations.YAW_SD), "heading": None}
+    ll = stations._leg_yaw_ll(tr, dist, res.v, meas, t0, t1,
+                              np.array([i_sjd, i_mlb]), np.array([i_scl, i_brg]), d)
+    assert ll[0] > ll[1] + 20.0
