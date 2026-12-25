@@ -480,3 +480,41 @@ def test_fill_heading_3d_and_smooth_along_recover_drift_and_sign():
     assert (u3_signed * u_true).sum(axis=1).min() > 0.999
     assert np.abs(a_sm[:-1] - dv[:-1]).mean() < 0.04
     assert np.all(sd_sm >= along.ACCEL_SD)
+
+
+def test_live_dep_burst_does_not_freeze_sway_updates():
+    """If the departure-burst window exits early (e.g. leg_turn_sum or P crosses its gate
+    while 1 <= dep_burst_s <= 8), dep_burst_s must still advance past 8 so nematic sway
+    updates resume and track a curve on the rest of the leg."""
+    grid = np.round(np.arange(-1.5, 1.51, 0.1), 2)
+    g0 = np.array([0.0, 0.0, -1.0])
+    live = along.Live(grid, g0, (0.05, 1.0))
+    z3 = np.zeros((3, 3))
+
+    # Pin gravity at a calm chime stop and seed an initial heading along +x
+    for t in range(5):
+        live.step(t, g0, g0, z3, z3, 0.05, 0.0, 1, 1, None,
+                  t >= 1, False, False, True, True, 0.0, 0.0)
+    live.u_nem = np.array([1.0, 0.0])
+    live.nem = np.array([10.0, 0.0])
+    live.nem_w = 10.0
+    live.s_score = 3.0
+
+    # Start a departure burst (2 consecutive accel frames -> dep_burst_s = 1), then turn > 0.4 rad
+    # on frame 8 so the departure-burst gate turns False while dep_burst_s is still < 8.
+    acc_dep = g0 - np.array([0.6 / along.G, 0.0, 0.0])
+    for t in range(5, 10):
+        turn = 0.45 if t == 8 else 0.02
+        live.step(t, acc_dep, acc_dep, z3, z3, 0.05, turn, 1, 1, None,
+                  False, False, False, False, True, 2.0, 0.8)
+    assert live.dep_burst_s > 0
+
+    # Cruise along a new 60-deg curved heading with lateral sway for 40 s (held phone)
+    u_new = np.array([np.cos(np.radians(60.0)), np.sin(np.radians(60.0)), 0.0])
+    C3_a, _ = _vib_covs_for_heading(u_new, np.ones(40, bool))
+    for k in range(40):
+        live.step(10 + k, g0, g0, C3_a[k], z3, 0.08, 0.02, 1, 1, None,
+                  False, False, False, False, True, 25.0, 1.0)
+    assert live.dep_burst_s > 8
+    # Heading must have rotated toward the new 60-deg track direction rather than freezing at 0 deg
+    assert abs(float(live.u_nem_frame @ u_new)) > 0.90
