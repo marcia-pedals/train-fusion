@@ -518,3 +518,33 @@ def test_live_dep_burst_does_not_freeze_sway_updates():
     assert live.dep_burst_s > 8
     # Heading must have rotated toward the new 60-deg track direction rather than freezing at 0 deg
     assert abs(float(live.u_nem_frame @ u_new)) > 0.90
+
+
+def test_yaw_rate_uses_bias_corrected_frame_and_preserves_short_curve_stretch():
+    """A short resting stretch sitting entirely on a steady curve must preserve its turn rate
+    (not have it subtracted away as a per-stretch median) and respect live_ok causally."""
+    T = 50
+    w_true = 0.02  # rad/s left turn about +z (up)
+    rate = np.zeros((T * FS, 3))
+    rate[:, 2] = w_true
+    q = integrate_gyro(rate, FS)[FS // 2::FS]
+    acc = np.tile([0.0, 0.0, -1.0], (T, 1))
+    live_ok = np.arange(T) >= 10
+    p_rest = np.ones(T)
+    p_rest[:5] = 0.0
+    p_rest[45:] = 0.0
+    f = {
+        "frame_q": q, "acc_frame": acc,
+        "live_q": q, "acc_live": acc, "live_ok": live_ok,
+        "gyro_mean": np.tile([0.0, 0.0, w_true], (T, 1)),
+        "acc_mean": acc,
+    }
+    y_off = motion.yaw_rate(f, p_rest, causal=False)
+    y_live = motion.yaw_rate(f, p_rest, causal=True)
+    # Offline: valid on [5 + EDGE_S .. 45 - EDGE_S) with exact +0.02 rad/s turn
+    assert np.isnan(y_off[:5 + motion.EDGE_S]).all()
+    assert np.isnan(y_off[45 - motion.EDGE_S:]).all()
+    assert np.allclose(y_off[5 + motion.EDGE_S:45 - motion.EDGE_S], w_true, atol=1e-4)
+    # Causal: also masks out live_ok=False frames [0..9] + EDGE_S
+    assert np.isnan(y_live[:10 + motion.EDGE_S]).all()
+    assert np.allclose(y_live[10 + motion.EDGE_S:45 - motion.EDGE_S], w_true, atol=1e-4)
