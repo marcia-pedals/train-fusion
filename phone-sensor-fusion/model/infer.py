@@ -21,6 +21,7 @@ residual drift smoothed across the whole recording).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cache
 import math
 
 import numpy as np
@@ -1041,5 +1042,5 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
         msgs=msgs_live, log_b=log_b_live, trans=trans_live,
         tone_ll=parts.get("tone"), wheel_ll=parts.get("wheel"),
         rumble_offset=rumble_offset, rumble_offset_live=rumble_offset_live,
-        _pending_fn=_run_pending_reproj,
+        _pending_fn=cache(_run_pending_reproj),
     )

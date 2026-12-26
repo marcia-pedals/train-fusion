@@ -30,13 +30,14 @@ change freely, and nothing has to stay compatible.
     python -m app.export
 """
 
+import argparse
 import dataclasses
 import json
 
 import numpy as np
 from scipy import signal
 
-from common import paths
+from common import parallel, paths
 from common.recording import Recording
 from features import comb, frames, motion, phone_state
 from labels.frames import CLOSE_CHIME, OPEN, OPEN_CHIME
@@ -154,7 +155,49 @@ def export_gtfs():
     print("wrote", GTFS_OUT, f"{GTFS_OUT.stat().st_size / 1e3:.0f} kB from", zips[-1][1].name)
 
 
-def main():
+_WORKER_P: dict | None = None
+
+
+def _init_worker(p: dict) -> None:
+    global _WORKER_P
+    _WORKER_P = p
+
+
+def export_recording(rid: str, p: dict | None = None) -> str:
+    """Compute and write data/phone-sensor-fusion/app/<rid>.ref.json."""
+    if p is None:
+        p = _WORKER_P
+    f = frames.load(rid, check=False)
+    comb.preload_steady(f, rid)
+    ref = {"sway_cov": sig_all(f["sway_cov_live"]), "roll_cov": sig_all(f["roll_cov_live"]),
+           "open_chime": r(f["open_chime"], 3), "close_chime": r(f["close_chime"], 3), "rumble_db": r(f["rumble_db"], 2),
+           "vib_db": r(f["vib_db"], 2), "gyro_rms": r(f["gyro_rms"], 3),
+           "acc_mean": r(f["acc_mean"], 4), "acc_live": r(f["acc_live"], 5), "live_q": r(f["live_q"], 5),
+           "tone_spec": {str(b): r(f["tone_spec"][:, b], 2) for b in (150, 300, 475, 700)},
+           "accel_spec": {str(b): r(f["accel_spec"][:, b], 2) for b in (100, 250, 500)}}
+    # the line spectra as the tables see them (features/comb.py)
+    tone, acc = comb.steady_removed(f, "tone_spec"), comb.steady_removed(f, "accel_spec")
+    ref["tone_steady"] = {str(b): r(tone[:, b], 2) for b in (150, 300, 475, 700)}
+    ref["accel_steady"] = {str(b): r(acc[:, b], 2) for b in (100, 250, 500)}
+    res = infer.infer(p, f)
+    pats = ride_patterns(rid)
+    ref["full"], ref["causal"], ref["exact"] = (beliefs(p, f, "full", res, pats), beliefs(p, f, "causal", res, pats),
+                                                beliefs(p, f, "exact", pats=pats))
+    out = paths.derived("app", f"{rid}.ref.json")
+    out.write_text(json.dumps(ref, separators=(",", ":")))
+    return rid
+
+
+def main(argv: list[str] | None = None):
+    ap = argparse.ArgumentParser(description="Export model.json, gtfs.json, and per-recording app reference features.")
+    ap.add_argument("rids", nargs="*", help="recording ids to export references for (default: all)")
+    ap.add_argument("--jobs", type=int, default=parallel.default_jobs(),
+                    help="recordings at once (default: one per core); 1 runs serially")
+    ap.add_argument("--model-only", action="store_true", help="only write model.json and gtfs.json")
+    args = ap.parse_args(argv)
+    if args.jobs < 1:
+        raise SystemExit("--jobs: at least 1")
+
     p = json.loads((paths.PARAMS / "all.json").read_text())
     tr = trackmod.load()
     # without the jump into the door-open chime from anywhere, which model/infer.py adds
@@ -249,26 +292,24 @@ def main():
     OUT.write_text(json.dumps(model, separators=(",", ":")))
     print("wrote", OUT, f"{OUT.stat().st_size / 1e6:.2f} MB")
     export_gtfs()
+    if args.model_only:
+        return
 
-    for rid in paths.recording_ids():
-        f = frames.load(rid)
-        print(rid)
-        ref = {"sway_cov": sig_all(f["sway_cov_live"]), "roll_cov": sig_all(f["roll_cov_live"]),
-               "open_chime": r(f["open_chime"], 3), "close_chime": r(f["close_chime"], 3), "rumble_db": r(f["rumble_db"], 2),
-               "vib_db": r(f["vib_db"], 2), "gyro_rms": r(f["gyro_rms"], 3),
-               "acc_mean": r(f["acc_mean"], 4), "acc_live": r(f["acc_live"], 5), "live_q": r(f["live_q"], 5),
-               "tone_spec": {str(b): r(f["tone_spec"][:, b], 2) for b in (150, 300, 475, 700)},
-               "accel_spec": {str(b): r(f["accel_spec"][:, b], 2) for b in (100, 250, 500)}}
-        # the line spectra as the tables see them (features/comb.py)
-        tone, acc = comb.steady_removed(f, "tone_spec"), comb.steady_removed(f, "accel_spec")
-        ref["tone_steady"] = {str(b): r(tone[:, b], 2) for b in (150, 300, 475, 700)}
-        ref["accel_steady"] = {str(b): r(acc[:, b], 2) for b in (100, 250, 500)}
-        res = infer.infer(p, f)
-        pats = ride_patterns(rid)
-        ref["full"], ref["causal"], ref["exact"] = (beliefs(p, f, "full", res, pats), beliefs(p, f, "causal", res, pats),
-                                                    beliefs(p, f, "exact", pats=pats))
-        out = paths.derived("app", f"{rid}.ref.json")
-        out.write_text(json.dumps(ref, separators=(",", ":")))
+    rids = args.rids or paths.recording_ids()
+    if not rids:
+        return
+    jobs = min(args.jobs, len(rids))
+    frames.build_all(rids, jobs=jobs)
+    comb.build_steady_all(rids, jobs=jobs)
+    if jobs == 1:
+        for rid in rids:
+            export_recording(rid, p)
+            print(rid, flush=True)
+    else:
+        print(f"exporting references for {len(rids)} recording(s), {jobs} at a time", flush=True)
+        with parallel.pool(jobs, initializer=_init_worker, initargs=(p,)) as ex:
+            for rid in ex.map(export_recording, rids):
+                print(rid, flush=True)
     print("wrote reference features to", paths.derived("app", "x").parent)
 
 
