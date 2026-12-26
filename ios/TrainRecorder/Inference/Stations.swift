@@ -17,6 +17,7 @@ final class StationLayer {
     private let trueD: [Double], logTrueD: [Double]  // [a * n + b] metres from a to b (1 on the diagonal)
     private let rem: [Double]  // [a * 2 + d] metres of track ahead of station a, travelling in direction d
     private let logTransBase: [Double]  // [a * n + b] the all-stations skip prior, either way: what a span's total is taken under
+    private let yawShifts: [(m: Double, logP: Double)]  // how far along the track the phone may be from where the leg has it
     private let standing: [[Double]]  // [direction][station] compass degrees a train of that direction stands on
     let patterns: [StopPattern]
     private let logPriors: [Double]
@@ -51,6 +52,11 @@ final class StationLayer {
             if a > 0 { r[2 * a + 1] = north[a] - north[0] }
         }
         rem = r
+        let c = model.stations, most = c["YAW_SHIFT_MAX_M"]!, step = c["YAW_SHIFT_STEP_M"]!
+        let shifts = (0...Int((2 * most / step).rounded())).map { -most + Double($0) * step }
+        let weights = shifts.map { -0.5 * ($0 / c["YAW_SHIFT_SD_M"]!) * ($0 / c["YAW_SHIFT_SD_M"]!) }
+        let total = logSumExp(weights)
+        yawShifts = zip(shifts, weights).map { ($0, $1 - total) }
         let base = StationLayer.logSkip(n, model.stations["P_SKIP"]!)
         logTransBase = (0..<(n * n)).map { k in
             let (a, b) = (k / n, k % n)
@@ -67,12 +73,12 @@ final class StationLayer {
         standing = stand
         let pats = given ?? StopPattern.unknownOnly(stations: n, pSkip: model.stations["P_SKIP"]!)
         patterns = pats
-        let total = pats.reduce(0) { $0 + $1.prior }
-        logPriors = pats.map { log($0.prior / total) }
+        let totalPrior = pats.reduce(0) { $0 + $1.prior }
+        logPriors = pats.map { log($0.prior / totalPrior) }
         logT = pats.map { StationLayer.logSkip($0.stops.count, $0.pSkip) }
         logUnexp = pats.map { p in StationLayer.logUnexplained(p.stops.count) }
         local = pats.map { p in Dictionary(uniqueKeysWithValues: p.stops.enumerated().map { ($1, $0) }) }
-        patternP = pats.map { $0.prior / total }
+        patternP = pats.map { $0.prior / totalPrior }
     }
 
     /// [u * k + v] log 1 / (the stops after u), for v after u, of k stops in a row: where an
@@ -126,19 +132,23 @@ final class StationLayer {
         var heading: [Double]?  // compass degrees of travel, nan where not known
     }
 
-    /// Yaw log-likelihood along the leg from second t0 to t1, were it from station a to b.
+    /// Yaw log-likelihood along the leg from second t0 to t1, were it from station a to b,
+    /// over how far along the track the phone may be from where the leg's distance has it
+    /// (the same all leg: which car it is in, where the train stops at the platform).
     private func legYaw(_ a: Int, _ b: Int, _ dMeas: Double, _ t0: Int, _ use: [Int], _ m: Measured) -> Double {
         let direction: Double = b > a ? 1 : -1
         let on = tr.profiles[usual(direction)]
         let sa = on.station_s[a], scale = trueD[a * nS + b] / dMeas
         let o = c["YAW_OUTLIER"]!
-        var sum = 0.0
-        for t in use {
-            let pos = sa + direction * (m.dist[t] - m.dist[t0]) * scale
-            let r = (m.yaw[t]! - m.v[t] * direction * StationLayer.interp(on.curvature, pos, on.step)) / m.yawSd[t]
-            sum += log((1 - o) * exp(-0.5 * r * r) + o * 0.05)
-        }
-        return c["YAW_WEIGHT"]! * sum
+        return logSumExp(yawShifts.map { shift in
+            var sum = 0.0
+            for t in use {
+                let pos = sa + direction * ((m.dist[t] - m.dist[t0]) * scale + shift.m)
+                let r = (m.yaw[t]! - m.v[t] * direction * StationLayer.interp(on.curvature, pos, on.step)) / m.yawSd[t]
+                sum += log((1 - o) * exp(-0.5 * r * r) + o * 0.05)
+            }
+            return shift.logP + c["YAW_WEIGHT"]! * sum
+        })
     }
 
     /// The span from second t0 to t1, with `nFalse` false stops inside it, were it from

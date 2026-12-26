@@ -123,8 +123,8 @@ class AlongSecond(
     val phone: Int, val phoneBefore: Int,  // resting, held, handled: this second and the one before
     val turnedBy: Quat?,  // how the attitude turned from the second before to this one; null in the first
     // door chimes: a strong one for this second and the one before (opening, closing); any
-    // sign of a closing one; a fair sign of either
-    val opening: Boolean, val closing: Boolean, val closeHeard: Boolean, val chimed: Boolean,
+    // sign of a closing one
+    val opening: Boolean, val closing: Boolean, val closeHeard: Boolean,
 )
 
 private fun square(x: Double) = x * x
@@ -290,17 +290,17 @@ class AlongLive private constructor(
     class Read(val factor: DoubleArray, val across: Double?)
 
     /**
-     * One step of the model, t -> t + 1, out of second `now` into `next`. seenChime: a door
-     * chime has been heard by t + 1; v, pMoving: the filter's belief at t; allDv: false when
+     * One step of the model, t -> t + 1, out of second `now` into `next`. seenDoor: the
+     * filter has been sure of a door cycle by t; v, pMoving: the filter's belief at t; allDv: false when
      * the speed changes no train makes have no weight this step (no re-anchor).
      */
-    fun step(t: Int, now: AlongSecond, next: AlongSecond, seenChime: Boolean, v: Double, pMoving: Double, allDv: Boolean): Read {
+    fun step(t: Int, now: AlongSecond, next: AlongSecond, seenDoor: Boolean, v: Double, pMoving: Double, allDv: Boolean): Read {
         val accMid = (now.acc + next.acc) * 0.5
         val turning = max(now.turning, next.turning)
         val turn = turnBetween(now.liveQ, next.liveQ)
         val phone = now.phone
         val resting = phone == 0
-        if ((now.chimed || seenChime) && !seenFirstStop) resetForBoarding()
+        if (seenDoor && !seenFirstStop) resetForBoarding()
 
         // whether the train stands at a door chime, or between the two
         val sway3 = sqrt(max(now.sway.m[0] + now.sway.m[4] + now.sway.m[8], 0.0))
@@ -411,6 +411,7 @@ class AlongLive private constructor(
 
         // 3. the axis from the vibration, and which end is forward from pulling away
         var swaying = false
+        var burstStarts = false
         if (seenFirstStop && !stop && calm) {
             // a covariance on the basis: xx, xy, yy
             fun onto(m: Mat3): Vec3 {
@@ -459,11 +460,10 @@ class AlongLive private constructor(
                 val size = hNow.length
                 var counts = false
                 if (burstS > 0) {
-                    burstS += 1
                     counts = size > max(0.25, 2.2 * sd)
                 } else if (size > max(0.35, 3 * sd)) {
                     burstRun += 1
-                    if (burstRun >= 2) { burstS = 1; counts = true }
+                    if (burstRun >= 2) { burstS = 1; burstStarts = true; counts = true }
                 } else {
                     burstRun = 0
                 }
@@ -474,6 +474,7 @@ class AlongLive private constructor(
                 }
             }
         }
+        if (!stop && burstS > 0 && !burstStarts) burstS += 1  // (its seconds count on, calm or not)
         if (!resting && !stop && pMoving > 0.5) {
             early *= 0.992
             sign *= 0.998

@@ -33,6 +33,8 @@ class StationLayer(model: Model, given: List<StopPattern>? = null) {
     private val logTrueD: DoubleArray
     private val rem: DoubleArray  // [a * 2 + d] metres of track ahead of station a, travelling in direction d
     private val logTransBase: DoubleArray  // [a * n + b] the all-stations skip prior, either way: what a span's total is taken under
+    private val yawShifts: DoubleArray  // m: how far along the track the phone may be from where the leg has it
+    private val yawShiftLogP: DoubleArray
     private val standing: Array<DoubleArray>  // [direction][station] compass degrees a train of that direction stands on
     val patterns: List<StopPattern>
     private val logPriors: DoubleArray
@@ -70,6 +72,14 @@ class StationLayer(model: Model, given: List<StopPattern>? = null) {
             val a = i / 2
             if (i % 2 == 0) (if (a < n - 1) south[n - 1] - south[a] else 0.0) else (if (a > 0) north[a] - north[0] else 0.0)
         }
+        val most = k("YAW_SHIFT_MAX_M")
+        val shiftStep = k("YAW_SHIFT_STEP_M")
+        val shiftSd = k("YAW_SHIFT_SD_M")
+        val shifts = DoubleArray(roundHalfAway(2 * most / shiftStep).toInt() + 1) { -most + it * shiftStep }
+        val weights = DoubleArray(shifts.size) { -0.5 * (shifts[it] / shiftSd) * (shifts[it] / shiftSd) }
+        val totalWeight = logSumExp(weights)
+        yawShifts = shifts
+        yawShiftLogP = DoubleArray(shifts.size) { weights[it] - totalWeight }
         val base = logSkip(n, k("P_SKIP"))
         logTransBase = DoubleArray(n * n) { kk ->
             val a = kk / n
@@ -169,20 +179,26 @@ class StationLayer(model: Model, given: List<StopPattern>? = null) {
         val heading: DoubleArray?,  // compass degrees of travel, NaN where not known
     )
 
-    /** Yaw log-likelihood along the leg from second t0 to t1, were it from station a to b. */
+    /**
+     * Yaw log-likelihood along the leg from second t0 to t1, were it from station a to b,
+     * over how far along the track the phone may be from where the leg's distance has it (the
+     * same all leg: which car it is in, where the train stops at the platform).
+     */
     private fun legYaw(a: Int, b: Int, dMeas: Double, t0: Int, use: IntArray, m: Measured): Double {
         val direction = if (b > a) 1.0 else -1.0
         val on = tr.profiles[usual(direction)]
         val sa = on.station_s[a]
         val scale = trueD[a * nS + b] / dMeas
         val o = k("YAW_OUTLIER")
-        var sum = 0.0
-        for (t in use) {
-            val pos = sa + direction * (m.dist[t] - m.dist[t0]) * scale
-            val r = (m.yaw[t]!! - m.v[t] * direction * interp(on.curvature, pos, on.step)) / m.yawSd[t]
-            sum += ln((1 - o) * exp(-0.5 * r * r) + o * 0.05)
-        }
-        return k("YAW_WEIGHT") * sum
+        return logSumExp(DoubleArray(yawShifts.size) { i ->
+            var sum = 0.0
+            for (t in use) {
+                val pos = sa + direction * ((m.dist[t] - m.dist[t0]) * scale + yawShifts[i])
+                val r = (m.yaw[t]!! - m.v[t] * direction * interp(on.curvature, pos, on.step)) / m.yawSd[t]
+                sum += ln((1 - o) * exp(-0.5 * r * r) + o * 0.05)
+            }
+            yawShiftLogP[i] + k("YAW_WEIGHT") * sum
+        })
     }
 
     private class SpanObs(val lw: DoubleArray, val total: Double)

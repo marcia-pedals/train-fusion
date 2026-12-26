@@ -131,8 +131,8 @@ struct AlongSecond {
     var phone: Int, phoneBefore: Int  // resting, held, handled: this second and the one before
     var turnedBy: Quat?  // how the attitude turned from the second before to this one; nil in the first
     // door chimes: a strong one for this second and the one before (opening, closing); any
-    // sign of a closing one; a fair sign of either
-    var opening: Bool, closing: Bool, closeHeard: Bool, chimed: Bool
+    // sign of a closing one
+    var opening: Bool, closing: Bool, closeHeard: Bool
 }
 
 private func square(_ x: Double) -> Double { x * x }
@@ -244,16 +244,16 @@ struct AlongLive {
         (vImu, burstS, burstRun, fastSinceStop, legTurn) = (0, 0, 0, false, 0)
     }
 
-    /// One step of the model, t -> t + 1, out of second `now` into `next`. seenChime: a door
-    /// chime has been heard by t + 1; v, pMoving: the filter's belief at t; allDv: false when
+    /// One step of the model, t -> t + 1, out of second `now` into `next`. seenDoor: the
+    /// filter has been sure of a door cycle by t; v, pMoving: the filter's belief at t; allDv: false when
     /// the speed changes no train makes have no weight this step (no re-anchor).
     /// Returns the reading's likelihood under each speed change (any scale), and the
     /// acceleration across the track (m/s^2) where it can be trusted.
-    mutating func step(_ t: Int, _ now: AlongSecond, _ next: AlongSecond, seenChime: Bool, v: Double,
+    mutating func step(_ t: Int, _ now: AlongSecond, _ next: AlongSecond, seenDoor: Bool, v: Double,
                        pMoving: Double, allDv: Bool) -> (factor: [Double], across: Double?) {
         let accMid = (now.acc + next.acc) * 0.5, turning = max(now.turning, next.turning)
         let turn = turnBetween(now.liveQ, next.liveQ), phone = now.phone, resting = phone == 0
-        if now.chimed || seenChime, !seenFirstStop { resetForBoarding() }
+        if seenDoor, !seenFirstStop { resetForBoarding() }
 
         // whether the train stands at a door chime, or between the two
         let sway3 = max(now.sway[0, 0] + now.sway[1, 1] + now.sway[2, 2], 0).squareRoot()
@@ -352,7 +352,7 @@ struct AlongLive {
         let hNow = onBasis((now.acc - gHat) * c.g), h = onBasis((accMid - gHat) * c.g)
 
         // 3. the axis from the vibration, and which end is forward from pulling away
-        var swaying = false
+        var swaying = false, burstStarts = false
         if seenFirstStop, !stop, calm {
             func onto(_ m: simd_double3x3) -> (xx: Double, xy: Double, yy: Double) {
                 let (a, b) = (m * e1, m * e2)
@@ -395,11 +395,10 @@ struct AlongLive {
                 let size = simd_length(hNow)
                 var counts = false
                 if burstS > 0 {
-                    burstS += 1
                     counts = size > max(0.25, 2.2 * sd)
                 } else if size > max(0.35, 3 * sd) {
                     burstRun += 1
-                    if burstRun >= 2 { (burstS, counts) = (1, true) }
+                    if burstRun >= 2 { (burstS, burstStarts, counts) = (1, true, true) }
                 } else {
                     burstRun = 0
                 }
@@ -410,6 +409,7 @@ struct AlongLive {
                 }
             }
         }
+        if !stop, burstS > 0, !burstStarts { burstS += 1 }  // (its seconds count on, calm or not)
         if !resting, !stop, pMoving > 0.5 {
             early *= 0.992
             sign *= 0.998
