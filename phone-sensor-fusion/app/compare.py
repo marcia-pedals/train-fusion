@@ -16,9 +16,9 @@ Prints, per recording:
     last real stop and how likely this one was real; at the end, the most likely
     explanation of all the stops. Against the pipeline run the same way:
       (nothing)  as it is. One thing the app can't have as the pipeline does: the gyro's
-                 yaw rate over a resting stretch is about the stretch's vertical and less
-                 its median, which the pipeline takes over the whole stretch and the app
-                 over the stretch so far. Close, not equal;
+                 yaw rate leaves out the ends of a resting stretch, and short ones; the
+                 pipeline knows where a stretch ends, the app only how far it has got.
+                 Close, not always equal;
       --causal   (the app run with -causal) both without that yaw rate: these should
                  agree but for the features' rounding;
       --exact    (-exact) both without the along-track acceleration, yaw and heading: likewise.

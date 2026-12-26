@@ -38,11 +38,10 @@ import simd
 ///    where the phone rests, else the one the sideways acceleration implies) and the
 ///    compass heading of travel. Any stop may be false (not at a station).
 ///
-/// One thing can't be as the pipeline has it: the gyro's yaw rate is taken per resting
-/// stretch, about the stretch's mean vertical and less its median; the pipeline takes
-/// those over the whole stretch, this over the stretch as far as it has got at each stop.
-/// With `Options.causal` (no gyro yaw) the beliefs should match the pipeline's run the
-/// same way throughout; with `Options.exact` (no acceleration, yaw or heading) likewise
+/// One thing can't be quite as the pipeline has it: the gyro's yaw rate leaves out the last
+/// 2 s of a resting stretch, and stretches too short; the pipeline knows where a stretch
+/// ends, this only how far it has got at each stop. With `Options.causal` (no gyro yaw)
+/// the beliefs should match the pipeline's run the same way throughout; with `Options.exact` (no acceleration, yaw or heading) likewise
 /// (app/compare.py).
 final class InferenceEngine {
     struct Options: Sendable {
@@ -59,9 +58,11 @@ final class InferenceEngine {
         var tracker: AlongLive?  // (not before the gyro frame can be used)
         var from: Pending?  // the second this belief is about; nil before the first
         // the rumble's gain offset (nil: no rumble in the model), learnt from the first
-        // door chime heard on
+        // door cycle on
         var rumble: RumbleLive?
-        var seenChime = false
+        var seenDoor = false  // the belief has been sure of a door cycle
+        var leftDoor = false  // ... and then of having left it
+        var jumped = 0.0  // P(at the door-open chime, by a re-anchor no train could make)
     }
 
     /// What a step did, beyond the belief.
@@ -86,7 +87,6 @@ final class InferenceEngine {
         let toneSteady: [Float]  // the audio line spectrum with its steady lines out
         let heard: Bool  // a door-open chime is heard: the step into this second may re-anchor
         let heardSmooth: Bool  // for smoothing: only the first door-open chime cluster may re-anchor
-        let anyChime: Bool  // a door chime, opening or closing, is heard
         let along: AlongSecond  // what the acceleration's tracker reads
     }
 
@@ -103,7 +103,6 @@ final class InferenceEngine {
 
     /// A settled second, from the start: what the station layer's measurements are made from.
     private struct Second {
-        let accMean: SIMD3<Double>, gyroMean: SIMD3<Double>
         let along: AlongSecond
         var resting: Bool { along.phone == 0 }
         var heading: TravelHeading.Second  // (its direction known once the next second is settled)
@@ -112,7 +111,7 @@ final class InferenceEngine {
 
         init(_ p: Pending) {
             let f = p.frame
-            (accMean, gyroMean, along) = (f.accMean, f.gyroMean, p.along)
+            along = p.along
             heading = .init(liveQ: f.liveQ, attitude: f.attitude, magAccuracy: f.magAccuracy)
         }
 
@@ -133,6 +132,8 @@ final class InferenceEngine {
     private let dvs: [Double]  // the distinct speed changes of a step, the re-anchor's included
     private let reDv: [Int]  // per state: the speed change of its re-anchor (to a stand), in dvs
     private let dv0: Int  // no speed change, in dvs
+    private let openStays: Int  // the transition from the door-open chime to itself, in sFrom
+    private let door: [Int]  // the door cycle's states: door-open chime, doors open, door-close chime
     private let jump: [Bool]  // per state: a re-anchor from it is a speed change no train makes
     // the rumble's AR(1) residual: the distinct expected innovations (mu[to] - phi mu[from])
     // of the transitions, and each transition's, as an index into them
@@ -210,6 +211,8 @@ final class InferenceEngine {
             }
         }
         dv0 = index(0)
+        openStays = zip(sf, st).enumerated().first { $1.0 == model.open_chime_state && $1.1 == model.open_chime_state }!.offset
+        door = [model.open_chime_state, model.open_state, model.close_chime_state]
         reDv = model.v.map { index(-$0) }
         jump = model.v.map { $0 > model.along["MAX_DV"]! }
         (sFrom, sTo, sP, mFrom, mTo, mP, mDv, self.dvs) = (sf, st, sp, mf, mt, mp, md, dvs)
@@ -343,7 +346,7 @@ final class InferenceEngine {
         let wheel = wheelRecent.compactMap { $0 }
         b.wheelEvidence = wheelRecent.last.flatMap { $0 } == nil || wheel.isEmpty ? nil : wheel.reduce(0, +) / Double(wheel.count)
         let latest = prepared  // (the second this belief is about)
-        b.levels = levels(frame, alpha: now.alpha, rumble: now.seenChime ? now.rumble?.delta : nil, resting: latest.phoneState == 0)
+        b.levels = levels(frame, alpha: now.alpha, rumble: now.seenDoor ? now.rumble?.delta : nil, resting: latest.phoneState == 0)
         b.tone = Belief.Spectrum(second: frame.second, db: latest.toneSteady, raw: frame.toneRaw, hzPerBin: Double(model.dsp.fs) / Double(model.dsp.tone.nfft),
                                  lines: combLines(model.tone, speed: b.speedMoving).map { $0 * Double(model.dsp.fs) / Double(model.dsp.tone.nfft) }, speed: b.speedMoving, moving: b.modeP[0], used: true)
         b.wheel = lastWheel
@@ -409,10 +412,9 @@ final class InferenceEngine {
             turnedBy: before.map { quatMul(f.liveQ, quatConj($0.frame.liveQ)) },
             opening: open >= strong && Double(before?.frame.openChime ?? 0) >= strong,
             closing: close >= strong && Double(before?.frame.closeChime ?? 0) >= strong,
-            closeHeard: close >= model.chime_edges[0], chimed: open >= 0.2 || close >= 0.2)
+            closeHeard: close >= model.chime_edges[0])
         return Pending(frame: f, lb: lb, phoneState: state, toneRel: toneRel, toneSteady: toneSteady,
-                       heard: heard, heardSmooth: heardSmooth,
-                       anyChime: heard || Double(f.closeChime) >= model.chime_edges[0], along: along)
+                       heard: heard, heardSmooth: heardSmooth, along: along)
     }
 
     /// A second's accelerometer spectrum has arrived: finish its emissions and make it
@@ -682,29 +684,31 @@ final class InferenceEngine {
     }
 
     /// The gyro's rotation rate about the vertical in every second in `secs` (rad/s, positive
-    /// = turning left), per stretch of resting phone so far: about the stretch's mean
-    /// vertical, less its median (the gyro's bias; most track is straight). nil outside
-    /// such stretches (features/motion.py, yaw_rate, on the seconds so far).
+    /// = turning left), where the phone rests: how the attitude in the gyro frame turned from
+    /// the second before, about the vertical there. That frame has the gyro's bias out already,
+    /// so a short stretch on a curve keeps its turn. nil outside resting stretches
+    /// (features/motion.py, yaw_rate(causal=True), on the seconds so far).
     private func gyroYaw(_ secs: [Second]) -> [Double?] {
         let T = secs.count
-        let edge = Int(model.motion["EDGE_S"]!), least = Int(model.motion["MIN_STRETCH_S"]!)
+        let edge = Int(model.motion["EDGE_S"]!), least = Int(model.motion["MIN_YAW_STRETCH_S"]!)
         var out = [Double?](repeating: nil, count: T)
+        func rests(_ t: Int) -> Bool { secs[t].resting && secs[t].along.liveOK }
         var t = 0
         while t < T {
-            guard secs[t].resting else { t += 1; continue }
+            guard rests(t) else { t += 1; continue }
             var end = t
-            while end < T, secs[end].resting { end += 1 }
-            let (a, b) = (t + edge, end - edge)
+            while end < T, rests(end) { end += 1 }
+            let (a, b) = (max(t + edge, 1), end - edge)
             t = end
             guard b - a >= least else { continue }
-            var g = SIMD3<Double>()
-            for k in a..<b { g += secs[k].accMean }
-            g /= Double(b - a)
-            let up = -g / simd_length(g)  // iOS reports -1 g on the axis pointing up
-            let y = (a..<b).map { simd_dot(secs[$0].gyroMean, up) }
-            let s = y.sorted(), c = s.count
-            let median = c % 2 == 1 ? s[c / 2] : (s[c / 2 - 1] + s[c / 2]) / 2
-            for k in a..<b { out[k] = y[k - a] - median }
+            for k in a..<b {
+                guard var dq = secs[k].along.turnedBy else { continue }
+                if dq.w < 0 { dq = -dq }
+                let axis = SIMD3(dq.x, dq.y, dq.z), sine = simd_length(axis)
+                let turn = axis * (sine > 1e-12 ? 2 * atan2(sine, dq.w) / sine : 2)
+                let g = 0.5 * (secs[k - 1].along.acc + secs[k].along.acc)
+                out[k] = -simd_dot(turn, g) / max(simd_length(g), 1e-9)  // iOS reports -1 g on the axis pointing up
+            }
         }
         return out
     }
@@ -720,28 +724,22 @@ final class InferenceEngine {
         let x = Double(p.frame.rumbleDb)
         guard let from = f.from else {  // the first second: the prior times its emissions
             f.alpha = normalised(zip(f.alpha, bBase).map { $0 * $1 })
-            f.seenChime = p.anyChime
-            if f.seenChime { f.rumble?.update(x, post: f.alpha, v: model.v) }
+            f.seenDoor = door.reduce(0) { $0 + f.alpha[$1] } > 0.8
+            if f.seenDoor { f.rumble?.update(x, post: f.alpha, v: model.v, handled: p.phoneState == 2) }
             return step
         }
         // the rumble, about the gain offset learnt so far: on the step (AR(1) residual) or
-        // on this second; nothing before the first door chime (the platform's audio is
-        // forgotten then) or before the offset has locked on
+        // on this second; nothing before the first door cycle or before the offset has
+        // locked on
         var sp = sP, mp = mP
-        if let r = f.rumble {
-            if p.anyChime, !f.seenChime {
-                f.seenChime = true
-                f.rumble!.forget(1)
-            }
-            if f.seenChime, f.rumble!.delta != nil {
-                if r.usesAR {
-                    if let obs = f.rumble!.arObs(Double(from.frame.rumbleDb), x) {
-                        step.ar = obs
-                        (sp, mp) = arWeighed(obs)
-                    }
-                } else if let ll = f.rumble!.emit(x) {
-                    step.b = likelihoods(zip(lb, ll).map { $0 + $1 })
+        if let r = f.rumble, f.seenDoor, r.delta != nil {
+            if r.usesAR {
+                if let obs = r.arObs(Double(from.frame.rumbleDb), x) {
+                    step.ar = obs
+                    (sp, mp) = arWeighed(obs)
                 }
+            } else if let ll = r.emit(x) {
+                step.b = likelihoods(zip(lb, ll).map { $0 + $1 })
             }
         }
         let b = step.b
@@ -756,7 +754,7 @@ final class InferenceEngine {
             }
             var v = 0.0, moving = 0.0
             for s in nSt..<n { v += f.alpha[s] * model.v[s]; moving += f.alpha[s] }
-            let read = f.tracker!.step(from.frame.second, from.along, p.along, seenChime: f.seenChime, v: v, pMoving: moving, allDv: p.heard)
+            let read = f.tracker!.step(from.frame.second, from.along, p.along, seenDoor: f.seenDoor, v: v, pMoving: moving, allDv: p.heard)
             factor = read.factor
             step.factor = read.factor.map { Float($0) }
             (step.known, step.isStop) = (f.tracker!.locked, f.tracker!.isStop)
@@ -776,21 +774,28 @@ final class InferenceEngine {
         }
 
         let (a, jumped) = weighed(f.alpha, b, heard: p.heard, factor: factor, sp: sp, mp: mp)
-        let before = f.alpha, jump = pr * jumped * b[chime] / a.reduce(0, +)
+        // how much of the belief is at the door-open chime by a re-anchor from a speed no train
+        // stops from: by one on this step, or by an earlier one and there since
+        let before = f.alpha, stays = f.jumped * sp[openStays] * (factor?[dv0] ?? 1) * (p.heard ? 1 - pr : 1)
+        f.jumped = (stays + pr * jumped) * b[chime] / a.reduce(0, +)
         f.alpha = normalised(a)
-        // the belief jumped at boarding: it wasn't following the train, and so neither was the heading
-        if p.heard, jump > 0.3, let k = f.tracker, k.chimeStops <= 1 { f.tracker!.resetForBoarding() }
+        if !f.jumped.isFinite { f.jumped = 0 }
+        if f.jumped > 0.5 {
+            // the belief jumped at boarding: it wasn't following the train, and so neither were
+            // the heading and the rumble's offset
+            if let k = f.tracker, k.chimeStops <= 1 { f.tracker!.resetForBoarding() }
+            if !f.leftDoor { f.rumble?.forget() }
+            f.jumped = 0
+        }
         if let plain { f.tracker!.cruise(alpha: before, plain: plain, b: b, turning: turning, speeds: model.v, standing: nSt) }
-        learnRumble(&f, jumped: jump, p)
+        let pDoor = door.reduce(0) { $0 + f.alpha[$1] }
+        if !f.seenDoor {
+            f.seenDoor = pDoor > 0.8
+        } else if pDoor < 0.2 {
+            f.leftDoor = true
+        }
+        if f.seenDoor { f.rumble?.update(x, post: f.alpha, v: model.v, handled: p.phoneState == 2) }
         return step
-    }
-
-    /// The rumble's offset forgets as much as the belief jumped (by a re-anchor from a
-    /// speed no train stops from), then learns from where the belief now stands.
-    private func learnRumble(_ f: inout Filter, jumped: Double, _ p: Pending) {
-        guard f.rumble != nil else { return }
-        if p.heard, jumped.isFinite { f.rumble!.forget(jumped) }
-        if f.seenChime { f.rumble!.update(Double(p.frame.rumbleDb), post: f.alpha, v: model.v) }
     }
 
     /// The transition's probabilities, between standing states and the rest, each weighed

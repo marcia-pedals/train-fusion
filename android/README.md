@@ -350,6 +350,9 @@ written so the Python pipeline reads them unchanged:
   (`WHEEL_LAG`). On the made-up ride so can the leg distances and P(station), a little: each
   stop reads the ride so far again from the belief as it is then. The iOS app's replay is the
   same. With `infer.WHEEL_LAG = 2` they agree to rounding on the app's own features.
+  Recordings made on Android read the same way, in either app's replay: the low-pass over fast
+  samples waits 0.08 s for the samples after each point, and replay feeds whole seconds, so a
+  second is only complete with the next one fed. iPhone recordings settle 3 seconds behind.
 - On real recordings, on a laptop (the Android `bin/ios-replay-cli`):
   `./gradlew :core:replay --args="[-causal | -exact] <recording dir | sample> <out>"` writes
   the same dump as the app's replay (`<out>/<id>.jsonl`, `.tone.f32`, `.accel.f32`), then

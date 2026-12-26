@@ -33,6 +33,7 @@ struct Frame {
 /// A second comes out in two parts: almost everything as soon as the second is over
 /// (`makePromptFrame`), and the accelerometer line spectrum about 3 s later
 /// (`makeAccelSpec`), because its 5 s window is centred on the second.
+/// The motion sensors may come at any rate (`Resampler` brings them to the model's 100 Hz).
 /// Not thread-safe: use from one queue.
 final class FeatureExtractor {
     private let d: Model.DSP
@@ -59,31 +60,6 @@ final class FeatureExtractor {
     private var toneDb: [Float], toneMed: [Float], tonePool: [Float]
 
     // IMU, resampled to 100 Hz from t = 0
-    private struct Resampler {
-        var prevT = -Double.infinity
-        var prev = SIMD3<Double>()
-        var out: [SIMD3<Double>] = []
-        var base = 0
-        var count: Int { base + out.count }
-
-        mutating func add(_ t: Double, _ v: SIMD3<Double>) {
-            // np.interp onto the grid k / 100: linear between samples, the first value held before it
-            while Double(count) * 0.01 <= t {
-                let g = Double(count) * 0.01
-                out.append(prevT == -.infinity || t == prevT ? v : prev + (v - prev) * ((g - prevT) / (t - prevT)))
-            }
-            (prevT, prev) = (t, v)
-        }
-
-        subscript(i: Int) -> SIMD3<Double> { out[max(i, base) - base] }
-
-        mutating func trim(before i: Int) {
-            guard i > base else { return }
-            out.removeFirst(min(i - base, out.count))
-            base = i
-        }
-    }
-
     private var accel = Resampler()
     private var gyro = Resampler()
     private var rot = Resampler()  // iOS's bias-corrected rotation rate
@@ -453,5 +429,91 @@ final class FeatureExtractor {
         var scale = 1 / Float(per)
         vDSP_vsmul(f.toneSpec, 1, &scale, &f.toneSpec, 1, vDSP_Length(t.bins))
         vDSP_vsmul(f.toneRaw, 1, &scale, &f.toneRaw, 1, vDSP_Length(t.bins))
+    }
+}
+
+/// A motion sensor's samples, at whatever rate and however unevenly they come, on the model's
+/// 100 Hz grid (sample k at time k / 100).
+///
+/// At about 100 Hz, which an iPhone records at and the model was fitted on, a grid point is
+/// interpolated linearly between the samples either side, as the pipeline does (np.interp).
+/// Samples that come faster (`fastHz` and up: a replay of an Android phone's recording) would
+/// have everything above 50 Hz folded onto the frequencies the model reads that way, so there
+/// a grid point is a low-pass filter's output instead: a windowed sinc over the samples within
+/// `half` of it (features/frames.py, _low_pass_fast; the Android app's Resampler.kt). That
+/// makes a grid point wait `half` for the samples after it.
+private struct Resampler {
+    private static let half = 0.08  // s, the filter's reach to either side
+    private static let cutoff = 45.0  // Hz, where it is down to half: nearly nothing left above 60
+    private static let fastHz = 150.0
+    private static let recent = 16  // samples the rate is judged from
+    private static let gap = 0.02  // s: with samples further apart than this in reach, not filtered
+
+    private var samples: [(t: Double, v: SIMD3<Double>)] = []  // what grid points to come may need
+    private(set) var out: [SIMD3<Double>] = []
+    private(set) var base = 0  // the grid index of out[0]
+    var count: Int { base + out.count }
+
+    mutating func add(_ t: Double, _ v: SIMD3<Double>) {
+        samples.append((t, v))
+        let fast = isFast
+        while true {
+            let g = Double(count) * 0.01
+            if g > t || (fast && g + Self.half > t) { break }
+            out.append((fast ? filtered(g) : nil) ?? interpolated(g))
+        }
+        // kept: the samples in reach of the next grid point, the one before it, and those the rate is judged from
+        let from = Double(count) * 0.01 - Self.half
+        var drop = 0
+        while samples.count - drop > Self.recent, samples[drop + 1].t < from { drop += 1 }
+        if drop > 0 { samples.removeFirst(drop) }
+    }
+
+    subscript(i: Int) -> SIMD3<Double> { out[max(i, base) - base] }
+
+    mutating func trim(before i: Int) {
+        guard i > base else { return }
+        out.removeFirst(min(i - base, out.count))
+        base = i
+    }
+
+    private var isFast: Bool {
+        guard samples.count >= Self.recent else { return false }
+        let span = samples[samples.count - 1].t - samples[samples.count - Self.recent].t
+        return span > 0 && Double(Self.recent - 1) / span >= Self.fastHz
+    }
+
+    /// np.interp: linear between samples, the first value held before it.
+    private func interpolated(_ g: Double) -> SIMD3<Double> {
+        var i = samples.count - 1  // the first sample at or after g (the last one is)
+        while i > 0, samples[i - 1].t >= g { i -= 1 }
+        let b = samples[i]
+        guard i > 0 else { return b.v }
+        let a = samples[i - 1]
+        return b.t == a.t ? b.v : a.v + (b.v - a.v) * ((g - a.t) / (b.t - a.t))
+    }
+
+    /// The low-pass at g; nil where the samples don't cover its reach (the start, a gap).
+    private func filtered(_ g: Double) -> SIMD3<Double>? {
+        let lo = g - Self.half, hi = g + Self.half
+        var sum = SIMD3<Double>(), weights = 0.0
+        var reached = lo  // up to where there are samples
+        for (i, s) in samples.enumerated() where s.t >= lo {
+            if s.t - reached > Self.gap { return nil }
+            reached = s.t
+            if s.t > hi { break }
+            // each sample stands for the time around it (they needn't be evenly spaced)
+            let before = i > 0 ? samples[i - 1].t : s.t, after = i + 1 < samples.count ? samples[i + 1].t : s.t
+            let w = Self.kernel(s.t - g) * (after - before)
+            sum += s.v * w
+            weights += w
+        }
+        return hi - reached > Self.gap || weights <= 0 ? nil : sum / weights
+    }
+
+    /// A sinc with its cutoff at `cutoff`, under a Hann window.
+    private static func kernel(_ x: Double) -> Double {
+        let a = 2 * Double.pi * cutoff * x
+        return (abs(a) < 1e-9 ? 1 : sin(a) / a) * (0.5 + 0.5 * cos(Double.pi * x / half))
     }
 }

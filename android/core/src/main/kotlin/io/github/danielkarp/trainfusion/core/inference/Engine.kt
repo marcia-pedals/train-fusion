@@ -1,5 +1,6 @@
 package io.github.danielkarp.trainfusion.core.inference
 
+import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.ln
@@ -49,11 +50,10 @@ import kotlin.math.sqrt
  *    where the phone rests, else the one the sideways acceleration implies) and the
  *    compass heading of travel. Any stop may be false (not at a station).
  *
- * One thing can't be as the pipeline has it: the gyro's yaw rate is taken per resting
- * stretch, about the stretch's mean vertical and less its median; the pipeline takes
- * those over the whole stretch, this over the stretch as far as it has got at each stop.
- * With [Options.causal] (no gyro yaw) the beliefs should match the pipeline's run the
- * same way throughout; with [Options.exact] (no acceleration, yaw or heading) likewise
+ * One thing can't be quite as the pipeline has it: the gyro's yaw rate leaves out the last
+ * 2 s of a resting stretch, and stretches too short; the pipeline knows where a stretch
+ * ends, this only how far it has got at each stop. With [Options.causal] (no gyro yaw)
+ * the beliefs should match the pipeline's run the same way throughout; with [Options.exact] (no acceleration, yaw or heading) likewise
  * (app/compare.py).
  *
  * `deviceMotion`: whether the OS's fused device motion will be fed ([FeatureExtractor]).
@@ -83,11 +83,13 @@ class InferenceEngine(
         var tracker: AlongLive? = null,  // (not before the gyro frame can be used)
         var from: Pending? = null,  // the second this belief is about; null before the first
         // the rumble's gain offset (null: no rumble in the model), learnt from the first
-        // door chime heard on
+        // door cycle on
         var rumble: RumbleLive?,
-        var seenChime: Boolean = false,
+        var seenDoor: Boolean = false,  // the belief has been sure of a door cycle
+        var leftDoor: Boolean = false,  // ... and then of having left it
+        var jumped: Double = 0.0,  // P(at the door-open chime, by a re-anchor no train could make)
     ) {
-        fun copy() = Filter(alpha.copyOf(), tracker?.copy(), from, rumble?.copy(), seenChime)
+        fun copy() = Filter(alpha.copyOf(), tracker?.copy(), from, rumble?.copy(), seenDoor, leftDoor, jumped)
     }
 
     /** What a step did, beyond the belief. */
@@ -112,7 +114,6 @@ class InferenceEngine(
         val toneSteady: FloatArray,  // the audio line spectrum with its steady lines out
         val heard: Boolean,  // a door-open chime is heard: the step into this second may re-anchor
         val heardSmooth: Boolean,  // for smoothing: only the first door-open chime cluster may re-anchor
-        val anyChime: Boolean,  // a door chime, opening or closing, is heard
         val along: AlongSecond,  // what the acceleration's tracker reads
     )
 
@@ -129,8 +130,6 @@ class InferenceEngine(
 
     /** A settled second, from the start: what the station layer's measurements are made from. */
     private class Second(
-        val accMean: Vec3,
-        val gyroMean: Vec3,
         val along: AlongSecond,
         val heading: TravelHeading.Second,  // (its direction known once the next second is settled)
         // known once the next second is settled: what the step out of this one gave
@@ -139,7 +138,7 @@ class InferenceEngine(
         var isStop: Boolean = false,
     ) {
         constructor(p: Pending) : this(
-            p.frame.accMean, p.frame.gyroMean, p.along,
+            p.along,
             TravelHeading.Second(p.frame.liveQ, p.frame.attitude, p.frame.magAccuracy),
         )
 
@@ -147,7 +146,7 @@ class InferenceEngine(
 
         /** This second with another heading and yaw rate: a copy, as these are shared. */
         fun with(uFrame: Vec3?, yawCross: Double?, axis: Vec3? = this.axis, isStop: Boolean = this.isStop) = Second(
-            accMean, gyroMean, along,
+            along,
             TravelHeading.Second(heading.liveQ, heading.attitude, heading.magAccuracy, uFrame), yawCross, axis, isStop,
         )
 
@@ -177,6 +176,9 @@ class InferenceEngine(
     private val dvs: DoubleArray  // the distinct speed changes of a step, the re-anchor's included
     private val reDv: IntArray  // per state: the speed change of its re-anchor (to a stand), in dvs
     private val dv0: Int  // no speed change, in dvs
+    private val openStays: Int  // the transition from the door-open chime to itself, in sFrom
+    // the door cycle's states: door-open chime, doors open, door-close chime
+    private val door = intArrayOf(model.open_chime_state, model.open_state, model.close_chime_state)
     private val jump: BooleanArray  // per state: a re-anchor from it is a speed change no train makes
     // the rumble's AR(1) residual: the distinct expected innovations (mu[to] - phi mu[from])
     // of the transitions, and each transition's, as an index into them
@@ -276,6 +278,7 @@ class InferenceEngine(
             }
         }
         dv0 = index(0.0)
+        openStays = sf.indices.first { sf[it] == model.open_chime_state && st[it] == model.open_chime_state }
         reDv = IntArray(model.v.size) { index(-model.v[it]) }
         jump = BooleanArray(model.v.size) { model.v[it] > model.along.getValue("MAX_DV") }
         sFrom = sf.toIntArray(); sTo = st.toIntArray(); sP = sp.toDoubleArray()
@@ -419,7 +422,7 @@ class InferenceEngine(
         val wheel = wheelRecent.filterNotNull()
         b.wheelEvidence = if (wheelRecent.lastOrNull() == null || wheel.isEmpty()) null else wheel.sum() / wheel.size
         val latest = prepared  // (the second this belief is about)
-        b.levels = levels(frame, now.alpha, if (now.seenChime) now.rumble?.delta else null, latest.phoneState == 0)
+        b.levels = levels(frame, now.alpha, if (now.seenDoor) now.rumble?.delta else null, latest.phoneState == 0)
         b.tone = Belief.Spectrum(
             frame.second, latest.toneSteady, frame.toneRaw, model.dsp.fs.toDouble() / model.dsp.tone.nfft,
             combLines(model.tone, b.speedMoving).map { it * model.dsp.fs / model.dsp.tone.nfft }, b.speedMoving, b.modeP[0], true,
@@ -491,11 +494,10 @@ class InferenceEngine(
             turnedBy = before?.let { f.liveQ * it.frame.liveQ.conjugate },
             opening = open >= strong && (before?.frame?.openChime ?: 0f).toDouble() >= strong,
             closing = close >= strong && (before?.frame?.closeChime ?: 0f).toDouble() >= strong,
-            closeHeard = close >= model.chime_edges[0], chimed = open >= 0.2 || close >= 0.2,
+            closeHeard = close >= model.chime_edges[0],
         )
         return Pending(
-            f, lb, state, toneRel, toneSteady, heard, heardSmooth,
-            anyChime = heard || f.closeChime.toDouble() >= model.chime_edges[0], along = along,
+            f, lb, state, toneRel, toneSteady, heard, heardSmooth, along,
         )
     }
 
@@ -792,33 +794,35 @@ class InferenceEngine(
 
     /**
      * The gyro's rotation rate about the vertical in every second in `secs` (rad/s, positive
-     * = turning left), per stretch of resting phone so far: about the stretch's mean
-     * vertical, less its median (the gyro's bias; most track is straight). null outside
-     * such stretches (features/motion.py, yaw_rate, on the seconds so far).
+     * = turning left), where the phone rests: how the attitude in the gyro frame turned from
+     * the second before, about the vertical there. That frame has the gyro's bias out already,
+     * so a short stretch on a curve keeps its turn. null outside resting stretches
+     * (features/motion.py, yaw_rate(causal=True), on the seconds so far).
      */
     private fun gyroYaw(secs: List<Second>): Array<Double?> {
         val T = secs.size
         val edge = model.motion.getValue("EDGE_S").toInt()
-        val least = model.motion.getValue("MIN_STRETCH_S").toInt()
+        val least = model.motion.getValue("MIN_YAW_STRETCH_S").toInt()
         val out = arrayOfNulls<Double>(T)
+        fun rests(t: Int) = secs[t].resting && secs[t].along.liveOK
         var t = 0
         while (t < T) {
-            if (!secs[t].resting) { t += 1; continue }
+            if (!rests(t)) { t += 1; continue }
             var end = t
-            while (end < T && secs[end].resting) end += 1
-            val a = t + edge
+            while (end < T && rests(end)) end += 1
+            val a = max(t + edge, 1)
             val b = end - edge
             t = end
             if (b - a < least) continue
-            var g = Vec3()
-            for (k in a until b) g += secs[k].accMean
-            g /= (b - a).toDouble()
-            val up = -g / g.length  // accelerometer readings have iOS's sign: -1 g on the axis pointing up
-            val y = DoubleArray(b - a) { secs[a + it].gyroMean dot up }
-            val s = y.sortedArray()
-            val c = s.size
-            val median = if (c % 2 == 1) s[c / 2] else (s[c / 2 - 1] + s[c / 2]) / 2
-            for (k in a until b) out[k] = y[k - a] - median
+            for (k in a until b) {
+                val dq = secs[k].along.turnedBy ?: continue
+                val s = if (dq.w < 0) -1.0 else 1.0
+                val axis = Vec3(s * dq.x, s * dq.y, s * dq.z)
+                val sine = axis.length
+                val turn = axis * (if (sine > 1e-12) 2 * atan2(sine, s * dq.w) / sine else 2.0)
+                val g = (secs[k - 1].along.acc + secs[k].along.acc) * 0.5
+                out[k] = -(turn dot g) / max(g.length, 1e-9)  // readings have iOS's sign: -1 g on the axis pointing up
+            }
         }
         return out
     }
@@ -841,32 +845,26 @@ class InferenceEngine(
         val from = f.from
         if (from == null) {  // the first second: the prior times its emissions
             f.alpha = normalised(DoubleArray(n) { f.alpha[it] * bBase[it] })
-            f.seenChime = p.anyChime
-            if (f.seenChime) f.rumble?.update(x, f.alpha, model.v)
+            f.seenDoor = door.sumOf { f.alpha[it] } > 0.8
+            if (f.seenDoor) f.rumble?.update(x, f.alpha, model.v, handled = p.phoneState == 2)
             return step
         }
         // the rumble, about the gain offset learnt so far: on the step (AR(1) residual) or
-        // on this second; nothing before the first door chime (the platform's audio is
-        // forgotten then) or before the offset has locked on
+        // on this second; nothing before the first door cycle or before the offset has
+        // locked on
         var sp = sP
         var mp = mP
         val r = f.rumble
-        if (r != null) {
-            if (p.anyChime && !f.seenChime) {
-                f.seenChime = true
-                r.forget(1.0)
-            }
-            if (f.seenChime && r.delta != null) {
-                if (r.usesAR) {
-                    r.arObs(from.frame.rumbleDb.toDouble(), x)?.let { obs ->
-                        step.ar = obs
-                        val w = arWeighed(obs)
-                        sp = w.first
-                        mp = w.second
-                    }
-                } else {
-                    r.emit(x)?.let { ll -> step.b = likelihoods(DoubleArray(n) { lb[it] + ll[it] }) }
+        if (r != null && f.seenDoor && r.delta != null) {
+            if (r.usesAR) {
+                r.arObs(from.frame.rumbleDb.toDouble(), x)?.let { obs ->
+                    step.ar = obs
+                    val w = arWeighed(obs)
+                    sp = w.first
+                    mp = w.second
                 }
+            } else {
+                r.emit(x)?.let { ll -> step.b = likelihoods(DoubleArray(n) { lb[it] + ll[it] }) }
             }
         }
         val b = step.b
@@ -882,7 +880,7 @@ class InferenceEngine(
             var v = 0.0
             var moving = 0.0
             for (s in nSt until n) { v += alpha[s] * model.v[s]; moving += alpha[s] }
-            val read = tracker.step(from.frame.second, from.along, p.along, f.seenChime, v, moving, allDv = p.heard)
+            val read = tracker.step(from.frame.second, from.along, p.along, f.seenDoor, v, moving, allDv = p.heard)
             factor = read.factor
             step.factor = FloatArray(read.factor.size) { read.factor[it].toFloat() }
             step.known = tracker.locked
@@ -904,25 +902,28 @@ class InferenceEngine(
         }
 
         val (a, jumped) = weighed(alpha, b, p.heard, factor, sp, mp)
-        val jump = pr * jumped * b[chime] / a.sum()
+        // how much of the belief is at the door-open chime by a re-anchor from a speed no train
+        // stops from: by one on this step, or by an earlier one and there since
+        val stays = f.jumped * sp[openStays] * (factor?.get(dv0) ?: 1.0) * (if (p.heard) 1 - pr else 1.0)
+        f.jumped = (stays + pr * jumped) * b[chime] / a.sum()
         f.alpha = normalised(a)
-        f.tracker?.let {
-            // the belief jumped at boarding: it wasn't following the train, and so neither was the heading
-            if (p.heard && jump > 0.3 && it.chimeStops <= 1) it.resetForBoarding()
-            if (plain != null) it.cruise(alpha, plain, b, turning, model.v, nSt)
+        if (!f.jumped.isFinite()) f.jumped = 0.0
+        if (f.jumped > 0.5) {
+            // the belief jumped at boarding: it wasn't following the train, and so neither were
+            // the heading and the rumble's offset
+            f.tracker?.let { if (it.chimeStops <= 1) it.resetForBoarding() }
+            if (!f.leftDoor) r?.forget()
+            f.jumped = 0.0
         }
-        learnRumble(f, jump, p)
+        if (plain != null) f.tracker?.cruise(alpha, plain, b, turning, model.v, nSt)
+        val pDoor = door.sumOf { f.alpha[it] }
+        if (!f.seenDoor) {
+            f.seenDoor = pDoor > 0.8
+        } else if (pDoor < 0.2) {
+            f.leftDoor = true
+        }
+        if (f.seenDoor) r?.update(x, f.alpha, model.v, handled = p.phoneState == 2)
         return step
-    }
-
-    /**
-     * The rumble's offset forgets as much as the belief jumped (by a re-anchor from a speed
-     * no train stops from), then learns from where the belief now stands.
-     */
-    private fun learnRumble(f: Filter, jumped: Double, p: Pending) {
-        val r = f.rumble ?: return
-        if (p.heard && jumped.isFinite()) r.forget(jumped)
-        if (f.seenChime) r.update(p.frame.rumbleDb.toDouble(), f.alpha, model.v)
     }
 
     /**

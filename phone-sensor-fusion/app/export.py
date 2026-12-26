@@ -17,8 +17,8 @@
       port against (app/compare.py). The beliefs three times:
         "full"    as the pipeline has them;
         "causal"  without the gyro's own yaw rate (features/motion.py yaw_rate), the one
-                  thing in them that looks ahead (a resting stretch's vertical and bias
-                  are taken over the whole stretch): the app, run the same way (launch
+                  thing in them that looks ahead (by 2 s, and to whether a resting stretch
+                  gets long enough): the app, run the same way (launch
                   argument -causal), should agree with this throughout;
         "exact"   without the along-track acceleration, yaw and heading (-exact): the
                   filter and the station layer on distances alone.
@@ -192,7 +192,8 @@ def main():
         "level": {k.replace("/", "_"): level(v) for k, v in p["level"].items()},
         "level_outlier": emissions.LEVEL_OUTLIER, "level_floor": emissions.LEVEL_FLOOR,
         # the rumble's causal gain offset (model/emissions.py RumbleLive)
-        "rumble_live": {k: float(getattr(emissions, f"RUMBLE_LIVE_{k}")) for k in ("INIT_N", "MAX_W", "MAX_SD", "INIT_SD", "CRUISE_V")},
+        "rumble_live": {k: float(getattr(emissions, f"RUMBLE_LIVE_{k}")) for k in (
+            "INIT_N", "MAX_W", "MAX_SD", "INIT_SD", "CRUISE_V", "GRID_HALF", "GRID_STEP")},
         "accel": {"outlier": emissions.ACCEL_OUTLIER[0], "sd_outlier": emissions.ACCEL_OUTLIER[1]},
         # the acceleration's tracker (model/along.py Live)
         "along": {k: float(getattr(along, k)) for k in (
@@ -200,7 +201,7 @@ def main():
             "ZERO_START_SD", "MAX_DV", "CALM_TURNING", "CHIME_STRONG", "FAST_V", "RING_DIRS",
             "CROSS_GAIN", "CROSS_REL_SD", "CROSS_MIN_V", "CROSS_MAX_TURN")},
         "reproject_min_t": infer._REPROJ_MIN_T,  # no re-projection at a stop before this second
-        "motion": {"BASE_S": motion.BASE_S, "MIN_STRETCH_S": motion.MIN_STRETCH_S, "EDGE_S": motion.EDGE_S,
+        "motion": {"BASE_S": motion.BASE_S, "MIN_YAW_STRETCH_S": motion.MIN_YAW_STRETCH_S, "EDGE_S": motion.EDGE_S,
                    "GYRO_STILL": frames.GYRO_STILL, "GYRO_STILL_MIN": frames.GYRO_STILL_MIN, "LIVE_QUIET_RMS": frames.LIVE_QUIET_RMS,
                    "LIVE_BIAS_INIT": frames.LIVE_BIAS_INIT, "LIVE_BIAS_JUMP": frames.LIVE_BIAS_JUMP, "LIVE_BIAS_SLEW": frames.LIVE_BIAS_SLEW,
                    "LIVE_REANCHOR_AC": frames.LIVE_REANCHOR_AC},
@@ -237,6 +238,7 @@ def main():
         "stations": {k: float(getattr(stations, k)) for k in (
             "P_SKIP", "LEG_CORE", "LEG_SD", "LEG_OUTLIER_B", "LEG_PRUNE", "P_UNEXPLAINED", "P_FALSE",
             "YAW_SD", "YAW_OUTLIER", "YAW_WEIGHT", "YAW_FREE_FALLBACK", "MIN_YAW_SPEED", "YAW_CROSS_SD",
+            "YAW_SHIFT_MAX_M", "YAW_SHIFT_STEP_M", "YAW_SHIFT_SD_M",
             "MIN_MAG_ACCURACY", "HEADING_MAX_DRIFT", "HEADING_DRIFT_WINDOW_S",
             "HEADING_SD", "HEADING_OUTLIER", "HEADING_P_BAD", "HEADING_VS_ANY",
             "START_CHIME_S", "START_CHIME_MIN", "STAND_AFTER_MOVING_S", "STAND_MIN_S", "TERMINUS_TOL_M")},
