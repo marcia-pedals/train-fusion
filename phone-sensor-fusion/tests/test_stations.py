@@ -545,3 +545,22 @@ def test_yaw_marginalizes_car_position_longitudinal_shift():
     ll = stations._leg_yaw_ll(tr, dist, res.v, meas, t0, t1,
                               np.array([i_sjd, i_mlb]), np.array([i_scl, i_brg]), d)
     assert ll[0] > ll[1] + 20.0
+
+
+def test_profile_curvature_at_matches_np_interp():
+    """Uniform-grid curvature_at must agree with np.interp (arrays, scalars, clamping, NaNs)
+    and fall back cleanly for non-uniform grids."""
+    tr = trackmod.load()
+    prof = tr.profile(trackmod.SOUTH)
+    xs = np.array([-50.0, 0.0, 3.7, 10.0, 1234.5, prof.s[-1], prof.s[-1] + 100.0])
+    assert np.allclose(prof.curvature_at(xs), np.interp(xs, prof.s, prof.curvature), rtol=0, atol=1e-15)
+    assert abs(prof.curvature_at(1234.5) - float(np.interp(1234.5, prof.s, prof.curvature))) < 1e-15
+    with_nan = np.array([5.0, np.nan, 15.0])
+    got = prof.curvature_at(with_nan)
+    assert np.isnan(got[1]) and np.allclose(got[[0, 2]], np.interp([5.0, 15.0], prof.s, prof.curvature), rtol=0, atol=1e-15)
+    nonuniform = trackmod.Profile(
+        "test", "sb", s=np.array([0.0, 10.0, 25.0]), curvature=np.array([0.0, 1.0, 4.0]),
+        heading=np.zeros(3), elev_s=np.array([0.0, 25.0]), elev=np.zeros(2),
+    )
+    assert nonuniform._uniform_s is None
+    assert np.allclose(nonuniform.curvature_at([5.0, 17.5]), [0.5, 2.5])

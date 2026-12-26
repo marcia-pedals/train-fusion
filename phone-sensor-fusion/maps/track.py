@@ -31,8 +31,33 @@ class Profile:
     elev_s: np.ndarray  # every 50 m
     elev: np.ndarray  # m above sea level there
 
+    @cached_property
+    def _uniform_s(self) -> tuple[float, float] | None:
+        if len(self.s) < 2:
+            return None
+        d = np.diff(self.s)
+        step = float(d[0])
+        if step > 0 and np.allclose(d, step, rtol=0.0, atol=1e-9):
+            return float(self.s[0]), 1.0 / step
+        return None
+
     def curvature_at(self, s):
-        return np.interp(s, self.s, self.curvature)
+        info = self._uniform_s
+        if info is None:
+            return np.interp(s, self.s, self.curvature)
+        s0, inv = info
+        y = self.curvature
+        n = len(y) - 1
+        u = (np.asarray(s, dtype=float) - s0) * inv
+        nan = np.isnan(u)
+        if nan.any():
+            u = np.where(nan, 0.0, u)
+        u = np.clip(u, 0.0, float(n))
+        i = np.minimum(u.astype(np.intp), n - 1)
+        out = y[i] + (u - i) * (y[i + 1] - y[i])
+        if nan.any():
+            out = np.where(nan, np.nan, out)
+        return float(out) if np.ndim(s) == 0 else out
 
     def heading_at(self, s, direction=SOUTH):
         """Compass heading (degrees) of travel in the direction (may be an array, broadcast
