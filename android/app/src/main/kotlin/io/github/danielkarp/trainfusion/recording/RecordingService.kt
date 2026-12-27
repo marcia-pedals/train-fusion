@@ -57,7 +57,6 @@ class RecordingService : Service() {
         return NotificationCompat.Builder(this, TrainFusionApp.CHANNEL_RECORDING)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Recording a ride")
-            .setContentText("Audio and motion stay on this phone unless you choose to share them.")
             .setWhen(started)
             .setUsesChronometer(true)
             .setShowWhen(true)
