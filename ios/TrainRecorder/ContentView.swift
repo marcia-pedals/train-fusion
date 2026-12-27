@@ -522,7 +522,10 @@ private struct RideSheet: View {
                 }
                 Section("Level") {
                     Picker("Level", selection: $position) {
-                        ForEach(RideInfo.Position.allCases, id: \.self) { Text($0 == .unspecified ? "Unset" : $0.rawValue.capitalized).tag($0) }
+                        ForEach(RideInfo.Position.allCases, id: \.self) { p in
+                            Text(p == .unspecified ? "Unset" : p.rawValue.capitalized).tag(p)
+                                .disabled(p != position && !RideInfo.fits(position: p, end: end))
+                        }
                     }
                     .pickerStyle(.segmented)
                     .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
@@ -532,6 +535,7 @@ private struct RideSheet: View {
                         // (shorter than End.label: "Northern side" doesn't fit a segment)
                         ForEach(RideInfo.End.allCases, id: \.self) { end in
                             Text([.north: "North", .middle: "Middle", .south: "South"][end] ?? "Unset").tag(end)
+                                .disabled(end != self.end && !RideInfo.fits(position: position, end: end))
                         }
                     }
                     .pickerStyle(.segmented)

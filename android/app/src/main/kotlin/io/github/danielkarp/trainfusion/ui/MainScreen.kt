@@ -509,12 +509,12 @@ internal fun RideSheetContent(saved: RideInfo?, onSave: (RideInfo?) -> Unit, onD
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth().focusRequester(carFocus))
         problem?.let { Text(it, color = Palette.red, fontSize = 13.sp) }
         Text("Level", fontSize = 13.sp, color = Palette.secondary)
-        Segments(RideInfo.Position.entries, position, { position = it }) {
+        Segments(RideInfo.Position.entries, position, { position = it }, { it == position || RideInfo.fits(it, end) }) {
             if (it == RideInfo.Position.UNSPECIFIED) "Unset" else it.raw.replaceFirstChar { c -> c.uppercase() }
         }
         Text("Side of car", fontSize = 13.sp, color = Palette.secondary)
         // (shorter than End.label: "Northern side" doesn't fit a segment)
-        Segments(RideInfo.End.entries, end, { end = it }) {
+        Segments(RideInfo.End.entries, end, { end = it }, { it == end || RideInfo.fits(position, it) }) {
             when (it) {
                 RideInfo.End.UNSPECIFIED -> "Unset"
                 RideInfo.End.NORTH -> "North"
@@ -529,13 +529,14 @@ internal fun RideSheetContent(saved: RideInfo?, onSave: (RideInfo?) -> Unit, onD
     LaunchedEffect(Unit) { if (car.isEmpty()) runCatching { carFocus.requestFocus() } }
 }
 
-/** A choice of one of `all`, as segments. */
+/** A choice of one of `all`, as segments; those not `enabled` are greyed out and can't be chosen. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun <T> Segments(all: List<T>, selected: T, onSelect: (T) -> Unit, label: (T) -> String) {
+private fun <T> Segments(all: List<T>, selected: T, onSelect: (T) -> Unit, enabled: (T) -> Boolean, label: (T) -> String) {
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         all.forEachIndexed { i, x ->
-            SegmentedButton(selected = selected == x, onClick = { onSelect(x) }, shape = SegmentedButtonDefaults.itemShape(i, all.size), icon = {}) {
+            SegmentedButton(selected = selected == x, onClick = { onSelect(x) }, shape = SegmentedButtonDefaults.itemShape(i, all.size), icon = {},
+                enabled = enabled(x)) {
                 Text(label(x), maxLines = 1, fontSize = 13.sp)
             }
         }

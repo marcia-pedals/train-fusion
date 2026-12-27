@@ -370,6 +370,13 @@ data class RideInfo(
             if (!digits(trip) || trip.length != 3 || trip[0] !in TRIP_FIRST_DIGITS) "A trip number has 3 digits and starts with 1, 3, 4, 5, 6 or 9." else null
 
         /**
+         * Whether the car sheet offers this level with this side: the vestibules are at the
+         * cars' ends, so it greys out Vestibule while Middle is chosen and Middle while
+         * Vestibule is. Only the sheet asks; meta.json and the API still take a middle vestibule.
+         */
+        fun fits(position: Position, end: End): Boolean = !(position == Position.VESTIBULE && end == End.MIDDLE)
+
+        /**
          * What's wrong with a typed car number, or null. Deliberately loose: the exact set of car
          * numbers changes with the fleet.
          */
