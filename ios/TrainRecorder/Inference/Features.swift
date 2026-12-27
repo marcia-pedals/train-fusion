@@ -20,10 +20,9 @@ struct Frame {
     var accLive = SIMD3<Double>()  // mean specific force in it, g
     var liveQ = Quat(0, 0, 0, 1)  // the phone's attitude in it at the second's middle
     var liveOK = true  // whether that frame can be used yet
-    // the carbody's vibration in it, as covariances over the second: the acceleration in
-    // 0.5-1.5 Hz ((m/s^2)^2, sway across the track), the rotation rate in 1-3 Hz ((rad/s)^2,
-    // roll about it)
-    var swayCov = simd_double3x3(), rollCov = simd_double3x3()
+    // the carbody's sway across the track in it: the covariance over the second of the
+    // acceleration in 0.5-1.5 Hz ((m/s^2)^2)
+    var swayCov = simd_double3x3()
     var attitude: Quat?  // iOS's: phone axes -> world (x magnetic north, y west, z up), at the second's middle
     var magAccuracy: Int?  // the magnetometer's calibration then: -1 uncalibrated, 0 low, 1 medium, 2 high
 }
@@ -72,7 +71,7 @@ final class FeatureExtractor {
     private var lastQuiet = false  // whether the second before was quiet by iOS's rate
     private var frameQ = Quat(0, 0, 0, 1)  // the phone's attitude in the gyro frame, at the next sample to integrate
     private var gyroLow: [SOSFilter]  // per axis: the low-pass before the gyro's level
-    private var sway: [SOSFilter], roll: [SOSFilter]  // per axis of the gyro frame
+    private var sway: [SOSFilter]  // per axis of the gyro frame
     private var firstGyro: SIMD3<Double>?, firstAcc: SIMD3<Double>?  // where those filters start from
     private var stillMedians: [[Double]] = [[], [], []]  // per axis, sorted: the gyro's median in each still second so far
     private var stillBias = SIMD3<Double>()
@@ -115,7 +114,6 @@ final class FeatureExtractor {
         vib = SOSFilter(d.vib_sos)
         gyroLow = [SOSFilter](repeating: SOSFilter(d.gyro_sos), count: 3)
         sway = [SOSFilter](repeating: SOSFilter(d.sway_sos), count: 3)
-        roll = [SOSFilter](repeating: SOSFilter(d.roll_sos), count: 3)
         chimeSpec = SegmentSpectrum(window: d.chime.window, nfft: d.chime.nwin, fs: Float(d.fs))
         toneSpec = SegmentSpectrum(window: d.tone.window, nfft: d.tone.nfft, fs: Float(d.fs))
         accelSpec = SegmentSpectrum(window: d.accel.window, nfft: d.accel.nfft, fs: 100)
@@ -249,10 +247,9 @@ final class FeatureExtractor {
                 rotSq += simd_length_squared(rot[k])
             }
             let rate = deviceMotion ? liveBias.map { gyro[k] - $0 } ?? rot[k] : gyro[k] - stillBias
-            // the carbody's vibration (features/frames.py, vibration_covs)
+            // the carbody's sway (features/frames.py, sway_cov)
             if firstAcc == nil { firstAcc = acc }
             addSquare(filtered(&sway, acc - firstAcc!) * g, &f.swayCov)
-            addSquare(filtered(&roll, quatRotate(frameQ, rate)), &f.rollCov)
             let ang = rate / 100
             let th = simd_length(ang)
             let half = th > 1e-12 ? sin(th / 2) / th : 0.5
@@ -263,7 +260,6 @@ final class FeatureExtractor {
         f.gyroMean = single(f.gyroMean / 100)
         f.accLive = single(f.accLive / 100)
         f.swayCov = single(f.swayCov * 0.01)
-        f.rollCov = single(f.rollCov * 0.01)
         // the AC part only: less each axis's mean over the second, so neither the gyro's bias
         // nor a curve's steady yaw counts; and below 10 Hz only, so that a surface's rocking
         // doesn't (features/frames.py, gyro_ac_rms)

@@ -193,7 +193,7 @@ final class ReplayDump {
             "acc_mean": [f.accMean.x, f.accMean.y, f.accMean.z],
             "acc_live": [f.accLive.x, f.accLive.y, f.accLive.z],
             "live_q": [f.liveQ.x, f.liveQ.y, f.liveQ.z, f.liveQ.w],
-            "sway_cov": Self.entries(f.swayCov), "roll_cov": Self.entries(f.rollCov),
+            "sway_cov": Self.entries(f.swayCov),
             "tone_spec": [150, 300, 475, 700].map { f.toneSpec[$0] },
         ]
         // the settled belief (all measurements of its second) is for an earlier second

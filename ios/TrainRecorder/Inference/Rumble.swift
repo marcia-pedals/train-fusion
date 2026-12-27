@@ -6,9 +6,8 @@ import Foundation
 /// goes: from seconds the filter is sure of, in a door cycle or cruising fast, with the phone
 /// not being handled. Before it has locked on, the rumble says nothing.
 ///
-/// The offset's belief is a grid about the first reading, under the same Gaussian and
-/// outliers as the rumble itself, slowly forgetting: a loud start or a change of level
-/// midway can't trap it.
+/// The offset is the median of what the latest such seconds showed, so a loud start or a
+/// change of level midway can't trap it.
 ///
 /// With an AR(1) residual (`ar_phi` > 0) the rumble weighs the transitions instead of
 /// each second: `factors` gives that weight per edge of the transition matrix.
@@ -16,31 +15,24 @@ struct RumbleLive {
     private let q: Model.Level
     private let mu2: [Double]
     private let outlier: Double, floor: Double
-    private let initN: Int, maxW: Double, maxSd: Double, initSd: Double, cruiseV: Double
-    private let offsets: [Double]  // dB, the grid about the first reading
+    private let initN: Int, maxW: Int, maxSd: Double, cruiseV: Double
     private let door: [Int]  // the door cycle's states: door-open chime, doors open, door-close chime
     private(set) var delta: Double?  // dB, nil until locked on
-    private var wSum = 0.0  // seconds learnt from, the forgotten ones discounted
-    private var count = 0  // seconds learnt from
-    private var gridVar = 0.0  // the grid belief's variance
-    private var y0 = 0.0  // what the grid is about
-    private var logP: [Double] = []  // over the grid, its maximum 0; empty before the first reading
+    private var recent: [Double] = []  // dB, the offset each of the latest seconds learnt from showed, oldest first
 
     init(_ q: Model.Level, model: Model) {
         self.q = q
         mu2 = q.mu.map { $0 * $0 }
         (outlier, floor) = (model.level_outlier, model.level_floor)
         let c = model.rumble_live
-        (initN, maxW, maxSd, initSd, cruiseV) = (Int(c["INIT_N"]!), c["MAX_W"]!, c["MAX_SD"]!, c["INIT_SD"]!, c["CRUISE_V"]!)
-        let half = c["GRID_HALF"]!, step = c["GRID_STEP"]!
-        offsets = (0...Int((2 * half / step).rounded())).map { -half + Double($0) * step }
+        (initN, maxW, maxSd, cruiseV) = (Int(c["INIT_N"]!), Int(c["MAX_W"]!), c["MAX_SD"]!, c["CRUISE_V"]!)
         door = [model.open_chime_state, model.open_state, model.close_chime_state]
     }
 
     var phi: Double { q.ar_phi ?? 0 }
     var usesAR: Bool { phi > 0 }
 
-    private var offsetVar: Double { max(gridVar, initSd * initSd / (1 + wSum / 20)) }
+    private var offsetVar: Double { q.sd * q.sd / Double(max(recent.count, 1)) }
 
     /// Per state, the log-likelihood of reading `x` (nil before locking on).
     func emit(_ x: Double) -> [Double]? {
@@ -81,35 +73,17 @@ struct RumbleLive {
         if inDoor <= 0.8, speed < cruiseV { return }
         let variance = max(m2 - m * m, 0)
         if variance > maxSd * maxSd { return }
-        let y = x - m
-        if logP.isEmpty {
-            y0 = y
-            logP = [Double](repeating: 0, count: offsets.count)
+        recent.append(x - m)
+        if recent.count > maxW { recent.removeFirst() }
+        if recent.count >= initN {
+            let sorted = recent.sorted(), k = sorted.count / 2
+            delta = sorted.count % 2 == 1 ? sorted[k] : (sorted[k - 1] + sorted[k]) / 2
         }
-        let s2 = q.sd * q.sd + variance, decay = 1 - 1 / maxW
-        for k in 0..<logP.count {
-            let d = y - (y0 + offsets[k])
-            logP[k] = decay * logP[k] + log((1 - outlier) * exp(-0.5 * d * d / s2) + outlier * floor)
-        }
-        let top = logP.max()!
-        for k in 0..<logP.count { logP[k] -= top }
-        wSum = decay * wSum + 1
-        count += 1
-        if count >= initN { summarise() }
-    }
-
-    /// The offset and its variance from the grid.
-    private mutating func summarise() {
-        let p = logP.map { exp($0) }, total = p.reduce(0, +)
-        var mean = 0.0, variance = 0.0
-        for k in 0..<p.count { mean += p[k] / total * (y0 + offsets[k]) }
-        for k in 0..<p.count { variance += p[k] / total * (y0 + offsets[k] - mean) * (y0 + offsets[k] - mean) }
-        (delta, gridVar) = (mean, variance)
     }
 
     /// The belief jumped to a door-open chime: forget the platform's audio from before boarding.
     mutating func forget() {
-        (delta, wSum, count, gridVar) = (nil, 0, 0, 0)
-        logP.removeAll()
+        delta = nil
+        recent.removeAll()
     }
 }

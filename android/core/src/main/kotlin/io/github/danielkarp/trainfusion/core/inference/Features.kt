@@ -25,11 +25,9 @@ class Frame(val second: Int) {
     var accLive = Vec3()  // mean specific force in it, g
     var liveQ = Quat.IDENTITY  // the phone's attitude in it at the second's middle
     var liveOK = true  // whether that frame can be used yet
-    // the carbody's vibration in it, as covariances over the second: the acceleration in
-    // 0.5-1.5 Hz ((m/s^2)^2, sway across the track), the rotation rate in 1-3 Hz ((rad/s)^2,
-    // roll about it)
+    // the carbody's sway across the track in it: the covariance over the second of the
+    // acceleration in 0.5-1.5 Hz ((m/s^2)^2)
     var swayCov = Mat3()
-    var rollCov = Mat3()
     var attitude: Quat? = null  // the OS's: phone axes -> world (x magnetic north, y west, z up), at the second's middle
     var magAccuracy: Int? = null  // the magnetometer's calibration then: -1 uncalibrated, 0 low, 1 medium, 2 high
 }
@@ -92,7 +90,6 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
     private var frameQ = Quat.IDENTITY  // the phone's attitude in the gyro frame, at the next sample to integrate
     private val gyroLow = List(3) { SOSFilter(d.gyro_sos) }  // per axis: the low-pass before the gyro's level
     private val sway = List(3) { SOSFilter(d.sway_sos) }  // per axis of the gyro frame
-    private val roll = List(3) { SOSFilter(d.roll_sos) }
     private var firstGyro: Vec3? = null  // where those filters start from
     private var firstAcc: Vec3? = null
     private val stillMedians = List(3) { ArrayList<Double>() }  // per axis, sorted: the gyro's median in each still second so far
@@ -268,11 +265,9 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
             } else {
                 rate = Vec3(g.x - stillBias[0], g.y - stillBias[1], g.z - stillBias[2])
             }
-            // the carbody's vibration (features/frames.py, vibration_covs)
+            // the carbody's sway (features/frames.py, sway_cov)
             val shake = filtered(sway, acc - (firstAcc ?: acc.also { firstAcc = it })) * gravity
             f.swayCov.addOuter(shake, shake)
-            val rock = filtered(roll, frameQ.rotate(rate))
-            f.rollCov.addOuter(rock, rock)
             val ang = rate / 100.0
             val th = ang.length
             val half = if (th > 1e-12) sin(th / 2) / th else 0.5
@@ -283,7 +278,6 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
         f.gyroMean = single(gyroSum / 100.0)
         f.accLive = single(liveSum / 100.0)
         f.swayCov = single(Mat3(DoubleArray(9) { f.swayCov.m[it] / 100 }))
-        f.rollCov = single(Mat3(DoubleArray(9) { f.rollCov.m[it] / 100 }))
         // the AC part only: less each axis's mean over the second, so neither the gyro's bias
         // nor a curve's steady yaw counts; and below 10 Hz only, so that a surface's rocking
         // doesn't (features/frames.py, gyro_ac_rms)

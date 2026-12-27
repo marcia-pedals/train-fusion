@@ -30,7 +30,7 @@ import kotlin.math.sqrt
  *
  * The along-track acceleration is model/infer.py's online filter: the reading in the
  * gyro frame, in any phone state, along a heading and about a gravity that a tracker
- * ([AlongLive]) finds as it goes, from the door chimes and the carbody's vibration.
+ * ([AlongLive]) finds as it goes, from the door chimes and the carbody's sway.
  *
  * The rumble is weighed by the gain offset [RumbleLive] learns as it goes from the
  * filter's own belief, on each step (its AR(1) residual).
@@ -97,7 +97,7 @@ class InferenceEngine(
         var b: DoubleArray,  // the emission likelihoods used, scaled to a maximum of 1 (the rumble's included)
         var factor: FloatArray? = null,  // the acceleration's weight on each speed change (null: none)
         var known: Boolean = false,  // whether the tracker knew the direction of travel, and gravity
-        var axis: Vec3? = null,  // the track's axis from the vibration alone, gyro frame (null: not known)
+        var axis: Vec3? = null,  // the track's axis from the sway alone, gyro frame (null: not known)
         var isStop: Boolean = false,  // whether the tracker had the train standing at a door chime
         var yawCross: Double? = null,  // the yaw rate the sideways acceleration implied in the second stepped from
         var uFrame: Vec3? = null,  // the direction of travel the tracker believes after the step, gyro frame (null: not known)
@@ -489,12 +489,11 @@ class InferenceEngine(
         val open = f.openChime.toDouble()
         val close = f.closeChime.toDouble()
         val along = AlongSecond(
-            acc = f.accLive, liveQ = f.liveQ, liveOK = f.liveOK, sway = f.swayCov, roll = f.rollCov, turning = 10.0.pow(g),
+            acc = f.accLive, liveQ = f.liveQ, liveOK = f.liveOK, sway = f.swayCov, turning = 10.0.pow(g),
             phone = state, phoneBefore = before?.phoneState ?: state,
             turnedBy = before?.let { f.liveQ * it.frame.liveQ.conjugate },
             opening = open >= strong && (before?.frame?.openChime ?: 0f).toDouble() >= strong,
             closing = close >= strong && (before?.frame?.closeChime ?: 0f).toDouble() >= strong,
-            closeHeard = close >= model.chime_edges[0],
         )
         return Pending(
             f, lb, state, toneRel, toneSteady, heard, heardSmooth, along,
@@ -513,7 +512,7 @@ class InferenceEngine(
         lastAccelSpec = AccelSpec(t, accelSpec, steady)
         val lb = p.lb.copyOf()
         var wheelRel: DoubleArray? = null
-        val comb = if (p.phoneState < 2) model.wheel[if (p.phoneState == 0) "resting" else "held"] else null
+        val comb = if (p.phoneState < 2) model.wheel else null
         if (comb != null) wheelRel = addComb(comb, steady, lb)
         val step = advance(settled, lb, p)
         val b = summarise(settled.alpha, t)
@@ -522,7 +521,7 @@ class InferenceEngine(
         val hzPerBin = 100.0 / model.dsp.accel.nfft  // (the IMU at 100 Hz)
         lastWheel = Belief.Spectrum(
             t, steady, raw, hzPerBin,
-            (comb ?: model.wheel["resting"])?.let { c -> combLines(c, b.speedMoving).map { it * hzPerBin } } ?: emptyList(),
+            model.wheel?.let { c -> combLines(c, b.speedMoving).map { it * hzPerBin } } ?: emptyList(),
             b.speedMoving, b.modeP[0], comb != null,
         )
         lastSettled = Settled(t, b.speedMean, b.modeP[0])

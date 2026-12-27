@@ -46,7 +46,7 @@ struct Model: Decodable {
         let rumble_sos: [[Double]]
         let vib_sos: [[Double]]
         let gyro_sos: [[Double]]  // the low-pass before the gyro's level
-        let sway_sos: [[Double]]; let roll_sos: [[Double]]  // the carbody's vibration, in the gyro frame
+        let sway_sos: [[Double]]  // the carbody's sway, in the gyro frame
     }
     /// One track of one section of the line. Positions on it are metres into the section
     /// along this track, increasing southwards; not comparable with another track's.
@@ -83,7 +83,7 @@ struct Model: Decodable {
     let chime_edges: [Double]
     let tone: Comb
     let steady: [String: Steady]  // "tone", "accel"
-    let wheel: [String: Comb?]
+    let wheel: Comb?
     let level: [String: Level?]
     let level_outlier: Double
     let level_floor: Double
