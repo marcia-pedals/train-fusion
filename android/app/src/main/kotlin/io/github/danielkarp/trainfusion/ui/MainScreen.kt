@@ -13,7 +13,10 @@ import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Tram
+import androidx.activity.compose.LocalActivity
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -156,6 +159,7 @@ fun MainScreen(app: TrainFusionApp, args: LaunchArgs, tabRequest: Tab?, onTabHan
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         app.refresh()
         recorder.checkPermissions()
+        app.updates.refresh()
         store.resumeUploads()
         scope.launch {
             store.sharePendingMeasurements()
@@ -289,6 +293,11 @@ private fun TrackScreen(app: TrainFusionApp, args: LaunchArgs, sample: Recording
         if (replay.recording == null && recorder.microphoneDenied) {
             PermissionBanner(Icons.Outlined.MicOff, "Microphone access is off, so rides can't be recorded.")
         }
+        // (not while a recording starts or is being saved either: updating restarts the app)
+        if (idle && !recorder.busy && app.updates.available) {
+            val activity = LocalActivity.current
+            UpdateBanner(onUpdate = { activity?.let(app.updates::start) })
+        }
         // off a train, a way to see what the app does (nothing while the sample isn't on the phone)
         if (idle && sample != null) {
             FilledTonalButton(onClick = { onPlay(sample) }, enabled = !recorder.busy, shape = RoundedCornerShape(10.dp),
@@ -384,6 +393,18 @@ private fun PermissionBanner(icon: ImageVector, text: String) {
                         Uri.fromParts("package", context.packageName, null)))
                 })
         }
+    }
+}
+
+/** Google Play has a newer version of the app. */
+@Composable
+private fun UpdateBanner(onUpdate: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp)
+        .background(Palette.blue.copy(alpha = 0.12f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(Icons.Outlined.SystemUpdate, null, tint = Palette.blue, modifier = Modifier.size(20.dp))
+        Text("Update available", fontSize = 15.sp, modifier = Modifier.weight(1f))
+        Button(onClick = onUpdate, shape = RoundedCornerShape(10.dp)) { Text("Update") }
     }
 }
 
