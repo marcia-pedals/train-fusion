@@ -141,6 +141,16 @@ developers; encrypted in transit; deletion in the app), the privacy policy URL, 
 page or address for account deletion requests (Play requires one besides the in-app
 deletion).
 
+### The "Update available" banner
+
+When Google Play has a newer version (a higher `versionCode`) for the phone, the Measure
+screen says so while nothing is recording or playing, with a button that runs Play's own
+full-screen update (`platform/AppUpdates`, the Play In-App Updates library). It asks Play each
+time the app is opened or returned to. Only copies installed from Play (internal testing
+included) ever show it, not ones from adb or `just android-upload`'s link. Play can take a
+while (hours, sometimes) to tell a phone about a new upload; opening the app's page in the
+Play Store on the phone usually makes it look again.
+
 ## Differences from the iOS app
 
 What can't be replicated cleanly, and what the Android app does instead:

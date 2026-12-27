@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import io.github.danielkarp.trainfusion.core.backend.Api
 import io.github.danielkarp.trainfusion.core.backend.bool
 import io.github.danielkarp.trainfusion.core.recording.Ride
+import io.github.danielkarp.trainfusion.platform.AppUpdates
 import io.github.danielkarp.trainfusion.platform.SecureStore
 import io.github.danielkarp.trainfusion.ui.UploadConsent
 import kotlinx.coroutines.withContext
@@ -40,6 +41,7 @@ class TrainFusionApp : Application() {
     lateinit var store: RideStore private set
     lateinit var recorder: Recorder private set
     lateinit var replay: ReplayPlayer private set
+    lateinit var updates: AppUpdates internal set  // (tests put in a made-up Play)
 
     override fun onCreate() {
         super.onCreate()
@@ -52,6 +54,7 @@ class TrainFusionApp : Application() {
         store = RideStore(this)
         recorder = Recorder(this)
         replay = ReplayPlayer(this)
+        updates = AppUpdates(this)
 
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL_RECORDING, "Recording", NotificationManager.IMPORTANCE_LOW).apply {
