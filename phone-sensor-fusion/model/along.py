@@ -12,10 +12,9 @@ accelerometer reads gravity plus the train's horizontal acceleration plus hand m
          random walk anchored at calm stops.
   u      the train's horizontal travel direction in the gyro frame (unit vector). Found
          without relying on other speed sensors:
-           - unsigned axis from the carbody's vibration anisotropy in the gyro frame
-             (0.5-1.5 Hz lateral accel sway + 1.0-3.0 Hz longitudinal gyro roll,
-             `features/frames.py` `sway_cov_*`, `roll_cov_*`), rotated through curves with
-             resting-phone gyro yaw (`dq`);
+           - unsigned axis from the carbody's lateral vibration anisotropy in the gyro frame
+             (0.5-1.5 Hz lateral accel sway, `features/frames.py` `sway_cov_*`), rotated
+             through curves with resting-phone gyro yaw (`dq`);
            - forward sign from the calm-stop departure burst and from braking into calm
              door-chime stops.
   noise  hand accelerations, trusted less the faster the phone is turning (`ACCEL_SD_PER_RAD_S`).
@@ -23,10 +22,9 @@ accelerometer reads gravity plus the train's horizontal acceleration plus hand m
 Online (`Live`): runs directly alongside the single forward HMM filter (no shadow blind HMM,
 no 24-direction particle filter). Before the axis and sign lock, it emits a stateless
 24-direction isotropic ring likelihood factor that still detects departures and braking
-magnitudes; once locked, it emits an exact 2-D Gaussian likelihood factor (along-track and
-cross-track, with resting-phone centripetal subtraction on curves). Mid-leg along-track
-gravity drift is guarded by kinematic speed bounds and a single peak-confirmed fast-cruise
-check (`update_cruise`).
+magnitudes; once locked, it emits a 1-D along-track Gaussian likelihood factor. Mid-leg
+along-track gravity drift is guarded by kinematic speed bounds and a single peak-confirmed
+fast-cruise check (`update_cruise`).
 
 Causal stop-time re-projection & hindsight (`smooth_along`): given a prefix (at each stop
 for the causal localiser) or the full recording (hindsight), fills any pre-lock heading
@@ -73,11 +71,8 @@ RING_DIRS = 24
 _RING_ANG = np.linspace(0.0, 2.0 * np.pi, RING_DIRS, endpoint=False)
 _RING_N = np.c_[np.cos(_RING_ANG), np.sin(_RING_ANG)]  # [24, 2]
 
-# Curves: with a resting phone, gyro yaw rotates `u` and subtracts lateral centripetal force
-# `CROSS_GAIN * v * w` (track cant cancels ~15%); sideways acceleration / speed above
+# Curves: with a resting phone, gyro yaw rotates `u`; sideways acceleration / speed above
 # `CROSS_MIN_V` is reported as a yaw rate for the station layer in any phone state.
-CROSS_GAIN = 0.85
-CROSS_REL_SD = 0.25
 CROSS_MIN_V = 10.0
 CROSS_MAX_TURN = 0.10
 
@@ -87,9 +82,7 @@ class Along:
     a: np.ndarray  # [T] the reading for the step from frame t to t + 1: speed change, m/s^2
     sd: np.ndarray  # [T] its sd
     used: np.ndarray  # [T] bool: whether the model may use it
-    u: np.ndarray  # [T, 2] the train's heading on horizontal()'s basis (unit vectors)
-    zero: np.ndarray  # [T, 2] residual zero (kept for interface compatibility)
-    gain: np.ndarray  # [T] unit gain where used
+    u_frame: np.ndarray  # [T, 3] unit heading vector in the gyro frame (nan when not used)
 
 
 @dataclass
@@ -166,32 +159,26 @@ def turned(frame_q: np.ndarray) -> np.ndarray:
     return np.r_[2 * np.arccos(np.abs((q[:-1] * q[1:]).sum(axis=1)).clip(0, 1)), 0.0]
 
 
-def chime_flags(open_chime: np.ndarray, close_chime: np.ndarray,
-                chime_edge: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Causal per-second door-chime flags used by `Live`:
-    `(open_ch_2s, close_ch_2s, cc_any)`."""
+def chime_flags(open_chime: np.ndarray, close_chime: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Causal per-second 2-second confirmed door-chime flags `(open_ch_2s, close_ch_2s)`."""
     T = len(open_chime)
     oc_hi = open_chime >= CHIME_STRONG
     cc_hi = close_chime >= CHIME_STRONG
-    cc_any = close_chime >= chime_edge
     open_ch_2s = np.zeros(T, bool)
     close_ch_2s = np.zeros(T, bool)
     if T > 1:
         open_ch_2s[1:] = oc_hi[1:] & oc_hi[:-1]
         close_ch_2s[1:] = cc_hi[1:] & cc_hi[:-1]
-    return open_ch_2s, close_ch_2s, cc_any
+    return open_ch_2s, close_ch_2s
 
 
-def _factor_2d_single(h2: np.ndarray, u_axis: np.ndarray, var_a: float, var_c: float,
-                      p_iso: float, c_lat: float, dv_u: np.ndarray, dv_real_idx: np.ndarray,
-                      all_dv: bool, eps: float, sd_out2: float) -> np.ndarray:
-    """Exact 2-D Gaussian likelihood factor over candidate speed changes `dv_u` once locked."""
+def _factor_1d_single(a_al: float, var_a: float, p_iso: float, dv_u: np.ndarray,
+                      dv_real_idx: np.ndarray, all_dv: bool, eps: float, sd_out2: float) -> np.ndarray:
+    """1-D along-track Gaussian + outlier likelihood factor over candidate speed changes `dv_u`."""
     dv = dv_u if all_dv else dv_u[dv_real_idx]
-    a_al = -float(h2 @ u_axis)
-    a_lat = float(-h2[0] * u_axis[1] + h2[1] * u_axis[0]) + c_lat
-    logl = -0.5 * (((a_al - dv) ** 2) / var_a + (a_lat * a_lat) / var_c) - 0.5 * math.log(var_a * var_c)
+    logl = -0.5 * ((a_al - dv) ** 2) / var_a - 0.5 * math.log(var_a)
     vo = p_iso + sd_out2
-    logo = -0.5 * float(h2 @ h2) / vo - math.log(vo)
+    logo = -0.5 * (a_al * a_al) / vo - 0.5 * math.log(vo)
     top = max(float(logl.max()), logo)
     f_use = (1.0 - eps) * np.exp(logl - top) + eps * math.exp(logo - top)
     if all_dv:
@@ -244,8 +231,6 @@ class Live:
         self.early_vec = np.zeros(2)
 
         self.in_stop = False
-        self.door_open_armed = False
-        self.door_open_s = 0
         self.since_stop = 999
         self.dep_burst_s = 0
         self.dep_consec = 0
@@ -285,8 +270,6 @@ class Live:
         c.s_score = self.s_score
         c.early_vec = self.early_vec.copy()
         c.in_stop = self.in_stop
-        c.door_open_armed = self.door_open_armed
-        c.door_open_s = self.door_open_s
         c.since_stop = self.since_stop
         c.dep_burst_s = self.dep_burst_s
         c.dep_consec = self.dep_consec
@@ -343,42 +326,16 @@ class Live:
         self.leg_turn_sum = 0.0
 
     def step(self, t: int, acc_mid: np.ndarray, acc_cur: np.ndarray,
-             sway_cov: np.ndarray, roll_cov: np.ndarray,
+             sway_cov: np.ndarray,
              turning: float, turn: float, pstate_cur: int, pstate_prev: int,
              dq: np.ndarray | None, open_ch_2s: bool, close_ch_2s: bool,
-             cc_any: bool, seen_door: bool,
+             seen_door: bool,
              v_t: float, p_mov: float, all_dv: bool = True) -> tuple[np.ndarray, float]:
         """Advance one step t -> t + 1 and return `(factor [D], yaw_cross_num)`."""
         if seen_door and not self.seen_first_stop:
             self.reset_for_boarding()
 
-        sw_3d = math.sqrt(max(float(np.trace(sway_cov)), 0.0))
-        not_fast_sway = (pstate_cur != 0) or (sw_3d < 0.020)
-        is_chime_stop = False
-        if open_ch_2s and not_fast_sway:
-            self.door_open_armed = True
-            self.door_open_s = 0
-            is_chime_stop = True
-        elif close_ch_2s and not_fast_sway:
-            self.door_open_armed = False
-            self.door_open_s = 0
-            is_chime_stop = True
-        elif self.door_open_armed and cc_any and not_fast_sway and p_mov <= 0.35:
-            self.door_open_armed = False
-            self.door_open_s = 0
-            is_chime_stop = True
-        elif self.door_open_armed:
-            self.door_open_s += 1
-            if pstate_cur == 0:
-                stay = (sw_3d < 0.015) and (self.door_open_s < 180)
-            elif pstate_cur == 1:
-                stay = (sw_3d < 0.045) and (self.door_open_s < 40)
-            else:
-                stay = self.door_open_s < 28
-            if stay and p_mov <= 0.35:
-                is_chime_stop = True
-            else:
-                self.door_open_armed = False
+        is_chime_stop = bool(open_ch_2s or close_ch_2s)
 
         # 1. Rotate axis accumulators with resting-phone curve yaw
         turn_u = 0.0
@@ -482,31 +439,24 @@ class Live:
         d3_mid = (acc_mid - self.g_hat) * G
         h2_mid = np.array([float(d3_mid @ self.e1), float(d3_mid @ self.e2)])
 
-        # 3. Pure-IMU nematic vibration axis + calm-stop departure sign
+        # 3. Pure-IMU nematic sway axis + calm-stop departure sign
         sway_moving = False
         dep_started_now = False
         if self.seen_first_stop and (not is_chime_stop) and calm:
             B = np.stack([self.e1, self.e2], axis=0)
             Ca = B @ sway_cov @ B.T
-            Cg = B @ roll_cov @ B.T
             ta = float(Ca[0, 0] + Ca[1, 1])
-            tg = float(Cg[0, 0] + Cg[1, 1])
             sway_moving = math.sqrt(max(ta, 0.0)) > (0.015 if pstate_cur == 0 else 0.035)
-            roll_moving = (pstate_cur == 0) and (math.sqrt(max(tg, 0.0)) > 0.0008)
 
-            if (sway_moving or roll_moving) and p_mov > 0.5 and v_t >= 5.0 and self.since_stop > 6:
+            if sway_moving and p_mov > 0.5 and v_t >= 5.0 and self.since_stop > 6:
                 decay = 0.996 if pstate_cur == 0 else 0.985
                 self.nem *= decay
                 self.nem_w *= decay
-                if sway_moving and (self.dep_burst_s == 0 or self.dep_burst_s > 8):
+                if self.dep_burst_s == 0 or self.dep_burst_s > 8:
                     qa = np.array([-(Ca[0, 0] - Ca[1, 1]), -2.0 * Ca[0, 1]]) / ta
                     wa = 1.0 if pstate_cur == 0 else 0.7
                     self.nem += wa * qa
                     self.nem_w += wa
-                if roll_moving:
-                    qg = np.array([(Cg[0, 0] - Cg[1, 1]), 2.0 * Cg[0, 1]]) / tg
-                    self.nem += 0.6 * qg
-                    self.nem_w += 0.6
 
             nem_norm = math.hypot(float(self.nem[0]), float(self.nem[1]))
             nem_coh = 0.08 if self.u_nem is not None else 0.15
@@ -621,16 +571,12 @@ class Live:
                 self.g_hat = self.g_hat + (step_g / G) * u3
                 self.v_imu -= 0.05 * excess
 
-        # 7. 2-D likelihood factor over candidate speed changes
+        # 7. Likelihood factor over candidate speed changes
         var_l = ACCEL_SD ** 2 + (ACCEL_SD_PER_RAD_S * turning) ** 2
         p_iso = 0.5 * (self.P + self.P_lat)
         if locked:
-            c_lat = CROSS_GAIN * v_t * turn_u if turn_u != 0.0 else 0.0
-            var_curve = (CROSS_REL_SD * v_t * turn_u) ** 2 if turn_u != 0.0 else 0.0
-            lat_slack = (0.08 if pstate_cur == 0 else 0.25) ** 2
-            factor = _factor_2d_single(
-                h2_mid, u_axis, var_l + self.P, var_l + self.P_lat + var_curve + lat_slack,
-                p_iso, c_lat, self.dv, self.real_idx, all_dv, self.eps, self.sd_out2,
+            factor = _factor_1d_single(
+                a_along, var_l + self.P, p_iso, self.dv, self.real_idx, all_dv, self.eps, self.sd_out2,
             )
         else:
             factor = _factor_2d_ring(
@@ -717,8 +663,7 @@ def smooth_along(acc: np.ndarray, turning_1s: np.ndarray, turning: np.ndarray,
                  turn: np.ndarray, is_stop: np.ndarray, u3: np.ndarray,
                  v: np.ndarray, v_sd: np.ndarray, p_mov: np.ndarray,
                  ok: np.ndarray | None = None, *,
-                 sign_threshold: float = 0.0, per_leg_flip: bool = False,
-                 up_override: np.ndarray | None = None
+                 sign_threshold: float = 0.0
                  ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """One-pass gravity + residual-drift + lateral-zero smoother shared by causal stop-time
     prefix re-projection (`M = t1` steps on frames `0..t1`) and full-ride hindsight (`M = T`).
@@ -766,22 +711,9 @@ def smooth_along(acc: np.ndarray, turning_1s: np.ndarray, turning: np.ndarray,
     a_raw = -((acc_mid - g_step) * G * u3_out).sum(axis=1)
 
     sign_m = (p_mov_cur > 0.7) & (turning < CALM_TURNING) & (~stp_step) & (np.abs(dv) <= MAX_DV) & ok_step
-    if sign_m.any():
-        if float((a_raw[sign_m] * dv[sign_m]).sum()) < sign_threshold:
-            u3_out = -u3_out
-            a_raw = -a_raw
-        if per_leg_flip:
-            stop_edges = np.flatnonzero(np.diff(calm_stp.astype(int)) == 1)
-            segs = np.r_[0, stop_edges, M]
-            for s0, s1 in zip(segs[:-1], segs[1:]):
-                sm = sign_m[s0:s1]
-                if sm.sum() >= 20:
-                    d_seg = dv[s0:s1][sm]
-                    a_seg = a_raw[s0:s1][sm]
-                    d2 = float((d_seg * d_seg).sum())
-                    if d2 > 5.0 and float((a_seg * d_seg).sum()) < -0.5 * d2:
-                        u3_out[s0:s1] = -u3_out[s0:s1]
-                        a_raw[s0:s1] = -a_raw[s0:s1]
+    if sign_m.any() and float((a_raw[sign_m] * dv[sign_m]).sum()) < sign_threshold:
+        u3_out = -u3_out
+        a_raw = -a_raw
 
     fast_ok = ((p_mov_cur > 0.85) & (p_mov_nxt > 0.85) & (sd_cur < 2.0) & (sd_nxt < 2.0)
                & (np.abs(dv) <= MAX_DV) & (~stp_step) & (turning < CALM_TURNING) & ok_step)
@@ -795,8 +727,7 @@ def smooth_along(acc: np.ndarray, turning_1s: np.ndarray, turning: np.ndarray,
     a_sm = a_raw - b_res
     sd_sm = np.hypot(ACCEL_SD, ACCEL_SD_PER_RAD_S * turning)
 
-    up_v = (g_step / np.maximum(np.linalg.norm(g_step, axis=1, keepdims=True), 1e-9)
-            if up_override is None else up_override)
+    up_v = g_step / np.maximum(np.linalg.norm(g_step, axis=1, keepdims=True), 1e-9)
     c3 = np.cross(up_v, u3_out)
     lat_raw = ((acc_mid - g_step) * G * c3).sum(axis=1)
     r_lat = np.where(calm_step, 0.03 ** 2, 0.25 ** 2 + (ZERO_SD_PER_RAD_S * turning) ** 2)

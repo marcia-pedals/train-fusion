@@ -1,5 +1,5 @@
-"""What the viewer's combs page shows (viewer/src/combs/): all three fitted spectral combs
-(audio motor tone, resting accelerometer wheel, held accelerometer wheel) fitted on every
+"""What the viewer's combs page shows (viewer/src/combs/): the fitted spectral combs
+(audio motor tone and accelerometer wheel) fitted on every
 labelled ride, together with their ratio spectra, detected peaks, on-line vs detuned
 prominence distributions, and raw vs isotonic LLR.
 
@@ -59,22 +59,12 @@ def build(frames: list[dict], labels: list[FrameLabels]) -> dict:
             ),
         ),
         (
-            "wheel/resting",
-            "Accelerometer wheel (resting)",
+            "wheel",
+            "Accelerometer wheel (resting + held)",
             "accel",
-            "resting",
+            "resting+held",
             comb.fit_diagnostics(
-                acc_specs, frames[0]["accel_f"], vs, [k & m for k, m in zip(known, rest)],
-                ratio_range=(0.2, 1.38), ratio_step=0.0025,
-            ),
-        ),
-        (
-            "wheel/held",
-            "Accelerometer wheel (held)",
-            "accel",
-            "held",
-            comb.fit_diagnostics(
-                acc_specs, frames[0]["accel_f"], vs, [k & m for k, m in zip(known, held)],
+                acc_specs, frames[0]["accel_f"], vs, [k & (r | h) for k, r, h in zip(known, rest, held)],
                 ratio_range=(0.2, 1.38), ratio_step=0.0025,
             ),
         ),

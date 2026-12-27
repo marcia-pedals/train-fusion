@@ -42,7 +42,7 @@ Measurements, all conditionally independent given the state:
 |---|---|---|---|
 | door-open / door-close chime presence | mode | 3 categories × (in that chime's mode / not) | always |
 | audio line spectrum | speed | `features/comb.py` tables at the motor-tone partials, scaled per second so that it only says *which* speed, never *whether* moving; on the spectrum with its steady lines taken out (`features/README.md`) | always |
-| accelerometer line spectrum | speed | same, wheel-rotation partials; tables per phone state (borrowed from the other state if the training data had none) | phone resting or held |
+| accelerometer line spectrum | speed | same, wheel-rotation partials; one pooled table fitted across resting and held frames | phone resting or held |
 | rumble level | mode (stopped) & speed (moving), plus step-to-step change | AR(1) residual around a learned relative curve (separate means for doors-open vs closed-door standing, anchored at 0 dB doors-open), with flat outlier floor; per-recording gain offset estimated robustly for smoothing and causally (`RumbleLive`) for filtering; weight calibrated to preserve steady-state precision `1 / (τ σ²)` while boosting transition evidence by `1 / (1 − φ)²` | always |
 | vibration level (2–10 Hz) | speed | Gaussian + flat outlier floor, discounted for autocorrelation | phone resting (in a hand it measures the hand) |
 | along-track acceleration | the speed *change* over the second | Gaussian around Δv, with an outlier share; its sd grows with how fast the phone is turning (0.05 m/s² still, + 0.15 per rad/s); multiplies the transition | always: phone resting, held or handled |
@@ -73,7 +73,7 @@ steps when the phone is turned over).
 
 **The filter (`along.Live`)** runs directly alongside the single forward HMM pass (no
 shadow blind HMM, no 24-direction particle filter), read in the causal gyro frame
-(`acc_live`, `live_q`, `sway_cov_live`, `roll_cov_live`):
+(`acc_live`, `live_q`, `sway_cov_live`):
 
 - **Gravity pinning on door chimes**: confirmed 2-second door-open/door-close chimes pin
   `g_hat` on calm stops (`turning < 0.25 rad/s`), keeping pre-chime platform gravity across
@@ -83,17 +83,15 @@ shadow blind HMM, no 24-direction particle filter), read in the causal gyro fram
   fast-cruise check (`update_cruise`, active only when `P(v >= 12 m/s) >= 0.9` and the
   non-accel emissions show a clear spectral peak within 3 m/s of current speed) pulls
   drifted along-track gravity back during long legs.
-- **Unsigned axis from carbody vibration**: while moving (`v >= 5 m/s`) and calm, the
-  2-D horizontal projections of 0.5–1.5 Hz acceleration sway (`sway_cov_live`, perpendicular
-  to the track) and 1.0–3.0 Hz gyro roll (`roll_cov_live`, along the track) accumulate into
-  a nematic tensor that identifies the unsigned track axis without depending on other speed
-  sensors.
+- **Unsigned axis from carbody sway**: while moving (`v >= 5 m/s`) and calm, the
+  2-D horizontal projection of 0.5–1.5 Hz acceleration sway (`sway_cov_live`, perpendicular
+  to the track) accumulates into a nematic tensor that identifies the unsigned track axis
+  without depending on other speed sensors.
 - **Forward sign**: settled by the calm-stop departure burst (when freshly pinned at a calm
   stop) and by the braking deceleration into calm door-chime stops.
 - **Likelihood factor**: before axis and sign lock, a stateless 24-direction isotropic ring
-  2-D Gaussian factor still detects departures and braking magnitudes; once locked, an exact
-  2-D Gaussian factor (along-track + cross-track, with resting-phone centripetal subtraction
-  on curves) multiplies the HMM transitions.
+  2-D Gaussian factor still detects departures and braking magnitudes; once locked, a 1-D
+  along-track Gaussian factor multiplies the HMM transitions.
 
 **Causal stop-time prefix re-projection (`infer.py` `Result.pending_at`).** At each stop
 `t1` detected by the causal station layer, `pending_at(t1)` re-projects the prefix `0..t1`
@@ -104,18 +102,17 @@ the axis sign is verified against speed changes, and the prefix is stepped forwa
 and every subsequent leg are measured with the best heading and gravity known by that stop.
 
 **Hindsight (`v`, `mode_p`, `path`)** runs one forward-backward + Viterbi pass in the
-offline gyro frame (`acc_frame`, `frame_q`, `sway_cov_frame`, `roll_cov_frame`): `along.Live`
+offline gyro frame (`acc_frame`, `frame_q`, `sway_cov_frame`): `along.Live`
 collects the stop mask and heading trace, `fill_heading_3d` and `smooth_along` smooth 3-D
 gravity, residual along-track drift, and cross-track zero across the whole recording, and
 one exact HMM pass produces the smoothed posteriors.
 
 **Curves.** A train at speed v turning at w rad/s accelerates sideways at v × w, and its
-direction turns at w in the gyro frame. With the phone resting, `dq` rotates the vibration
-axis and heading directly with the track and subtracts lateral centripetal acceleration
-(`CROSS_GAIN` × v × w, with cross-track variance for track cant and speed uncertainty).
-Sideways acceleration over speed above `CROSS_MIN_V` (10 m/s) is reported as a yaw rate in
-any phone state (`Result.yaw_cross`, `Result.yaw_cross_filt`), which the station layer takes
-where the gyro's can't be used (`stations.YAW_CROSS_SD`).
+direction turns at w in the gyro frame. With the phone resting, `dq` rotates the sway
+axis and heading directly with the track. Sideways acceleration over speed above
+`CROSS_MIN_V` (10 m/s) is reported as a yaw rate in any phone state (`Result.yaw_cross`,
+`Result.yaw_cross_filt`), which the station layer takes where the gyro's can't be used
+(`stations.YAW_CROSS_SD`).
 
 Recordings without OS-calibrated `device_motion` have raw gyro bias ~6 mrad/s: the filter
 leaves the acceleration out until the phone has lain still for ten seconds
@@ -138,17 +135,13 @@ What a transition a → b is weighed by:
 
 After the distance + yaw HMM runs, recordings with fused attitude get a **post-hoc compass
 update** (in any phone state, outside the HMM): Layer 1's already-computed travel direction
-(`res.along.u` in hindsight, `res.live.u_frame` causally) is turned into true compass
-degrees (`features/motion.py` `compass()` / `compass_frame()`). Three layers guard against
-uncalibrated or drifting compasses on steel electric trains:
+(`res.along.u_frame` in hindsight, `res.live.u_frame` causally) is turned into true compass
+degrees (`features/motion.py` `compass_frame()`). Two guards protect against uncalibrated
+or backwards compasses on steel electric trains:
 
 1. **Sensor accuracy gate** (`MIN_MAG_ACCURACY`): drop frames where magnetometer calibration
    accuracy is below medium (`< 1`).
-2. **Gyro-frame drift gate** (`features/motion.py` `compass_drift()`, `HEADING_MAX_DRIFT` =
-   60° in a 5-minute sliding window): magnetic north rotated into the gyro frame stays fixed
-   through hand rotations and track curves; once its 5-minute span exceeds 60°, compass is
-   latched off for the rest of the ride.
-3. **Bounded single-shot Bayes update** (`HEADING_SD` = 30°, `HEADING_P_BAD` = 0.1): each
+2. **Bounded single-shot Bayes update** (`HEADING_SD` = 30°, `HEADING_P_BAD` = 0.1): each
    stop's belief over `(station, direction)` is updated once outside the HMM using the
    arrival heading match at the current stop, capped by `HEADING_P_BAD` so distances and yaw
    override even a static backwards compass.

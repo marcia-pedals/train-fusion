@@ -4,7 +4,7 @@ Input: the per-frame measurements (features/) and per-frame labels (labels/frame
 the training recordings. Output: one JSON-able dict (written to params/all.json, or to data/ for the leave-one-out fits):
 
   tone, wheel  features/comb.py's tables, for the audio and the accelerometer line spectra
-               (wheel: separately for a resting and for a held phone)
+               (wheel: one pooled table over resting and held frames)
   chime        P(chime measurement category | that chime's mode / any other mode)
   level        rumble_db and vib_db (2..10 Hz, resting phone only) as Gaussians whose mean
                depends on speed, with a weight < 1 that discounts the frame-to-frame
@@ -444,15 +444,11 @@ def fit(frames: list[dict], labels: list[FrameLabels]) -> dict:
     # the tables are fitted on what they are applied to: line spectra with steady lines taken out
     p["tone"] = comb.fit([comb.steady_removed(f, "tone_spec") for f in frames], frames[0]["tone_f"], vs, known,
                          ratio_range=(12.0, 66.0), ratio_step=0.05)
-    # wheel-rotation lines: one set of 1-D comb tables per phone state they can be seen in
-    # (a hand damps and adds to what the phone feels, so the same line is fainter there).
+    # wheel-rotation lines: one 1-D comb table pooled over all non-handled (resting + held) frames
     acc_specs = [comb.steady_removed(f, "accel_spec") for f in frames]
-    p["wheel"] = {
-        "resting": comb.fit(acc_specs, frames[0]["accel_f"], vs, [k & m for k, m in zip(known, rest)],
-                            ratio_range=(0.2, 1.38), ratio_step=0.0025),
-        "held": comb.fit(acc_specs, frames[0]["accel_f"], vs, [k & m for k, m in zip(known, held)],
-                         ratio_range=(0.2, 1.38), ratio_step=0.0025),
-    }
+    p["wheel"] = comb.fit(acc_specs, frames[0]["accel_f"], vs,
+                          [k & (r | h) for k, r, h in zip(known, rest, held)],
+                          ratio_range=(0.2, 1.38), ratio_step=0.0025)
     p["chime"] = {"open": fit_chime([f["open_chime"] for f in frames], labels, OPEN_CHIME),
                   "close": fit_chime([f["close_chime"] for f in frames], labels, CLOSE_CHIME)}
     p["level"] = {

@@ -169,7 +169,7 @@ def export_recording(rid: str, p: dict | None = None) -> str:
         p = _WORKER_P
     f = frames.load(rid, check=False)
     comb.preload_steady(f, rid)
-    ref = {"sway_cov": sig_all(f["sway_cov_live"]), "roll_cov": sig_all(f["roll_cov_live"]),
+    ref = {"sway_cov": sig_all(f["sway_cov_live"]),
            "open_chime": r(f["open_chime"], 3), "close_chime": r(f["close_chime"], 3), "rumble_db": r(f["rumble_db"], 2),
            "vib_db": r(f["vib_db"], 2), "gyro_rms": r(f["gyro_rms"], 3),
            "acc_mean": r(f["acc_mean"], 4), "acc_live": r(f["acc_live"], 5), "live_q": r(f["live_q"], 5),
@@ -208,7 +208,7 @@ def main(argv: list[str] | None = None):
     f_tone = np.fft.rfftfreq(frames.TONE_NFFT, 1 / frames.FS)
     n_tone = int(np.sum(f_tone <= frames.TONE_FMAX))
     f_acc = np.fft.rfftfreq(frames.ACC_NFFT, 1 / frames.IMU_FS)
-    wheel = {name: comb_tables(emissions.wheel_tables(p, name)[0], f_acc, frames.ACC_POOL_BINS) for name in ("resting", "held")}
+    wheel = comb_tables(p["wheel"], f_acc, frames.ACC_POOL_BINS)
     keys = list(tr.profiles)
 
     def profile(key):
@@ -235,16 +235,15 @@ def main(argv: list[str] | None = None):
         "level": {k.replace("/", "_"): level(v) for k, v in p["level"].items()},
         "level_outlier": emissions.LEVEL_OUTLIER, "level_floor": emissions.LEVEL_FLOOR,
         # the rumble's causal gain offset (model/emissions.py RumbleLive)
-        "rumble_live": {k: float(getattr(emissions, f"RUMBLE_LIVE_{k}")) for k in (
-            "INIT_N", "MAX_W", "MAX_SD", "INIT_SD", "CRUISE_V", "GRID_HALF", "GRID_STEP")},
+        "rumble_live": {k: float(getattr(emissions, f"RUMBLE_LIVE_{k}")) for k in ("INIT_N", "MAX_W", "MAX_SD", "CRUISE_V")},
         "accel": {"outlier": emissions.ACCEL_OUTLIER[0], "sd_outlier": emissions.ACCEL_OUTLIER[1]},
         # the acceleration's tracker (model/along.py Live)
         "along": {k: float(getattr(along, k)) for k in (
             "G", "ACCEL_SD", "ACCEL_SD_PER_RAD_S", "ZERO_WALK", "ZERO_WALK_HELD", "ZERO_WALK_PER_RAD", "ZERO_SD_PER_RAD_S",
             "ZERO_START_SD", "MAX_DV", "CALM_TURNING", "CHIME_STRONG", "FAST_V", "RING_DIRS",
-            "CROSS_GAIN", "CROSS_REL_SD", "CROSS_MIN_V", "CROSS_MAX_TURN")},
+            "CROSS_MIN_V", "CROSS_MAX_TURN")},
         "reproject_min_t": infer._REPROJ_MIN_T,  # no re-projection at a stop before this second
-        "motion": {"BASE_S": motion.BASE_S, "MIN_YAW_STRETCH_S": motion.MIN_YAW_STRETCH_S, "EDGE_S": motion.EDGE_S,
+        "motion": {"MIN_YAW_STRETCH_S": motion.MIN_YAW_STRETCH_S, "EDGE_S": motion.EDGE_S,
                    "GYRO_STILL": frames.GYRO_STILL, "GYRO_STILL_MIN": frames.GYRO_STILL_MIN, "LIVE_QUIET_RMS": frames.LIVE_QUIET_RMS,
                    "LIVE_BIAS_INIT": frames.LIVE_BIAS_INIT, "LIVE_BIAS_JUMP": frames.LIVE_BIAS_JUMP, "LIVE_BIAS_SLEW": frames.LIVE_BIAS_SLEW,
                    "LIVE_REANCHOR_AC": frames.LIVE_REANCHOR_AC},
@@ -269,9 +268,8 @@ def main(argv: list[str] | None = None):
             "rumble_sos": r(signal.butter(4, frames.RUMBLE_BAND, btype="band", fs=frames.FS, output="sos"), 12),
             "vib_sos": r(signal.butter(4, frames.VIB_BAND, btype="band", fs=frames.IMU_FS, output="sos"), 12),
             "gyro_sos": r(signal.butter(4, frames.GYRO_LP_HZ, btype="low", fs=frames.IMU_FS, output="sos"), 12),
-            # the carbody's vibration in the gyro frame (features/frames.py, vibration_covs)
+            # the carbody's lateral sway in the gyro frame (features/frames.py, sway_cov)
             "sway_sos": r(signal.butter(2, frames.SWAY_BAND, btype="bandpass", fs=frames.IMU_FS, output="sos"), 14),
-            "roll_sos": r(signal.butter(2, frames.ROLL_BAND, btype="bandpass", fs=frames.IMU_FS, output="sos"), 14),
         },
         "track": {
             "stations": list(tr.stations), "profiles": [profile(k) for k in keys],
@@ -282,8 +280,7 @@ def main(argv: list[str] | None = None):
             "P_SKIP", "LEG_CORE", "LEG_SD", "LEG_OUTLIER_B", "LEG_PRUNE", "P_UNEXPLAINED", "P_FALSE",
             "YAW_SD", "YAW_OUTLIER", "YAW_WEIGHT", "YAW_FREE_FALLBACK", "MIN_YAW_SPEED", "YAW_CROSS_SD",
             "YAW_SHIFT_MAX_M", "YAW_SHIFT_STEP_M", "YAW_SHIFT_SD_M",
-            "MIN_MAG_ACCURACY", "HEADING_MAX_DRIFT", "HEADING_DRIFT_WINDOW_S",
-            "HEADING_SD", "HEADING_OUTLIER", "HEADING_P_BAD", "HEADING_VS_ANY",
+            "MIN_MAG_ACCURACY", "HEADING_SD", "HEADING_P_BAD", "HEADING_VS_ANY",
             "START_CHIME_S", "START_CHIME_MIN", "STAND_AFTER_MOVING_S", "STAND_MIN_S", "TERMINUS_TOL_M")},
         # turning gtfs.json into the station layer's stop patterns (model/patterns.py)
         "patterns": {k: float(getattr(patterns, k)) for k in (

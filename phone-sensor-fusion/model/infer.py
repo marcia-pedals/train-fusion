@@ -30,7 +30,7 @@ from scipy.sparse import _sparsetools
 
 from common.dsp import quat_conj, quat_mul
 
-from features import motion, phone_state
+from features import phone_state
 from model import along, emissions, hmm, states
 from labels.frames import CLOSE_CHIME, OPEN, OPEN_CHIME
 from model.fit import CHIME_EDGES
@@ -578,12 +578,10 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
     turning_1s = 10.0 ** f["gyro_rms"][:T].astype(float)
     turning = np.maximum(turning_1s, np.r_[turning_1s[1:], turning_1s[-1:]]) if T else turning_1s
     C3_a = _cov_array(f, "sway_cov_live", T)
-    C3_g = _cov_array(f, "roll_cov_live", T)
     if gate_chime:
-        open_ch_2s, close_ch_2s, cc_any = along.chime_flags(
-            f["open_chime"][:T], f["close_chime"][:T], CHIME_EDGES[0])
+        open_ch_2s, close_ch_2s = along.chime_flags(f["open_chime"][:T], f["close_chime"][:T])
     else:
-        open_ch_2s = close_ch_2s = cc_any = np.zeros(T, bool)
+        open_ch_2s = close_ch_2s = np.zeros(T, bool)
 
     log_b_live = log_b_base.copy()
     b = b_base.copy()
@@ -624,9 +622,9 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
                 cal = along.Live(dv_rate, acc[t], emissions.ACCEL_OUTLIER)
             f_all, yc_num = cal.step(
                 t, (acc[t] + acc[t + 1]) * 0.5, acc[t],
-                C3_a[t], C3_g[t], float(turning[t]), float(turn[t]),
+                C3_a[t], float(turning[t]), float(turn[t]),
                 int(phone[t]), int(phone[t - 1]) if t > 0 else int(phone[t]),
-                dq[t - 1] if t > 0 else None, bool(open_ch_2s[t]), bool(close_ch_2s[t]), bool(cc_any[t]),
+                dq[t - 1] if t > 0 else None, bool(open_ch_2s[t]), bool(close_ch_2s[t]),
                 bool(seen_door), v_t, p_mov, all_dv=h_t,
             )
             locked = cal.locked
@@ -878,7 +876,6 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
             acc[:L_all], turning_1s[:L_all], turning[:t1], turn[:t1], stp_p, u3_fill,
             v_p, sd_p, pmov_p, ok=ok_p,
             sign_threshold=0.0 if not has_signed else -2.0,
-            per_leg_flip=False,
         )
         fac_p = emissions.accel_factor(a_sm_p[:, None], sd_sm_p[:, None], dv_u[None, :])
         ok_step = ok_p[:-1] & ok_p[1:]
@@ -953,9 +950,6 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
     dq_off = quat_mul(fq[1:], quat_conj(fq[:-1])) if T > 1 else np.empty((0, 4))
     turn_off = along.turned(fq)
     C3_a_off = _cov_array(f, "sway_cov_frame", T)
-    C3_g_off = _cov_array(f, "roll_cov_frame", T)
-    hz = motion.horizontal(f)
-    e1_h, e2_h = hz["e1"][:T], hz["e2"][:T]
 
     is_stop_off = np.zeros(T, bool)
     u3_off = np.full((T, 3), np.nan)
@@ -969,9 +963,9 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
             seen_door_off = True
         cal_off.step(
             t, (acc_off[t] + acc_off[t + 1]) * 0.5, acc_off[t],
-            C3_a_off[t], C3_g_off[t], float(turning[t]), float(turn_off[t]),
+            C3_a_off[t], float(turning[t]), float(turn_off[t]),
             int(phone[t]), int(phone[t - 1]) if t > 0 else int(phone[t]),
-            dq_off[t - 1] if t > 0 else None, bool(open_ch_2s[t]), bool(close_ch_2s[t]), bool(cc_any[t]),
+            dq_off[t - 1] if t > 0 else None, bool(open_ch_2s[t]), bool(close_ch_2s[t]),
             seen_door_off, float(v_f[t]), float(p_mov_f[t]), all_dv=False,
         )
         is_stop_off[t] = cal_off.is_stop
@@ -999,24 +993,20 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
         a_smooth, sd_smooth, u3_off, lat_a = along.smooth_along(
             acc_off, turning_1s, turning, turn_off, is_stop_off, u3_off,
             v_f, sd_f, p_mov_s,
-            sign_threshold=0.0, per_leg_flip=True, up_override=np.cross(e1_h, e2_h),
+            sign_threshold=0.0,
         )
         used_smooth = np.ones(T, bool)
         used_smooth[-1] = False
         factors_smooth = emissions.accel_factor(a_smooth[:, None], sd_smooth[:, None], dv_u[None, :])
-        u2_h = np.stack([(u3_off * e1_h).sum(axis=1), (u3_off * e2_h).sum(axis=1)], axis=1)
-        u2_norm = np.linalg.norm(u2_h, axis=1, keepdims=True)
-        u2_h = np.where(u2_norm > 0.1, u2_h / np.maximum(u2_norm, 1e-9), np.array([[1.0, 0.0]]))
     else:
         a_smooth = np.zeros(T)
         sd_smooth = np.hypot(along.ACCEL_SD, along.ACCEL_SD_PER_RAD_S * turning)
         used_smooth = np.zeros(T, bool)
         factors_smooth = None
-        u2_h = np.tile([1.0, 0.0], (T, 1))
+        u3_off = np.full((T, 3), np.nan)
         lat_a = np.full(T, np.nan)
 
-    al_obj = along.Along(a=a_smooth, sd=sd_smooth, used=used_smooth, u=u2_h,
-                         zero=np.zeros((T, 2)), gain=used_smooth.astype(float))
+    al_obj = along.Along(a=a_smooth, sd=sd_smooth, used=used_smooth, u_frame=u3_off)
 
     rumble_offset = None
     log_b_smooth, ar_smooth_arg = log_b_base, None

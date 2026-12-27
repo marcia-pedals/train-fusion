@@ -19,12 +19,12 @@ This layer explains those with the map:
                ~ N(direction x speed x track curvature at the position the leg hypothesis
                puts us, YAW_SD), a robust version, discounted for correlation
   post-hoc compass update (recordings with fused attitude; any phone state): turns Layer 1's
-  already-computed travel direction (`res.along.u` in hindsight, `res.live.u_frame` causally)
+  already-computed travel direction (`res.along.u_frame` in hindsight, `res.live.u_frame` causally)
   into true compass degrees (`features/motion.py`). After the distance + yaw HMM, each stop's
   belief over (station, direction) is updated once by Bayes' rule using the arrival heading
-  at the stop, guarded by magnetometer accuracy (MIN_MAG_ACCURACY), a 5-minute sliding-window
-  gyro-frame drift check (HEADING_MAX_DRIFT), and a bounded bad-compass floor (HEADING_P_BAD).
-  Because heading stays outside the HMM, it never votes on whether a stop was real or false.
+  at the stop, guarded by magnetometer accuracy (MIN_MAG_ACCURACY) and a bounded bad-compass
+  floor (HEADING_P_BAD). Because heading stays outside the HMM, it never votes on whether a
+  stop was real or false.
 
 Start: any station, either direction, equally likely. The forward pass gives, after every
 stop, the probability of each station using only the past, which is what a phone
@@ -95,22 +95,15 @@ _YAW_SHIFT_LOG_P = -0.5 * (_YAW_SHIFTS / YAW_SHIFT_SD_M) ** 2
 _YAW_SHIFT_LOG_P = _YAW_SHIFT_LOG_P - float(np.log(np.sum(np.exp(_YAW_SHIFT_LOG_P))))
 # heading (recordings with fused attitude): on most rides it is within 20 degrees of the
 # track, with a slow steady offset of ~5-15 degrees, so the sd is set wide: heading then
-# settles north- or southbound early and barely votes on position. Three layers guard
+# settles north- or southbound early and barely votes on position. Two guards protect
 # against broken compasses on steel electric trains:
 #   1. sensor gate: reject frames with mag_accuracy < MIN_MAG_ACCURACY;
-#   2. gyro-frame consistency: magnetic north rotated into the gyro frame should stay fixed
-#      (hand rotations and train curves cancel); once it moves more than HEADING_MAX_DRIFT
-#      within any HEADING_DRIFT_WINDOW_S sliding window (immune to slow linear gyro bias),
-#      compass is latched off for the rest of the ride;
-#   3. bounded post-hoc Bayes update: applied once outside the distance + yaw HMM, with
+#   2. bounded post-hoc Bayes update: applied once outside the distance + yaw HMM, with
 #      prior HEADING_P_BAD that the compass is uninformative. Because it is outside the HMM
 #      and applied once (not compounded across legs), it never biases p_real and distances +
 #      yaw automatically override even a static 180-degree backwards compass.
 MIN_MAG_ACCURACY = 1  # -1 uncalibrated, 0 low/unreliable, 1 medium, 2 high
-HEADING_MAX_DRIFT = 60.0  # degrees: max north drift in the gyro frame within HEADING_DRIFT_WINDOW_S
-HEADING_DRIFT_WINDOW_S = 300  # 5-minute causal sliding window
 HEADING_SD = 30.0  # degrees
-HEADING_OUTLIER = 0.02
 HEADING_P_BAD = 0.1  # prior probability that the compass is uninformative
 HEADING_VS_ANY = np.log(360 / (np.sqrt(2 * np.pi) * HEADING_SD))  # Gaussian peak against uniform 1/360
 
@@ -178,7 +171,7 @@ def _circ_mean_deg(seg: np.ndarray) -> float | None:
 
 
 def _station_heading_like(tr, deg: float | None) -> np.ndarray | None:
-    """[n_stations, 2] Gaussian + outlier compass likelihood in (0, 1] against each station's
+    """[n_stations, 2] Gaussian compass likelihood in (0, 1] against each station's
     standing track bearing (direction 0 = south, 1 = north), before HEADING_VS_ANY and HEADING_P_BAD."""
     if deg is None:
         return None
@@ -186,7 +179,7 @@ def _station_heading_like(tr, deg: float | None) -> np.ndarray | None:
     for d, direction in enumerate((1, -1)):
         diff = (deg - tr.heading_standing(direction) + 180) % 360 - 180
         zz = diff / HEADING_SD
-        out[:, d] = (1 - HEADING_OUTLIER) * np.exp(-0.5 * zz * zz) + HEADING_OUTLIER * 0.05
+        out[:, d] = np.exp(-0.5 * zz * zz)
     return out
 
 
@@ -378,25 +371,11 @@ def stops_from(t0: int | None, stand: np.ndarray) -> np.ndarray:
     return np.array(out, dtype=int)
 
 
-def _sliding_drift_exceeded(th: np.ndarray, window: int, max_drift: float) -> np.ndarray:
-    """[M] bool: True from the first frame where max - min of `th` inside the causal sliding
-    window of length `window` exceeds `max_drift` (latched True for the rest of the ride)."""
-    M = len(th)
-    if M == 0:
-        return np.zeros(0, bool)
-    span = np.empty(M)
-    for i in range(M):
-        seg = th[max(0, i - window + 1):i + 1]
-        span[i] = seg.max() - seg.min()
-    return np.maximum.accumulate(span > max_drift)
-
-
 def _heading_meas(res: Result, f: dict, t_stop: np.ndarray, causal: bool,
                   upto: int | None = None, pending=None) -> np.ndarray | None:
-    """Compass heading [:upto] directly from Layer 1's travel direction (`res.along.u` in
-    hindsight, `res.live.u_frame` causally), after applying Layer 1 (mag_accuracy gate) and
-    Layer 2 (causal 5-minute sliding-window gyro-frame north-drift gate starting at the first
-    stop, latched off once tripped), or None if fused attitude / travel direction is absent."""
+    """Compass heading [:upto] directly from Layer 1's travel direction (`res.along.u_frame` in
+    hindsight, `res.live.u_frame` causally), after applying the mag_accuracy gate, or None if
+    fused attitude / travel direction is absent."""
     gq_key = "live_q" if causal else "frame_q"
     if not (len(t_stop) and "att_q" in f and gq_key in f):
         return None
@@ -418,16 +397,13 @@ def _heading_meas(res: Result, f: dict, t_stop: np.ndarray, causal: bool,
             u_frame[M - 1] = np.nan
         h = motion.compass_frame(f["att_q"][:M], f[gq_key][:M], u_frame)
     else:
-        if res.along is None or "acc_frame" not in f:
+        if res.along is None:
             return None
-        hz = motion.horizontal(f)
-        h = motion.compass(f["att_q"][:M], f[gq_key][:M], hz["e1"][:M], hz["e2"][:M], res.along.u[:M])
+        h = motion.compass_frame(f["att_q"][:M], f[gq_key][:M], res.along.u_frame[:M])
         h[~res.along.used[:M]] = np.nan
     h[:t0] = np.nan
     if "mag_accuracy" in f:
         h[np.asarray(f["mag_accuracy"])[:M] < MIN_MAG_ACCURACY] = np.nan
-    th = motion.compass_drift(f["att_q"][:M], f[gq_key][:M])[t0:]
-    h[t0:][_sliding_drift_exceeded(th, HEADING_DRIFT_WINDOW_S, HEADING_MAX_DRIFT)] = np.nan
     return h if np.isfinite(h).any() else None
 
 
