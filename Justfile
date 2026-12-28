@@ -183,6 +183,11 @@ recordings:
 psf *args:
     cd phone-sensor-fusion && python -m pipeline {{args}}
 
+# phone-sensor-fusion EN 12299 continuous comfort pipeline: from a CV run's results + raw IMU/features
+# -> <run>/comfort.json (default: newest run); e.g. `just psf-comfort --run NAME`
+psf-comfort *args:
+    cd phone-sensor-fusion && python -m comfort {{args}}
+
 # phone-sensor-fusion results viewer on port 3040: per-ride and per-leg metrics of each `just psf` run, and diffs between runs.
 # Served on this machine's tailnet address (only your own devices reach it), else on 127.0.0.1;
 # `just psf-view 127.0.0.1` (or any address) to choose

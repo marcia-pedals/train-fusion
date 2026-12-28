@@ -414,3 +414,64 @@ table.results.vs tfoot tr:first-child td { bottom: 42px; }
   font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums;
 }
 .comb-kv strong { color: var(--text); font-family: var(--mono); font-size: 11.5px; margin-right: 4px; }
+
+/* the track comfort page (comfort/ComfortPage.tsx) */
+.comfort-page { min-height: 100vh; display: flex; flex-direction: column; }
+.comfort-toolbar { gap: 6px 14px; }
+.comfort-toolbar .segmented button { text-transform: none; }
+.comfort-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.comfort-group-label { font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+.comfort-check { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; user-select: none; color: var(--text); }
+.comfort-check input { margin: 0; accent-color: var(--accent); }
+.comfort-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; flex: none; }
+.comfort-dash { display: inline-block; width: 16px; height: 0; flex: none; border-top: 2px solid var(--muted); }
+.comfort-dash-inferred { border-top-width: 2.5px; border-top-style: solid; border-top-color: var(--text); }
+.comfort-dash-p50 { border-top-width: 2px; border-top-style: dashed; border-top-color: var(--text); }
+.comfort-dash-mean { border-top-width: 1.8px; border-top-style: dashed; }
+.comfort-dash-p10 { border-top-width: 1.5px; border-top-style: dotted; }
+.comfort-dash-p90 { border-top-width: 1.5px; border-top-style: dashed; opacity: .75; }
+.comfort-gain-tag { margin-left: auto; font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+.comfort-zoom { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+.comfort-span { font-family: var(--mono); font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.comfort-ride-menu { min-width: 300px; max-height: 65vh; }
+.comfort-ride-menu input[type="search"] {
+  width: 100%; height: 26px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface);
+}
+.comfort-ride-actions { display: flex; gap: 6px; }
+.comfort-ride-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; max-height: 48vh; }
+.comfort-ride-item {
+  display: flex; align-items: center; gap: 6px; padding: 2px 4px; border-radius: 4px; cursor: pointer;
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.comfort-ride-item:hover { background: var(--surface-2); }
+.comfort-ride-item input { margin: 0; accent-color: var(--accent); }
+.comfort-ride-name { font-size: 12px; color: var(--text); }
+.comfort-phone-tag {
+  margin-left: auto; padding: 0 5px; border-radius: 4px; font-size: 10.5px;
+  background: var(--surface-2); color: var(--muted);
+}
+.comfort-phone-tag.held { background: var(--warn-bg); color: var(--warn); }
+.comfort-ride-empty { padding: 8px 4px; color: var(--faint); font-size: 12px; }
+
+.comfort-overview { border-bottom: 1px solid var(--line); background: var(--bg); cursor: pointer; user-select: none; touch-action: none; }
+.comfort-plot-area { width: 100%; user-select: none; -webkit-user-select: none; touch-action: none; cursor: crosshair; }
+.comfort-axis-row { border-bottom: 1px solid var(--line); background: var(--surface); }
+.comfort-main-wrap { position: relative; background: var(--surface); }
+.comfort-empty-overlay {
+  position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;
+  color: var(--muted); font-size: 13px;
+}
+
+.comfort-readout {
+  padding: 8px 14px 12px; border-top: 1px solid var(--line); background: var(--bg);
+  font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.comfort-readout-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; margin-bottom: 4px; }
+.comfort-readout-grid { display: flex; flex-direction: column; gap: 2px; }
+.comfort-readout-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.comfort-readout-name { display: inline-flex; align-items: center; gap: 5px; min-width: 170px; font-weight: 550; color: var(--text); }
+.comfort-readout-val { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+.comfort-readout-val b { color: var(--text); font-weight: 600; font-family: var(--mono); font-size: 11.5px; }
+.comfort-readout-hint { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; color: var(--text); }
+.comfort-muted { color: var(--muted); }
