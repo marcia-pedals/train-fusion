@@ -18,7 +18,7 @@ import simd
 ///
 /// The along-track acceleration is model/infer.py's online filter: the reading in the
 /// gyro frame, in any phone state, along a heading and about a gravity that a tracker
-/// (`AlongLive`) finds as it goes, from the door chimes and the carbody's vibration.
+/// (`AlongLive`) finds as it goes, from the door chimes and the carbody's sway.
 ///
 /// The rumble is weighed by the gain offset `RumbleLive` learns as it goes from the
 /// filter's own belief, on each step (its AR(1) residual).
@@ -69,7 +69,7 @@ final class InferenceEngine {
     private struct Step {
         var factor: [Float]?  // the acceleration's weight on each speed change (nil: none)
         var known = false  // whether the tracker knew the direction of travel, and gravity
-        var axis: SIMD3<Double>?  // the track's axis from the vibration alone, gyro frame (nil: not known)
+        var axis: SIMD3<Double>?  // the track's axis from the sway alone, gyro frame (nil: not known)
         var isStop = false  // whether the tracker had the train standing at a door chime
         var yawCross: Double?  // the yaw rate the sideways acceleration implied in the second stepped from
         var uFrame: SIMD3<Double>?  // the direction of travel the tracker believes after the step, gyro frame (nil: not known)
@@ -407,12 +407,11 @@ final class InferenceEngine {
         let before = lastPrepared, strong = model.along["CHIME_STRONG"]!
         let (open, close) = (Double(f.openChime), Double(f.closeChime))
         let along = AlongSecond(
-            acc: f.accLive, liveQ: f.liveQ, liveOK: f.liveOK, sway: f.swayCov, roll: f.rollCov, turning: pow(10, g),
+            acc: f.accLive, liveQ: f.liveQ, liveOK: f.liveOK, sway: f.swayCov, turning: pow(10, g),
             phone: state, phoneBefore: before?.phoneState ?? state,
             turnedBy: before.map { quatMul(f.liveQ, quatConj($0.frame.liveQ)) },
             opening: open >= strong && Double(before?.frame.openChime ?? 0) >= strong,
-            closing: close >= strong && Double(before?.frame.closeChime ?? 0) >= strong,
-            closeHeard: close >= model.chime_edges[0])
+            closing: close >= strong && Double(before?.frame.closeChime ?? 0) >= strong)
         return Pending(frame: f, lb: lb, phoneState: state, toneRel: toneRel, toneSteady: toneSteady,
                        heard: heard, heardSmooth: heardSmooth, along: along)
     }
@@ -427,7 +426,7 @@ final class InferenceEngine {
         lastAccelSpec = (t, accelSpec, steady)
         var lb = p.lb
         var wheelRel: [Double]?
-        let comb = p.phoneState < 2 ? model.wheel[p.phoneState == 0 ? "resting" : "held"] ?? nil : nil
+        let comb = p.phoneState < 2 ? model.wheel : nil
         if let comb { wheelRel = addComb(comb, steady, &lb) }
         let step = advance(&settled, lb, p)
         let b = summarise(settled.alpha, second: t)
@@ -435,7 +434,7 @@ final class InferenceEngine {
         // (the spectrum is ~3 s behind the current belief)
         let hzPerBin = 100 / Double(model.dsp.accel.nfft)  // (the IMU at 100 Hz)
         lastWheel = Belief.Spectrum(second: t, db: steady, raw: raw, hzPerBin: hzPerBin,
-                                    lines: (comb ?? (model.wheel["resting"] ?? nil)).map { combLines($0, speed: b.speedMoving).map { $0 * hzPerBin } } ?? [],
+                                    lines: model.wheel.map { combLines($0, speed: b.speedMoving).map { $0 * hzPerBin } } ?? [],
                                     speed: b.speedMoving, moving: b.modeP[0], used: comb != nil)
         lastSettled = (t, b.speedMean, b.modeP[0])
         if t > 0 {

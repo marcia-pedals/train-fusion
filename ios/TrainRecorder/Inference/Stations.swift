@@ -253,11 +253,10 @@ final class StationLayer {
     /// direction stands at each station, in (0, 1].
     private func stationLike(_ deg: Double?) -> [Double]? {
         guard let deg else { return nil }
-        let o = c["HEADING_OUTLIER"]!
         var out = [Double](repeating: 0, count: 2 * nS)
         for a in 0..<nS { for d in 0..<2 {
             let z = (StationLayer.mod360(deg - standing[d][a] + 180) - 180) / c["HEADING_SD"]!
-            out[2 * a + d] = (1 - o) * exp(-0.5 * z * z) + o * 0.05
+            out[2 * a + d] = exp(-0.5 * z * z)
         } }
         return out
     }

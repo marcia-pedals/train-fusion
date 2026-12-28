@@ -7,9 +7,7 @@ import simd
 ///
 /// The direction of travel is the one the acceleration's tracker (`AlongLive`) believes,
 /// where it counts as known; iOS's attitude turns it into a compass bearing. Seconds are
-/// left out where the magnetometer's calibration is poor, and for good once magnetic north
-/// has moved too far in the gyro frame within five minutes (north should stay put there
-/// however the phone and the train turn).
+/// left out where the magnetometer's calibration is poor.
 enum TravelHeading {
     /// What is needed of one second.
     struct Second {
@@ -35,24 +33,6 @@ enum TravelHeading {
             let world = quatRotate(s[t].attitude!, quatRotate(quatConj(s[t].liveQ), u))
             let deg = (atan2(-world.y, world.x) * 180 / .pi + model.track.declination).truncatingRemainder(dividingBy: 360)
             out[t] = deg < 0 ? deg + 360 : deg
-        }
-
-        // ... and until magnetic north has drifted in the gyro frame (features/motion.py, compass_drift)
-        var th = [Double](repeating: 0, count: L)
-        func inGyroFrame(_ t: Int, _ x: SIMD3<Double>) -> SIMD3<Double> { quatRotate(s[t].liveQ, quatRotate(quatConj(s[t].attitude!), x)) }
-        var north = inGyroFrame(0, SIMD3(1, 0, 0))
-        for t in 1..<max(L, 1) {
-            let now = inGyroFrame(t, SIMD3(1, 0, 0)), up = inGyroFrame(t, SIMD3(0, 0, 1))
-            th[t] = th[t - 1] + atan2(simd_dot(simd_cross(north, now), up), simd_dot(north, now)) * 180 / .pi
-            north = now
-        }
-        let window = Int(st["HEADING_DRIFT_WINDOW_S"]!)
-        for t in 0..<L {
-            let seg = th[max(0, t - window + 1)...t]
-            if seg.max()! - seg.min()! > st["HEADING_MAX_DRIFT"]! {
-                for k in t..<L { out[k] = .nan }
-                break
-            }
         }
         return out.contains { $0.isFinite } ? out : nil
     }
