@@ -610,6 +610,13 @@ def test_fit_level_stopped_modes_and_ar1():
                        per_ride_offset=True, stopped_modes=True, ar1=True)
     assert q1 == q0
 
+    # A sustained -120 dB mic dropout must not hijack _autocorr / ar_phi / weight
+    xs_drop = [xx.copy() for xx in xs]
+    xs_drop[0][200:220] = -160.0
+    q_drop = fit.fit_level(xs_drop, labels, masks, per_ride_offset=True, stopped_modes=True, ar1=True)
+    assert abs(q_drop["ar_phi"] - q0["ar_phi"]) < 0.05
+    assert abs(q_drop["weight"] - q0["weight"]) < 0.05
+
 
 def test_trans_ar1_matches_dense_forward_backward_smooth_upto_and_viterbi():
     """Fast _Trans with AR(1) rumble + accel factors matches dense matrix inference identically."""
