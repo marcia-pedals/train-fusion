@@ -3,6 +3,7 @@
 // the address names one (?run=<name>), and optionally against a baseline run (&vs=<name>).
 // Going between the two keeps the search and the other settings.
 import {useEffect, useMemo, useRef, useState} from "react";
+import type {SortingState} from "@tanstack/react-table";
 import {TABLES, type Legs, type Rides} from "../generated/tables";
 import {loadParquet, useLoad} from "../lib/data";
 import {rideInfo} from "../lib/rides";
@@ -56,6 +57,7 @@ async function loadTables(run: string): Promise<Tables> {
 
 const rideKey = (r: RideRow) => `${r.ride}|${r.variant}`;
 const legKey = (r: LegRow) => `${r.ride}|${r.variant}|${r.leg}`;
+const DEFAULT_SORTING: SortingState = [{id: "ride_date", desc: true}];
 
 export default function ResultsPage({view}: {view: View}) {
   return <WithRuns>{(runs) => <Results runs={runs} view={view} />}</WithRuns>;
@@ -120,10 +122,12 @@ function Results({runs, view}: {runs: RunMeta[]; view: View}) {
       {data.status === "error" && <div className="status error"><p>Couldn't load the run.</p><pre>{data.error}</pre></div>}
       {tables && (view === "rides" ? (
         <ResultsTable rows={rides.shown} columns={visible(RIDE_COLUMNS)} describe={describe("rides")} rowKey={rideKey} rowHref={rideRowHref}
-                      base={base?.rides} baseName={baseMeta && runLabel(baseMeta)} byChange={!!baseline && byChange} />
+                      base={base?.rides} baseName={baseMeta && runLabel(baseMeta)} byChange={!!baseline && byChange}
+                      initialSorting={DEFAULT_SORTING} />
       ) : (
         <ResultsTable rows={legs.shown} columns={visible(LEG_COLUMNS)} describe={describe("legs")} rowKey={legKey} rowHref={legRowHref}
-                      base={base?.legs} baseName={baseMeta && runLabel(baseMeta)} byChange={!!baseline && byChange} />
+                      base={base?.legs} baseName={baseMeta && runLabel(baseMeta)} byChange={!!baseline && byChange}
+                      initialSorting={DEFAULT_SORTING} />
       ))}
     </div>
   );
