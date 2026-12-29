@@ -5,8 +5,15 @@ from scipy import signal
 
 from comfort.filters import apply_weighting, discrete_event_pde, moving_rms, wb_sos, wd_sos
 from comfort.joint import fit_joint_profile
-from comfort.pipeline import aggregate_track, bin_ride_series, fully_resting_mask, leg_positions
+from comfort.pipeline import (
+    _train_axes_gyro_frame,
+    aggregate_track,
+    bin_ride_series,
+    fully_resting_mask,
+    leg_positions,
+)
 from features import phone_state
+from labels.frames import CLOSE_CHIME, MOVING, OPEN, OPEN_CHIME, POST, PRE
 from maps import track as trackmod
 
 
@@ -159,3 +166,59 @@ def test_fit_joint_profile_recovers_gains_and_extrapolates_ends():
     # 50x outlier on 1 of 4 rides at bin 40 should barely move the Huber-inferred profile
     assert abs(profile[40] - b_true[40]) < 0.015
     assert np.all(np.isfinite(sigmas))
+
+
+def test_train_axes_gyro_frame_smoke():
+    """`_train_axes_gyro_frame` runs against current `model.along` API and returns orthonormal axes."""
+    T = 40
+    acc_frame = np.tile([0.0, 0.0, -1.0], (T, 1))
+    # Simulate forward acceleration along +x on t=10..15 (accel reads -u)
+    acc_frame[10:16, 0] = -0.1
+    frame_q = np.tile([0.0, 0.0, 0.0, 1.0], (T, 1))
+    # Lateral sway along y
+    sway = np.zeros((T, 3, 3), dtype=float)
+    sway[12:35, 1, 1] = 0.05
+    open_chime = np.zeros(T, dtype=float)
+    close_chime = np.zeros(T, dtype=float)
+    open_chime[2:5] = 0.9
+    close_chime[6:9] = 0.9
+    f = {
+        "acc_frame": acc_frame,
+        "frame_q": frame_q,
+        "sway_cov_frame": sway,
+        "gyro_rms": np.full(T, -3.0),
+        "open_chime": open_chime,
+        "close_chime": close_chime,
+    }
+    mode = np.zeros((T, 6), dtype=float)
+    mode[:2, PRE] = 1.0
+    mode[2:5, OPEN_CHIME] = 1.0
+    mode[5:6, OPEN] = 1.0
+    mode[6:9, CLOSE_CHIME] = 1.0
+    mode[9:10, POST] = 1.0
+    mode[10:, MOVING] = 1.0
+    v = np.zeros(T, dtype=float)
+    v[10:16] = np.linspace(2.0, 12.0, 6)
+    v[16:] = 12.0
+    meta = {
+        "T": T,
+        "series": {
+            "v_smooth": v.tolist(),
+            "v_smooth_sd": np.full(T, 0.5).tolist(),
+            "mode_smooth": mode.tolist(),
+            "mode_filt": mode.tolist(),
+            "phone": np.zeros(T, dtype=int).tolist(),
+        },
+    }
+    u3, c3, up, calm_stop = _train_axes_gyro_frame(f, meta)
+    assert u3.shape == (T, 3) and c3.shape == (T, 3) and up.shape == (T, 3)
+    assert calm_stop.shape == (T,) and calm_stop.dtype == bool
+    # Orthonormal basis at every second
+    assert np.allclose(np.linalg.norm(u3, axis=1), 1.0, atol=1e-6)
+    assert np.allclose(np.linalg.norm(c3, axis=1), 1.0, atol=1e-6)
+    assert np.allclose(np.linalg.norm(up, axis=1), 1.0, atol=1e-6)
+    assert np.allclose((u3 * up).sum(axis=1), 0.0, atol=1e-6)
+    assert np.allclose((c3 * up).sum(axis=1), 0.0, atol=1e-6)
+    assert np.allclose((u3 * c3).sum(axis=1), 0.0, atol=1e-6)
+    # Forward axis aligns with +x (tolerance for small synthetic sequence)
+    assert np.all(u3[10:, 0] > 0.9)

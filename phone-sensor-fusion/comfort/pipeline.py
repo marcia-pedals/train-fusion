@@ -28,7 +28,7 @@ from common import parallel, paths
 from common.dsp import integrate_gyro, quat_conj, quat_mul, quat_rotate
 from common.recording import Recording
 from features import frames, motion, phone_state
-from labels.frames import MOVING
+from labels.frames import CLOSE_CHIME, MOVING, OPEN, OPEN_CHIME
 from maps import track as trackmod
 from model import along, emissions
 
@@ -93,37 +93,35 @@ def _train_axes_gyro_frame(f: dict, meta: dict) -> tuple[np.ndarray, np.ndarray,
     dq_off = quat_mul(fq[1:], quat_conj(fq[:-1]))
     turn_off = along.turned(fq)
     C3_a_off = f["sway_cov_frame"][:T].astype(float)
-    C3_g_off = f["roll_cov_frame"][:T].astype(float)
 
     series = meta["series"]
     v_s = np.asarray(series["v_smooth"], float)
     v_sd = np.asarray(series["v_smooth_sd"], float)
     mode_s = np.asarray(series["mode_smooth"], float)
     p_mov = mode_s[:, MOVING]
+    mode_door = np.asarray(series.get("mode_filt", series["mode_smooth"]), float)
+    p_door = mode_door[:, [OPEN_CHIME, OPEN, CLOSE_CHIME]].sum(axis=1)
     phone = np.asarray(series["phone"], int)
 
     turning_1s = 10.0 ** np.asarray(f["gyro_rms"][:T], float)
     turning = np.maximum(turning_1s, np.r_[turning_1s[1:], turning_1s[-1]])
-    chime_edge = float(meta["chime_edges"][0])
-    open_ch_2s, close_ch_2s, cc_any, any_chime_20 = along.chime_flags(
-        f["open_chime"][:T], f["close_chime"][:T], chime_edge,
-    )
+    open_ch_2s, close_ch_2s = along.chime_flags(f["open_chime"][:T], f["close_chime"][:T])
 
     is_stop_off = np.zeros(T, bool)
     u3_off = np.full((T, 3), np.nan)
     u_nem_off = np.full((T, 3), np.nan)
     cal_off = along.Live(np.array([0.0]), acc_off[0], emissions.ACCEL_OUTLIER)
-    seen_ch = False
+    seen_door = False
     for t in range(T - 1):
-        if any_chime_20[t]:
-            seen_ch = True
+        if not seen_door and float(p_door[t]) > 0.8:
+            seen_door = True
         cal_off.step(
             t, (acc_off[t] + acc_off[t + 1]) * 0.5, acc_off[t],
-            C3_a_off[t], C3_g_off[t], float(turning[t]), float(turn_off[t]),
+            C3_a_off[t], float(turning[t]), float(turn_off[t]),
             int(phone[t]), int(phone[t - 1]) if t > 0 else int(phone[t]),
             dq_off[t - 1] if t > 0 else None,
-            bool(open_ch_2s[t]), bool(close_ch_2s[t]), bool(cc_any[t]),
-            bool(any_chime_20[t]), seen_ch, float(v_s[t]), float(p_mov[t]), all_dv=False,
+            bool(open_ch_2s[t]), bool(close_ch_2s[t]),
+            seen_door, float(v_s[t]), float(p_mov[t]), all_dv=False, need_factor=False,
         )
         is_stop_off[t] = cal_off.is_stop
         if cal_off.u_nem is not None:
@@ -146,7 +144,7 @@ def _train_axes_gyro_frame(f: dict, meta: dict) -> tuple[np.ndarray, np.ndarray,
         u3_off = along.fill_heading_3d(u3_off, phone, dq_off)
         _, _, u3_off, _ = along.smooth_along(
             acc_off, turning_1s, turning, turn_off, is_stop_off, u3_off,
-            v_s, v_sd, p_mov, sign_threshold=0.0, per_leg_flip=True, up_override=up,
+            v_s, v_sd, p_mov, sign_threshold=0.0,
         )
         # Re-orthogonalize against `up` so (u3, c3, up) is strictly orthonormal.
         u3 = u3_off - (u3_off * up).sum(axis=1, keepdims=True) * up
