@@ -118,12 +118,22 @@ that isn't already clean:
   (e.g. a tone trace that jumped onto interference, or an `accel` leg whose zero drifted
   across a bump or mid-leg hold).
 - `WARN` / `CHECK`: minor `accel` disagreements or legs where the smoothed model itself
-  missed the map distance by > 3 % — never auto-applied; inspect visually before deciding
-  whether to fix anything (or select specific legs with `--legs`).
+  missed the map distance by > 3 % (or had `v_sd` p90 > 1 m/s) — never auto-applied.
+  **Always investigate every `WARN` and `CHECK` leg** in the review plot (and against
+  `holds.csv`, calibrated motor tone, or a paired recording if one exists) and decide
+  what to do with each one:
+  - keep `accel` when `v_smooth` flattened a real cruise/dip or overshot, or replace it
+    with `--write --legs ...` when `accel` drifted (e.g. across a mid-leg hold or bump)
+    and motor tone confirms `v_smooth`;
+  - accept a `CHECK` leg with `--write --legs ...` when `v_smooth` has a clean, realistic
+    shape and only barely missed the 3 % / 1 m/s gate (or is confirmed by a paired ride),
+    and leave it untouched when `v_smooth` is genuinely broken (false mid-leg stop,
+    straight-line dropout, or runaway speed).
 
 After inspecting the report and review plot, run `python -m labels.review_speed <id> --write`
 to write the accepted `FILL`/`FIX` legs into `speed.csv` with `source = "smooth"` (leaving
-`dwell`, `hold`, and `OK` `accel` rows untouched).
+`dwell`, `hold`, and `OK` `accel` rows untouched), and then apply any `WARN`/`CHECK` legs
+you decided to accept with `python -m labels.review_speed <id> --write --legs <nums>`.
 
 `trace_tone.py` follows the tone by dynamic programming: the path through the spectrogram
 that collects the most line prominence (at the tone and at its 2.2× partial), is smooth in
@@ -175,12 +185,14 @@ python -m labels.check_phone <id>              # resting / held that the sensors
 python -m labels.trace_tone <id>               # tone_trace.csv; check data/phone-sensor-fusion/labels/*.trace_*.png
 python -m labels.build_speed <id>              # speed.csv; prints tone-vs-accelerometer agreement
 python -m labels.review_speed <id>             # compare speed.csv against smoothed model; inspect data/phone-sensor-fusion/labels/<id>.speed_review.png
-python -m labels.review_speed <id> --write     # apply accepted FILL/FIX legs -> source=smooth (or --legs 1,3)
+python -m labels.review_speed <id> --write     # apply accepted FILL/FIX legs -> source=smooth
+python -m labels.review_speed <id> --write --legs 1,3  # after investigating every WARN/CHECK leg, apply any you decide to accept
 ```
 
 Do `review_speed` every time you add a new ride (after `build_speed`, before `just sync-recordings`)
 so unconfident low-speed stretches and bad tone traces or drifted accel legs are fixed in `speed.csv`
-right away.
+right away. Never skip `WARN` or `CHECK` legs: inspect each one in the review plot and decide
+explicitly whether to keep the existing label or apply `v_smooth` with `--legs`.
 
 **Stations (`journey.toml`)**: the announcements are the evidence to use first. Grep the
 transcript (`~/data/train-fusion/whisper/<id>.csv`; times in ms) for "next stop",
