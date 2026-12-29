@@ -205,8 +205,8 @@ A Dirichlet prior of 10 pseudo-seconds of the regime's data at any speed fills i
 the kernel can't. Every block has a prior worth a few pseudo-observations, so a
 training set with no resting phone, or no hand-held one, still gives a complete model.
 `params/all.json` (fitted on every labelled ride) is the whole fitted model, readable, and
-checked in. The leave-one-out fits are named after recordings, so they go to
-`data/phone-sensor-fusion/params/without-<id>.json` instead.
+checked in. The cross-validation fits go to `data/phone-sensor-fusion/params/`
+(`fold-<k>.json`, or `without-<id>.json` with `--loo`) instead.
 
 Set by hand rather than learned (each is a named constant with its reason next to it): the
 escape probabilities, the mean length of a wait at a stop, the outlier shares and floors, the
@@ -222,7 +222,9 @@ One thing in the fitting is less clean than it looks:
 
 ## Evaluation (`evaluate.py`, `schemas.py`, `../pipeline.py`)
 
-Leave one ride out, fit on the rest, infer on it, and score it against its labels. The
+Cross-validation (default 10-fold, stratified by phone state and grouping overlapping
+recordings of the same trip into the same fold; `--folds K` or `--loo` to override): fit
+on the training folds, infer on each held-out ride, and score it against its labels. The
 labels only cut the ride up: each labelled stop gets a window (its labelled times ± 5 s),
 and a leg runs from one labelled stop to the next.
 

@@ -195,15 +195,42 @@ def _fit_table(items: list, f: np.ndarray, r: float) -> list:
     return _fit_table_detail(items, f, r)[0]
 
 
+def precompute_ratio_spectra(specs, f, vs, masks, ratio_range, ratio_step) -> list[tuple[np.ndarray, np.ndarray, int]]:
+    """Per-recording `(tot, cnt, n_fast)` for `ratio_spectrum` over `ratios = arange(*ratio_range, ratio_step)`.
+    Additive across recordings: summing any subset yields the exact same ratio spectrum as
+    `_ratio_spectrum_items` on that subset, avoiding redundant scans across CV folds."""
+    ratios = np.arange(ratio_range[0], ratio_range[1], ratio_step)
+    out = []
+    for s, x, m in zip(specs, vs, masks):
+        tot = np.zeros(len(ratios), dtype=np.float64)
+        cnt = np.zeros(len(ratios), dtype=np.int64)
+        rows = np.flatnonzero(m & (x >= PEAK_MIN_V))
+        if len(rows):
+            _ratio_accum(s, rows, f, np.asarray(x[rows], dtype=np.float64), ratios, tot, cnt)
+        out.append((tot, cnt, len(rows)))
+    return out
+
+
+def _sum_precomputed(precomputed: list[tuple[np.ndarray, np.ndarray, int]]) -> tuple[np.ndarray, int]:
+    tot = np.sum([t for t, _, _ in precomputed], axis=0)
+    cnt = np.sum([c for _, c, _ in precomputed], axis=0)
+    n_used = sum(n for _, _, n in precomputed)
+    return np.where(cnt > 0, tot / np.maximum(cnt, 1), np.nan), n_used
+
+
 def fit(specs, f, vs, masks, ratio_range, ratio_step, *,
         peak_prominence: float = PEAK_PROMINENCE_DB,
-        max_partials: int = MAX_PARTIALS) -> dict | None:
+        max_partials: int = MAX_PARTIALS,
+        precomputed: list[tuple[np.ndarray, np.ndarray, int]] | None = None) -> dict | None:
     """specs: [T, F] per recording; vs: labelled speed; masks: frames to learn from."""
     items, n_total = _prepare_items(specs, vs, masks)
     if n_total < MIN_FRAMES:
         return None
     ratios = np.arange(ratio_range[0], ratio_range[1], ratio_step)
-    rs, _ = _ratio_spectrum_items(items, f, ratios, PEAK_MIN_V)
+    if precomputed is not None:
+        rs, _ = _sum_precomputed(precomputed)
+    else:
+        rs, _ = _ratio_spectrum_items(items, f, ratios, PEAK_MIN_V)
     peaks, props = signal.find_peaks(rs, prominence=peak_prominence)
     order = np.argsort(-props["prominences"])[:max_partials]
     chosen = sorted(_centroid(ratios, rs, peaks[i]) for i in order)
@@ -214,7 +241,8 @@ def fit(specs, f, vs, masks, ratio_range, ratio_step, *,
 
 def fit_diagnostics(specs, f, vs, masks, ratio_range, ratio_step, *,
                     peak_prominence: float = PEAK_PROMINENCE_DB,
-                    max_partials: int = MAX_PARTIALS) -> dict | None:
+                    max_partials: int = MAX_PARTIALS,
+                    precomputed: list[tuple[np.ndarray, np.ndarray, int]] | None = None) -> dict | None:
     """Same fit as `fit()`, returning full ratio spectrum, peak list, on/off prominence
     distributions, raw vs isotonic LLR, and per-band evidence for the viewer's #/combs page
     (model/comb_view.py)."""
@@ -222,7 +250,10 @@ def fit_diagnostics(specs, f, vs, masks, ratio_range, ratio_step, *,
     if n_total < MIN_FRAMES:
         return None
     ratios = np.arange(ratio_range[0], ratio_range[1], ratio_step)
-    rs, n_fast = _ratio_spectrum_items(items, f, ratios, PEAK_MIN_V)
+    if precomputed is not None:
+        rs, n_fast = _sum_precomputed(precomputed)
+    else:
+        rs, n_fast = _ratio_spectrum_items(items, f, ratios, PEAK_MIN_V)
     peaks, props = signal.find_peaks(rs, prominence=peak_prominence)
     order = np.argsort(-props["prominences"])[:max_partials]
     selected_set = set(order.tolist())

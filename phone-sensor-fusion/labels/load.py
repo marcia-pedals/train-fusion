@@ -10,6 +10,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import numpy as np
+import polars as pl
 
 from common import paths
 from maps import track
@@ -152,14 +153,14 @@ def modes(rid: str) -> list[tuple[float, float, str]]:
 
 def table(rid: str, name: str) -> dict[str, np.ndarray]:
     """A numeric/str CSV in <labels>/<id>/ as columns."""
-    rows = list(csv.DictReader((paths.LABELS / rid / name).open()))
+    df = pl.read_csv(paths.LABELS / rid / name, infer_schema_length=10000)
     out = {}
-    for k in rows[0]:
-        col = [r[k] for r in rows]
-        try:
-            out[k] = np.array([float(v) for v in col])
-        except ValueError:
-            out[k] = np.array(col)
+    for k in df.columns:
+        s = df[k]
+        if s.dtype.is_numeric():
+            out[k] = s.to_numpy().astype(np.float64, copy=False)
+        else:
+            out[k] = np.array(s.fill_null("").to_list())
     return out
 
 
