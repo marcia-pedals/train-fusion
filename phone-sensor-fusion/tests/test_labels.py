@@ -149,3 +149,84 @@ def test_refine_hold_bounds_recovers_calm_edges():
     ns, ts_turn, ne, te_turn = refine_hold_bounds(rec, 38.0, 77.0)
     assert abs(ns - 40.0) < 0.35 and ts_turn < 0.35
     assert abs(ne - 75.0) < 0.35 and te_turn < 0.35
+
+
+def test_review_speed_classifies_and_applies_fixes_preserving_dwell_hold_and_good_accel(tmp_path):
+    import csv
+    from labels.frames import FrameLabels, MOVING
+    from labels.review_speed import apply_fixes, classify_leg, review_legs_from_series
+    from maps import track
+
+    tr = track.load()
+    # Pick 3 consecutive stations from the track map for realistic map distances
+    s0, s1, s2 = tr.stations[0], tr.stations[1], tr.stations[2]
+    d1 = float(tr.leg_m(0, 1))
+    d2 = float(tr.leg_m(1, 2))
+    # Build synthetic 2-leg ride:
+    #   Leg 1 (s0 -> s1): accel leg, clean match -> OK (must stay accel)
+    #   Leg 2 (s1 -> s2): tone leg with low confidence and mid-leg hold -> FILL (must become smooth, hold untouched)
+    n1, n2 = 120, 200
+    T = 20 + n1 + 20 + n2 + 20
+    v_lab = np.zeros(T)
+    conf = np.ones(T, bool)
+    src = np.full(T, "dwell", dtype=object)
+    leg = np.full(T, "", dtype=object)
+
+    l1_sl = slice(20, 20 + n1)
+    v_lab[l1_sl] = d1 / n1
+    src[l1_sl] = "accel"
+    leg[l1_sl] = f"{s0} > {s1}"
+
+    l2_sl = slice(40 + n1, 40 + n1 + n2)
+    v_lab[l2_sl] = d2 / (n2 - 20)
+    src[l2_sl] = "tone"
+    conf[l2_sl] = False
+    conf[40 + n1 + 40:40 + n1 + 80] = True
+    leg[l2_sl] = f"{s1} > {s2}"
+    # Mid-leg hold inside leg 2
+    h_sl = slice(40 + n1 + 100, 40 + n1 + 120)
+    v_lab[h_sl] = 0.0
+    src[h_sl] = "hold"
+    conf[h_sl] = True
+
+    lab = FrameLabels(
+        v=v_lab, confident=conf, mode=np.where(src == "dwell", 3, MOVING),
+        on_train=np.ones(T, int), phone=np.zeros(T, int), leg=leg, source=src,
+    )
+    stops = [
+        Stop(s0, 5.0, 6.0, 10.0, 15.0, 19.0, 20.0),
+        Stop(s1, float(20 + n1), float(21 + n1), float(25 + n1), float(35 + n1), float(39 + n1), float(40 + n1)),
+        Stop(s2, float(40 + n1 + n2), float(41 + n1 + n2), float(45 + n1 + n2), nan, nan, nan),
+    ]
+    # Smoothed speed matches both legs within 1%
+    v_sm = v_lab.copy() * 1.008
+    v_sm[h_sl] = 0.0
+    v_sd = np.full(T, 0.25)
+    p_mov = np.where(v_sm > 0.1, 0.99, 0.01)
+
+    legs = review_legs_from_series(stops, lab, v_sm, v_sd, p_mov)
+    assert [lr.status for lr in legs] == ["OK", "FILL"]
+    assert abs(legs[1].v_smooth_scaled.sum() - d2) < 1e-6
+
+    # Broken accel leg -> FIX; huge smooth error on tone leg -> CHECK
+    assert classify_leg("accel", 1.0, 0.005, 0.2, 2.0, 5.5, 40) == "FIX"
+    assert classify_leg("tone", 0.3, -0.25, 0.4, 1.0, 3.0, 10) == "CHECK"
+
+    # Write speed.csv and apply fixes
+    sp_path = tmp_path / "speed.csv"
+    with sp_path.open("w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["t", "v_mps", "source", "confident", "leg"])
+        for i in range(T):
+            w.writerow([f"{i + 0.5:.1f}", f"{v_lab[i]:.2f}", src[i], int(conf[i]), leg[i]])
+
+    applied = apply_fixes(sp_path, legs)
+    assert applied == [2]
+    rows = list(csv.DictReader(sp_path.open()))
+    # Leg 1 stayed accel; dwell stayed dwell; hold stayed hold; leg 2 moving rows became smooth & confident=1
+    assert all(rows[i]["source"] == "accel" for i in range(20, 20 + n1))
+    assert all(rows[i]["source"] == "dwell" for i in range(0, 20))
+    assert all(rows[i]["source"] == "hold" and rows[i]["v_mps"] == "0.00" for i in range(h_sl.start, h_sl.stop))
+    l2_moving = [i for i in range(l2_sl.start, l2_sl.stop) if not (h_sl.start <= i < h_sl.stop)]
+    assert all(rows[i]["source"] == "smooth" and rows[i]["confident"] == "1" for i in l2_moving)
+    assert abs(sum(float(rows[i]["v_mps"]) for i in l2_moving) - d2) < 1.0
