@@ -43,9 +43,11 @@ from labels import load
 G = 9.80665
 IMU_FS = 100.0
 THRESH_MPS2 = 0.08
+PEAK_MPS2 = 0.22       # real braking / traction must reach at least this within 4 s of edge
 RUN_SAMPLES = 150      # 1.5 s at 100 Hz
 RUN_MIN_HIT = 140      # allow <= 0.1 s brief dip inside the 1.5 s run
 TURN_GATE = 0.35       # rad/s RMS within +-2 s; above this, phone handling masks the rail signal
+DEP_SEARCH_S = 70.0    # search up to 70 s after t_close_end for delayed departures
 
 
 @dataclass
@@ -80,84 +82,138 @@ def _gyro_source(rec: Recording) -> tuple[np.ndarray, np.ndarray, bool]:
     return tg, g, False
 
 
-def local_gyro_long_accel(
+def _edge_gyro_long_accel(
     rec: Recording,
-    t_open: float,
-    t_close: float,
-    t_close_end: float = np.nan,
+    w0: float,
+    w1: float,
+    ref_lo: float,
+    ref_hi: float,
+    act_lo: float,
+    act_hi: float,
+    want_positive: bool,
     ta_a: tuple[np.ndarray, np.ndarray] | None = None,
     tg_g_dm: tuple[np.ndarray, np.ndarray, bool] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-    """Compute 100 Hz sign-aligned longitudinal acceleration (m/s^2, dwell-zeroed) and gyro
-    norm (rad/s) in a local gyro-stabilised frame around one stop. Returns `(grid, a_rel, gm)`
-    or `None` if the window is too short or lacks dwell/motion samples."""
-    c_end = t_close_end if np.isfinite(t_close_end) else t_close
-    if not (np.isfinite(t_open) or np.isfinite(c_end)):
-        return None
+    """Compute 100 Hz sign-aligned longitudinal acceleration (m/s^2, locally dwell-zeroed)
+    and gyro norm (rad/s) in a short local gyro-stabilised window around one edge."""
     ta, a = ta_a if ta_a is not None else rec.accel
     tg, g, has_dm = tg_g_dm if tg_g_dm is not None else _gyro_source(rec)
-
-    t_ref_s = t_open if np.isfinite(t_open) else c_end
-    t_ref_e = c_end if np.isfinite(c_end) else t_open
-    w0 = max(0.0, t_ref_s - 30.0)
-    w1 = min(float(ta[-1]), t_ref_e + 35.0)
+    w0 = max(0.0, float(w0))
+    w1 = min(float(ta[-1]), float(w1))
     if w1 - w0 < 5.0:
         return None
     grid = np.arange(w0, w1, 1.0 / IMU_FS)
     a100 = np.stack([np.interp(grid, ta, a[:, i]) for i in range(3)], axis=1)
     g100 = np.stack([np.interp(grid, tg, g[:, i]) for i in range(3)], axis=1)
+    dm_m = (grid >= ref_lo) & (grid <= ref_hi)
+    if dm_m.sum() < 40:
+        return None
+    gm0 = np.linalg.norm(g100, axis=1)
     if not has_dm:
-        gm0 = np.linalg.norm(g100, axis=1)
         qmask = gm0 <= np.quantile(gm0, 0.25)
         if qmask.sum() > 50:
             g100 = g100 - np.median(g100[qmask], axis=0)
+    else:
+        # Remove small residual OS gyro bias during calm dwell frames (e.g. Android warmup)
+        dm_q = dm_m & (gm0 <= np.quantile(gm0[dm_m], 0.5) + 0.01)
+        if dm_q.sum() >= 30 and float(np.median(gm0[dm_q])) < 0.025:
+            g100 = g100 - np.median(g100[dm_q], axis=0)
 
     q = integrate_gyro(g100, IMU_FS)
     af = quat_rotate(q, a100) * G
     af_lp = signal.sosfiltfilt(signal.butter(2, 1.0, fs=IMU_FS, output="sos"), af, axis=0)
     gm = np.linalg.norm(g100, axis=1)
 
-    # Calm dwell frames define local gravity and zero along-track acceleration
-    c_start = t_close if np.isfinite(t_close) else c_end
-    if np.isfinite(t_open) and np.isfinite(c_start) and c_start > t_open + 2.0:
-        dm_m = (grid >= t_open + 1.0) & (grid <= c_start - 1.0)
-    elif np.isfinite(t_open):
-        dm_m = (grid >= t_open + 1.0) & (grid <= t_open + 7.0)
-    else:
-        dm_m = (grid >= c_end - 8.0) & (grid <= c_end - 1.0)
-    if dm_m.sum() < 50:
-        return None
     dm_calm = dm_m & (gm <= np.quantile(gm[dm_m], 0.5) + 0.02)
-    ref_m = dm_calm if dm_calm.sum() >= 30 else dm_m
+    ref_m = dm_calm if dm_calm.sum() >= 25 else dm_m
 
     g_dwell = np.median(af_lp[ref_m], axis=0)
     up = g_dwell / np.linalg.norm(g_dwell)
     da = af_lp - g_dwell
     horiz = da - np.outer(da @ up, up)
+    hmag = np.linalg.norm(horiz, axis=1)
 
-    act = np.zeros(len(grid), dtype=bool)
-    if np.isfinite(t_open):
-        act |= (grid >= t_open - 20.0) & (grid <= t_open - 2.0)
-    if np.isfinite(c_end):
-        act |= (grid >= c_end + 5.0) & (grid <= c_end + 25.0)
-    act &= np.linalg.norm(horiz, axis=1) < 2.0
-    if act.sum() < 100:
+    act_base = (grid >= act_lo) & (grid <= act_hi) & (hmag < 2.2)
+    # Focus PCA and sign-alignment on the single braking/traction episode adjacent to the stop
+    # (last episode before arrival; first episode after departure) so later curves/braking in
+    # a long search window cannot rotate the axis or flip its sign.
+    act_strong = act_base & (hmag >= 0.20)
+    act = act_base
+    if act_strong.sum() >= 100:
+        if want_positive:
+            # First >= 1.0 s sustained motion run after c_end -> take [t_first, t_first + 18 s]
+            run = np.convolve(act_strong.astype(int), np.ones(100, dtype=int), "valid") >= 90
+            if run.any():
+                t_ep = float(grid[int(np.argmax(run))])
+                ep = act_strong & (grid >= t_ep) & (grid <= t_ep + 18.0)
+                act = ep if ep.sum() >= 100 else act_strong
+            else:
+                act = act_strong
+        else:
+            # Last >= 1.0 s sustained motion run before t_open -> take [t_last - 18 s, t_last]
+            run = np.convolve(act_strong.astype(int), np.ones(100, dtype=int), "valid") >= 90
+            if run.any():
+                t_ep = float(grid[int(np.flatnonzero(run)[-1]) + 99])
+                ep = act_strong & (grid >= t_ep - 18.0) & (grid <= t_ep)
+                act = ep if ep.sum() >= 100 else act_strong
+            else:
+                act = act_strong
+    if act.sum() < 80:
         return None
-    _, vecs = np.linalg.eigh(np.cov(horiz[act].T))
-    along = horiz @ vecs[:, -1]
-
-    # Sign-align: braking before arrival is negative, traction after departure is positive
-    if np.isfinite(t_open):
-        b_m = (grid >= t_open - 15.0) & (grid <= t_open - 2.5)
-        if b_m.any() and np.median(along[b_m]) > 0:
-            along = -along
-    elif np.isfinite(c_end):
-        d_m = (grid >= c_end + 6.0) & (grid <= c_end + 20.0)
-        if d_m.any() and np.median(along[d_m]) < 0:
+    # Uncentered direction: during a single braking or traction episode, the median horizontal
+    # acceleration vector points directly along the track (immune to lateral sway and sign flips).
+    d_vec = np.median(horiz[act], axis=0)
+    d_norm = float(np.linalg.norm(d_vec))
+    if d_norm >= 0.12:
+        axis = (d_vec / d_norm) if want_positive else (-d_vec / d_norm)
+        along = horiz @ axis
+    else:
+        _, vecs = np.linalg.eigh(horiz[act].T @ horiz[act])
+        along = horiz @ vecs[:, -1]
+        med_act = float(np.median(along[act]))
+        if (want_positive and med_act < 0) or ((not want_positive) and med_act > 0):
             along = -along
 
     rest = float(np.median(along[ref_m]))
     return grid, along - rest, gm
+
+
+def local_gyro_long_accel(
+    rec: Recording,
+    t_open: float,
+    t_close: float,
+    t_close_end: float = np.nan,
+    edge: str = "arrive",
+    ta_a: tuple[np.ndarray, np.ndarray] | None = None,
+    tg_g_dm: tuple[np.ndarray, np.ndarray, bool] | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Compute 100 Hz sign-aligned longitudinal acceleration (m/s^2, dwell-zeroed) and gyro
+    norm (rad/s) in a local gyro-stabilised frame for one stop edge (`edge="arrive"` or
+    `edge="depart"`). Using separate short windows anchored to each chime eliminates gyro
+    drift across long dwells."""
+    c_end = t_close_end if np.isfinite(t_close_end) else t_close
+    c_start = t_close if np.isfinite(t_close) else c_end
+    if edge == "arrive":
+        if not np.isfinite(t_open):
+            return None
+        ref_hi = min(t_open + 7.5, c_start - 0.5) if np.isfinite(c_start) and c_start > t_open + 2.0 else t_open + 7.5
+        return _edge_gyro_long_accel(
+            rec, t_open - 32.0, max(t_open + 9.0, ref_hi + 1.0),
+            t_open + 0.5, ref_hi,
+            t_open - 22.0, t_open - 1.5,
+            want_positive=False, ta_a=ta_a, tg_g_dm=tg_g_dm,
+        )
+    if edge == "depart":
+        if not np.isfinite(c_end):
+            return None
+        ref_lo = max(t_open + 0.5, c_end - 8.0) if np.isfinite(t_open) and c_end > t_open + 2.0 else c_end - 8.0
+        return _edge_gyro_long_accel(
+            rec, min(c_end - 10.0, ref_lo - 1.0), c_end + DEP_SEARCH_S + 5.0,
+            ref_lo, c_end - 0.5,
+            c_end + 1.0, c_end + DEP_SEARCH_S,
+            want_positive=True, ta_a=ta_a, tg_g_dm=tg_g_dm,
+        )
+    raise ValueError(f"unknown edge {edge!r}")
 
 
 def detect_wheel_times(
@@ -169,32 +225,44 @@ def detect_wheel_times(
     ta_a: tuple[np.ndarray, np.ndarray] | None = None,
     tg_g_dm: tuple[np.ndarray, np.ndarray, bool] | None = None,
 ) -> WheelTimes:
-    """Detect wheel-stop (`t_arrive`) and wheel-start (`t_depart`) around one stop using the
-    local gyro-stabilised longitudinal acceleration."""
-    res = local_gyro_long_accel(rec, t_open, t_close, t_close_end, ta_a=ta_a, tg_g_dm=tg_g_dm)
-    if res is None:
-        return WheelTimes(np.nan, np.nan, np.nan, np.nan)
-    grid, a_rel, gm = res
+    """Detect wheel-stop (`t_arrive`) and wheel-start (`t_depart`) around one stop using
+    separate local gyro-stabilised arrival and departure windows."""
     c_end = t_close_end if np.isfinite(t_close_end) else t_close
-
     raw_a = a_turn = raw_d = d_turn = np.nan
+
     if np.isfinite(t_open):
-        under = (grid < t_open) & (grid > t_open - 25.0) & (a_rel < -THRESH_MPS2)
-        if len(under) >= RUN_SAMPLES:
-            run = np.convolve(under.astype(int), np.ones(RUN_SAMPLES, dtype=int), "valid") >= RUN_MIN_HIT
-            if run.any():
-                raw_a = round(float(grid[int(np.flatnonzero(run)[-1]) + RUN_SAMPLES - 1]), 2)
-                mq = (grid >= raw_a - 2.0) & (grid <= raw_a + 2.0)
-                a_turn = round(float(np.sqrt(np.mean(gm[mq] ** 2))), 3)
+        res_a = local_gyro_long_accel(rec, t_open, t_close, c_end, edge="arrive", ta_a=ta_a, tg_g_dm=tg_g_dm)
+        if res_a is not None:
+            grid, a_rel, gm = res_a
+            under = (grid < t_open) & (grid > t_open - 25.0) & (a_rel < -THRESH_MPS2)
+            if len(under) >= RUN_SAMPLES:
+                run = np.convolve(under.astype(int), np.ones(RUN_SAMPLES, dtype=int), "valid") >= RUN_MIN_HIT
+                idxs = np.flatnonzero(run)
+                for idx in idxs[::-1]:
+                    end_i = int(idx) + RUN_SAMPLES - 1
+                    lo_i = max(0, end_i - int(4.0 * IMU_FS))
+                    if float(np.min(a_rel[lo_i:end_i + 1])) <= -PEAK_MPS2:
+                        raw_a = round(float(grid[end_i]), 2)
+                        mq = (grid >= raw_a - 2.0) & (grid <= raw_a + 2.0)
+                        a_turn = round(float(np.sqrt(np.mean(gm[mq] ** 2))), 3)
+                        break
 
     if np.isfinite(c_end):
-        over = (grid > c_end) & (a_rel > THRESH_MPS2)
-        if len(over) >= RUN_SAMPLES:
-            run = np.convolve(over.astype(int), np.ones(RUN_SAMPLES, dtype=int), "valid") >= RUN_MIN_HIT
-            if run.any():
-                raw_d = round(float(grid[int(np.argmax(run))]), 2)
-                mq = (grid >= raw_d - 2.0) & (grid <= raw_d + 2.0)
-                d_turn = round(float(np.sqrt(np.mean(gm[mq] ** 2))), 3)
+        res_d = local_gyro_long_accel(rec, t_open, t_close, c_end, edge="depart", ta_a=ta_a, tg_g_dm=tg_g_dm)
+        if res_d is not None:
+            grid, a_rel, gm = res_d
+            over = (grid > c_end) & (grid < c_end + DEP_SEARCH_S) & (a_rel > THRESH_MPS2)
+            if len(over) >= RUN_SAMPLES:
+                run = np.convolve(over.astype(int), np.ones(RUN_SAMPLES, dtype=int), "valid") >= RUN_MIN_HIT
+                idxs = np.flatnonzero(run)
+                for idx in idxs:
+                    st_i = int(idx)
+                    hi_i = min(len(a_rel), st_i + int(4.0 * IMU_FS))
+                    if float(np.max(a_rel[st_i:hi_i])) >= PEAK_MPS2:
+                        raw_d = round(float(grid[st_i]), 2)
+                        mq = (grid >= raw_d - 2.0) & (grid <= raw_d + 2.0)
+                        d_turn = round(float(np.sqrt(np.mean(gm[mq] ** 2))), 3)
+                        break
 
     arr = raw_a if (np.isfinite(raw_a) and a_turn < turn_gate) else np.nan
     dep = raw_d if (np.isfinite(raw_d) and d_turn < turn_gate) else np.nan
@@ -374,14 +442,19 @@ def main(argv: list[str] | None = None) -> None:
             w = csv.writer(fh)
             w.writerow(cols)
             for i, (st, wt) in enumerate(zip(stop_list, results)):
+                # Preserve existing wheel time on an edge whose reference chime isn't present
+                # (e.g. closed-door stop or stop with only one chime labelled)
+                t_arr = wt.t_arrive if np.isfinite(st.t_open) else st.t_arrive
+                c_end = st.t_close_end if np.isfinite(st.t_close_end) else st.t_close
+                t_dep = wt.t_depart if np.isfinite(c_end) else st.t_depart
                 row = [
                     st.station,
-                    _fmt(wt.t_arrive),
+                    _fmt(t_arr),
                     _fmt(st.t_open),
                     _fmt(st.t_open_end),
                     _fmt(st.t_close),
                     _fmt(st.t_close_end),
-                    _fmt(wt.t_depart),
+                    _fmt(t_dep),
                 ]
                 if has_manual:
                     ma = man_arr[i] if np.isfinite(man_arr[i]) else st.t_arrive_manual

@@ -96,19 +96,22 @@ def main(rid: str, opens: list[float] | None = None, closes: list[float] | None 
                            gridspec_kw={"height_ratios": [2, 1] * n}, squeeze=False)
     for i, st in enumerate(stop_list):
         c_end = st.t_close_end if np.isfinite(st.t_close_end) else st.t_close
-        res = local_gyro_long_accel(rec, st.t_open, st.t_close, c_end, ta_a=ta_a, tg_g_dm=tg_g_dm)
-        grid, a_rel, gm = res if res is not None else (None, None, None)
         wt = detect_wheel_times(rec, st.t_open, st.t_close, c_end, ta_a=ta_a, tg_g_dm=tg_g_dm)
         if np.isfinite(st.t_open):
-            panel(ax[2 * i, 0], ax[2 * i + 1, 0], grid, a_rel, gm, f, tt, db,
+            res_a = local_gyro_long_accel(rec, st.t_open, st.t_close, c_end, edge="arrive", ta_a=ta_a, tg_g_dm=tg_g_dm)
+            grid_a, a_rel_a, gm_a = res_a if res_a is not None else (None, None, None)
+            panel(ax[2 * i, 0], ax[2 * i + 1, 0], grid_a, a_rel_a, gm_a, f, tt, db,
                   st.t_open - 30, st.t_open + 2, st.t_open, wt.t_arrive, man_arr[i])
             ax[2 * i, 0].set_title(
                 f"{st.station} arrive before open {st.t_open:.1f}  (acc={wt.t_arrive:.2f}, turn={wt.arr_turn:.2f})",
                 fontsize=9,
             )
         if np.isfinite(c_end):
-            panel(ax[2 * i, 1], ax[2 * i + 1, 1], grid, a_rel, gm, f, tt, db,
-                  c_end - 2, c_end + 30, c_end, wt.t_depart, man_dep[i])
+            res_d = local_gyro_long_accel(rec, st.t_open, st.t_close, c_end, edge="depart", ta_a=ta_a, tg_g_dm=tg_g_dm)
+            grid_d, a_rel_d, gm_d = res_d if res_d is not None else (None, None, None)
+            t1_d = max(c_end + 30, wt.t_depart + 10) if np.isfinite(wt.t_depart) else c_end + 30
+            panel(ax[2 * i, 1], ax[2 * i + 1, 1], grid_d, a_rel_d, gm_d, f, tt, db,
+                  c_end - 2, t1_d, c_end, wt.t_depart, man_dep[i])
             ax[2 * i, 1].set_title(
                 f"{st.station} depart after close {c_end:.1f}  (acc={wt.t_depart:.2f}, turn={wt.dep_turn:.2f})",
                 fontsize=9,
