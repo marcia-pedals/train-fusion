@@ -27,12 +27,14 @@ interface Props<R> {
   baseName?: string;
   /** sort metric columns by their change from the baseline instead of by value */
   byChange?: boolean;
+  /** initial column sort order */
+  initialSorting?: SortingState;
 }
 
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
 
-export default function ResultsTable<R extends Record<string, any>>({rows, columns, describe, rowKey, rowHref, base, baseName, byChange}: Props<R>) {
-  const [sorting, setSorting] = useState<SortingState>([]);
+export default function ResultsTable<R extends Record<string, any>>({rows, columns, describe, rowKey, rowHref, base, baseName, byChange, initialSorting}: Props<R>) {
+  const [sorting, setSorting] = useState<SortingState>(initialSorting ?? []);
 
   const defs = useMemo(() => {
     const helper = createColumnHelper<R>();
