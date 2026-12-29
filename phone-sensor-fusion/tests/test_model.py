@@ -806,3 +806,65 @@ def test_seen_door_ignores_false_chime_and_multistep_reanchor_forgets_rumble():
         # Offset was NOT wiped mid-ride and ignored the -30 dB HANDLED burst at Stop 1
         assert np.all(np.isfinite(res2.rumble_offset_live[64:75])), (use, res2.rumble_offset_live[64:75])
         assert abs(res2.rumble_offset_live[74] - (-47.0)) < 1.5, (use, res2.rumble_offset_live[64:75])
+
+
+def test_precompute_ratio_spectra_matches_comb_fit():
+    rng = np.random.default_rng(29)
+    f = np.arange(0, 600, 2.0)
+    specs, vs, masks = [], [], []
+    for n in (160, 140, 180):
+        v = rng.uniform(1.0, 28.0, n)
+        s = rng.uniform(0.0, 3.0, (n, len(f))).astype(np.float16)
+        idx = np.clip(np.round(18.0 * v / 2.0).astype(int), 1, len(f) - 1)
+        s[np.arange(n), idx] = 17.0
+        specs.append(s)
+        vs.append(v)
+        masks.append(np.ones(n, bool))
+    pre = comb.precompute_ratio_spectra(specs, f, vs, masks, (10.0, 25.0), 0.2)
+    for subset in ([0, 1], [1, 2], [0, 1, 2]):
+        p_ref = comb.fit([specs[i] for i in subset], f, [vs[i] for i in subset], [masks[i] for i in subset],
+                         (10.0, 25.0), 0.2)
+        p_pre = comb.fit([specs[i] for i in subset], f, [vs[i] for i in subset], [masks[i] for i in subset],
+                         (10.0, 25.0), 0.2, precomputed=[pre[i] for i in subset])
+        assert p_pre == p_ref
+
+
+def test_assign_folds_groups_overlapping_rides_and_stratifies(monkeypatch):
+    from labels.frames import FrameLabels
+    import pipeline
+
+    # 8 synthetic rides; r1 and r2 overlap in wall-clock time (two phones on one trip)
+    spans = {
+        "r0": (1000.0, 600.0),
+        "r1": (5000.0, 900.0),
+        "r2": (5020.0, 880.0),
+        "r3": (9000.0, 600.0),
+        "r4": (13000.0, 600.0),
+        "r5": (17000.0, 600.0),
+        "r6": (21000.0, 600.0),
+        "r7": (25000.0, 600.0),
+    }
+    phones = {"r0": 0, "r1": 0, "r2": 1, "r3": 1, "r4": 0, "r5": 1, "r6": 0, "r7": 1}
+
+    class _FakeRec:
+        def __init__(self, rid):
+            self._t0, self.duration = spans[rid]
+        def unix(self, t):
+            return self._t0 + t
+
+    monkeypatch.setattr(pipeline, "Recording", _FakeRec)
+    ids = list(spans)
+    labels = {
+        r: FrameLabels(np.zeros(10), np.ones(10, bool), np.zeros(10, int), np.ones(10, int),
+                       np.full(10, phones[r], int), np.full(10, ""), np.full(10, ""))
+        for r in ids
+    }
+    folds = pipeline.assign_folds(ids, labels, 3)
+    assert len(folds) == 3
+    assert sorted(r for fl in folds for r in fl) == ids
+    # Overlapping pair (r1, r2) must land in the same fold
+    fold_of = {r: k for k, fl in enumerate(folds) for r in fl}
+    assert fold_of["r1"] == fold_of["r2"]
+    # LOO fallback
+    assert pipeline.assign_folds(ids, labels, 0) == [[r] for r in ids]
+    assert pipeline.assign_folds(ids, labels, 20) == [[r] for r in ids]

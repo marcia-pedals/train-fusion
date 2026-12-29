@@ -27,7 +27,7 @@ GTFS = SHARED / "gtfs"  # static GTFS zips (YYYY-MM-DD/*.zip)
 WHISPER = SHARED / "whisper"  # transcripts (exploration/transcribe.py) and the model they use
 DERIVED = REPO / "data" / "phone-sensor-fusion"  # caches and outputs, rebuildable
 PARAMS = HERE / "params"  # all.json: fitted on every labelled recording (checked in)
-CV_PARAMS = DERIVED / "params"  # leave-one-out fits, named after recordings (not checked in)
+CV_PARAMS = DERIVED / "params"  # cross-validation fits (fold-k.json / without-<id>.json, not checked in)
 RUNS = DERIVED / "eval" / "runs"  # one folder per evaluation run (pipeline.py), kept to compare
 
 
