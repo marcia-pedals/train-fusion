@@ -17,7 +17,7 @@ of the recording.
 | `presence.csv` | intervals of where the rider is: `train`, `platform`, `elsewhere` (both off the train), `unknown` (boards / alights somewhere inside the interval), each with its evidence | `presence_sheets.py`: steps in the accelerometer, the door chimes, and the change of ambience | boarding and alighting to within the `unknown` interval (4–15 s) |
 | `phone.csv` | intervals of `resting` (lying on a surface), `held` (in a hand, fairly still), `handled` (being moved about) | drafted by `propose_phone.py`, read against the gyro energy and the low-passed accelerometer in the overview plots, then checked with `check_phone.py` | ±2 s; `held` / `handled` is a judgement |
 | `tone_trace.csv` | the motor tone's frequency through every leg, 4 per second | `trace_tone.py`, overlays checked by eye | see below |
-| `speed.csv` | speed, 1 per second, with its source and whether it is trustworthy | `build_speed.py` from the files above and the map | see below |
+| `speed.csv` | speed, 1 per second, with its source and whether it is trustworthy | `build_speed.py` from the files above and the map, then `review_speed.py` against the smoothed model | see below |
 | `modes.csv` (optional) | the train's mode (`labels/frames.py`: `MODE_KEYS`, or `unknown`) over intervals that `stops.csv` can't describe, e.g. doors reopening during a long hold; overrides what `stops.csv` implies | by hand, from the chimes on a zoom | as the chimes |
 
 `load.py` reads the files; `frames.py` turns them into per-second arrays (speed, mode,
@@ -98,10 +98,32 @@ Each second gets the best source available (`speed.csv`, column `source`):
 | `hold` | non-station hold (`holds.csv`) | 0, from `t_start` to `t_end` |
 | `accel` | legs through which the phone lay still | integral of the along-track acceleration between wheel-start and wheel-stop |
 | `tone` | the other legs | the traced motor tone ÷ a constant |
+| `smooth` | non-`accel` legs (or broken `accel` legs) repaired with `review_speed.py` | the existing model's smoothed speed belief, scaled to the leg's map distance |
 
-On `accel` and `tone` legs **one constant per leg is chosen so that the leg's integral
+On `accel`, `tone` and `smooth` legs **one constant per leg is chosen so that the leg's integral
 equals the map distance between its stations.** So the labels' scale is the map's; a model
 is never tested on a recording whose labels it was fitted to.
+
+**Model-assisted review (`review_speed.py`)**: after `build_speed.py`, run
+`python -m labels.review_speed <id>` on every new recording. It runs the existing fitted model
+(`params/all.json`) through the ride, compares its smoothed speed belief against `speed.csv`
+leg by leg, and draws `data/phone-sensor-fusion/labels/<id>.speed_review.png` for any leg
+that isn't already clean:
+
+- `OK`: good `accel` legs stay untouched as independent ground truth.
+- `FILL`: non-`accel` legs with unconfident low-speed or speech-covered stretches where the
+  smoothed speed matches the map distance within 3 % (`--max-err`) and has tight posterior
+  uncertainty (`v_sd` 90th percentile ≤ 1 m/s).
+- `FIX`: legs where confident labels clearly disagree with a map-accurate smoothed speed
+  (e.g. a tone trace that jumped onto interference, or an `accel` leg whose zero drifted
+  across a bump or mid-leg hold).
+- `WARN` / `CHECK`: minor `accel` disagreements or legs where the smoothed model itself
+  missed the map distance by > 3 % — never auto-applied; inspect visually before deciding
+  whether to fix anything (or select specific legs with `--legs`).
+
+After inspecting the report and review plot, run `python -m labels.review_speed <id> --write`
+to write the accepted `FILL`/`FIX` legs into `speed.csv` with `source = "smooth"` (leaving
+`dwell`, `hold`, and `OK` `accel` rows untouched).
 
 `trace_tone.py` follows the tone by dynamic programming: the path through the spectrogram
 that collects the most line prominence (at the tone and at its 2.2× partial), is smooth in
@@ -152,7 +174,13 @@ python -m labels.propose_phone <id> > <labels>/<id>/phone.csv   # a draft: corre
 python -m labels.check_phone <id>              # resting / held that the sensors disagree with
 python -m labels.trace_tone <id>               # tone_trace.csv; check data/phone-sensor-fusion/labels/*.trace_*.png
 python -m labels.build_speed <id>              # speed.csv; prints tone-vs-accelerometer agreement
+python -m labels.review_speed <id>             # compare speed.csv against smoothed model; inspect data/phone-sensor-fusion/labels/<id>.speed_review.png
+python -m labels.review_speed <id> --write     # apply accepted FILL/FIX legs -> source=smooth (or --legs 1,3)
 ```
+
+Do `review_speed` every time you add a new ride (after `build_speed`, before `just sync-recordings`)
+so unconfident low-speed stretches and bad tone traces or drifted accel legs are fixed in `speed.csv`
+right away.
 
 **Stations (`journey.toml`)**: the announcements are the evidence to use first. Grep the
 transcript (`~/data/train-fusion/whisper/<id>.csv`; times in ms) for "next stop",

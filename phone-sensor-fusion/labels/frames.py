@@ -27,7 +27,7 @@ class FrameLabels:
     on_train: np.ndarray  # the phone's owner: 1 on the train, 0 off it, UNKNOWN (presence.csv)
     phone: np.ndarray  # 0 resting, 1 held, 2 handled (features/phone_state.py)
     leg: np.ndarray  # str: "A > B" on the way from A to B, "" otherwise
-    source: np.ndarray  # str: where v comes from: "dwell", "hold", "accel", "tone" (labels/build_speed.py), ""
+    source: np.ndarray  # str: where v comes from: "dwell", "hold", "accel", "tone", "smooth", ""
 
 
 def stop_modes(stops: list[load.Stop], T: int, holds: list[load.Hold] = ()) -> np.ndarray:
