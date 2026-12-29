@@ -1,5 +1,5 @@
 // Drawing the ride page's tracks on a canvas, for a view of recording time.
-import type {DoorEvent, View} from "./types";
+import type {DoorEvent, LabelHold, LabelStop, View} from "./types";
 import {cssVar, xOf} from "./timeline";
 
 type Ctx = CanvasRenderingContext2D;
@@ -90,6 +90,7 @@ export function drawTiles(ctx: Ctx, w: number, h: number, v: View, r: Tiles, bin
 }
 
 export const DOOR_OPEN = "#3ddc84", DOOR_CLOSE = "#ff5a5f";
+export const WHEEL_MANUAL = "#a855f7", HOLD_COLOR = "#f59e0b";
 export const MODE_SHORT = ["moving", "stopped, doors not open yet", "door-open chime", "doors open", "door-close chime", "stopped, doors closed"];
 
 /** Labelled door chimes as vertical lines: green opening, red closing; solid where the
@@ -106,6 +107,57 @@ export function drawEvents(ctx: Ctx, w: number, h: number, v: View, events: Door
     ctx.moveTo(x, 0);
     ctx.lineTo(x, h);
     ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** Shaded station stops and non-station holds, drawn behind gridlines and speed lines. */
+export function drawLabelRegions(ctx: Ctx, w: number, h: number, v: View, stops: LabelStop[], holds: LabelHold[]) {
+  ctx.save();
+  const stopFill = cssVar("--accent") + "1a";
+  const holdFill = HOLD_COLOR + "2b";
+  for (const st of stops) {
+    const t0 = st.t_arrive ?? st.t_open ?? st.t_close;
+    const t1 = st.t_depart ?? st.t_close_end ?? st.t_close ?? st.t_open_end ?? st.t_open;
+    if (t0 == null || t1 == null || t1 < v.t0 || t0 > v.t1) continue;
+    const x0 = Math.max(xOf(t0, v, w), 0), x1 = Math.min(xOf(t1, v, w), w);
+    ctx.fillStyle = stopFill;
+    ctx.fillRect(x0, 0, Math.max(x1 - x0, 1), h);
+  }
+  for (const hd of holds) {
+    if (hd.t_end < v.t0 || hd.t_start > v.t1) continue;
+    const x0 = Math.max(xOf(hd.t_start, v, w), 0), x1 = Math.min(xOf(hd.t_end, v, w), w);
+    ctx.fillStyle = holdFill;
+    ctx.fillRect(x0, 0, Math.max(x1 - x0, 1), h);
+  }
+  ctx.restore();
+}
+
+/** Vertical lines for wheel stop/start (accel & manual) and hold start/end boundaries. */
+export function drawWheelAndHoldEvents(ctx: Ctx, w: number, h: number, v: View, stops: LabelStop[], holds: LabelHold[]) {
+  ctx.save();
+  const vline = (t: number | null | undefined, color: string, dash: number[], width = 1.25) => {
+    if (t == null || t < v.t0 || t > v.t1) return null;
+    const x = Math.round(xOf(t, v, w)) + 0.5;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.setLineDash(dash);
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, h);
+    ctx.stroke();
+    return x;
+  };
+  const wheelColor = cssVar("--accent");
+  for (const st of stops) {
+    vline(st.t_arrive, wheelColor, [], 1.35);
+    vline(st.t_depart, wheelColor, [4, 3], 1.35);
+    vline(st.t_arrive_manual, WHEEL_MANUAL, [], 1.35);
+    vline(st.t_depart_manual, WHEEL_MANUAL, [4, 3], 1.35);
+  }
+  for (const hd of holds) {
+    vline(hd.t_start, wheelColor, [], 1.35);
+    vline(hd.t_end, wheelColor, [4, 3], 1.35);
   }
   ctx.restore();
 }

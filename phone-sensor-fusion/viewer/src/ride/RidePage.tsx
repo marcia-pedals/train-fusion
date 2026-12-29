@@ -98,7 +98,7 @@ function RideView({ride}: {ride: Ride}) {
   // a time as shown: since the recording started, or (hiding) since the view's left edge
   const fmtT = (t: number) => {
     const r = hide ? t - view.t0 : t;
-    return r < 0 ? `−${clock(-r)}` : clock(r);
+    return r < 0 ? `−${clock(-r, 2)}` : clock(r, 2);
   };
   const [off, setOff] = useState(initialOff);
   useEffect(() => localStorage.setItem(OFF_KEY, [...off].join(",")), [off]);
@@ -120,7 +120,7 @@ function RideView({ride}: {ride: Ride}) {
   // keep the address in step (no history entries)
   useEffect(() => {
     const id = setTimeout(() => replaceHash(["ride", meta.id],
-      {run: ride.run, t0: view.t0.toFixed(1), t1: view.t1.toFixed(1), ...(cursor != null ? {t: cursor.toFixed(1)} : {}),
+      {run: ride.run, t0: view.t0.toFixed(2), t1: view.t1.toFixed(2), ...(cursor != null ? {t: cursor.toFixed(2)} : {}),
         ...(off.size ? {off: [...off].join(",")} : {})}), 300);
     return () => clearTimeout(id);
   }, [view, cursor, meta.id, ride.run, off]);
@@ -298,7 +298,10 @@ function RideView({ride}: {ride: Ride}) {
           <div className="segmented" role="group" aria-label="Playback speed">
             {RATES.map((r) => <button key={r} aria-pressed={r === rate} onClick={() => setRate(r)}>{r}×</button>)}
           </div>
-          <span className="times muted">{hide ? `${clock(0)}–${clock(view.t1 - view.t0)}` : `${clock(view.t0)}–${clock(view.t1)}`}</span>
+          <span className="times muted">{(() => {
+            const dec = view.t1 - view.t0 < 10 ? 1 : 0;
+            return hide ? `${clock(0, dec)}–${clock(view.t1 - view.t0, dec)}` : `${clock(view.t0, dec)}–${clock(view.t1, dec)}`;
+          })()}</span>
           <div className="segmented" role="group">
             <button onClick={() => setView(zoomView(view, 1 / 1.5, (view.t0 + view.t1) / 2, T))} aria-label="Zoom in">+</button>
             <button onClick={() => setView(zoomView(view, 1.5, (view.t0 + view.t1) / 2, T))} aria-label="Zoom out">−</button>
@@ -380,10 +383,12 @@ function useAxis(meta: RideMeta, view: View, hide: boolean, cursor: number | nul
     ctx.strokeStyle = line;
     ctx.textBaseline = "bottom";
     const origin = hide ? view.t0 : 0;
-    for (const r of ticks({t0: view.t0 - origin, t1: view.t1 - origin}, w)) {
+    const {step, values} = ticks({t0: view.t0 - origin, t1: view.t1 - origin}, w);
+    const dec = step < 1 ? 1 : 0;
+    for (const r of values) {
       const x = Math.round(xOf(r + origin, view, w)) + 0.5;
       ctx.beginPath(); ctx.moveTo(x, h - 5); ctx.lineTo(x, h); ctx.stroke();
-      ctx.fillText(clock(r), x + 3, h - 1);
+      ctx.fillText(r < 0 ? `−${clock(-r, dec)}` : clock(r, dec), x + 3, h - 1);
     }
     ctx.fillStyle = strong;
     ctx.font = "600 11px ui-sans-serif, -apple-system, sans-serif";

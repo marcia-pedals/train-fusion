@@ -113,11 +113,10 @@ def _edge_gyro_long_accel(
         qmask = gm0 <= np.quantile(gm0, 0.25)
         if qmask.sum() > 50:
             g100 = g100 - np.median(g100[qmask], axis=0)
-    else:
-        # Remove small residual OS gyro bias during calm dwell frames (e.g. Android warmup)
-        dm_q = dm_m & (gm0 <= np.quantile(gm0[dm_m], 0.5) + 0.01)
-        if dm_q.sum() >= 30 and float(np.median(gm0[dm_q])) < 0.025:
-            g100 = g100 - np.median(g100[dm_q], axis=0)
+    elif float(np.quantile(gm0, 0.95)) < 0.025 and float(np.max(np.std(g100[dm_m], axis=0))) < 0.003:
+        # Truly stationary resting phone (std < 0.003 rad/s): zero out small residual OS
+        # gyro warmup bias without touching gently-tilting held phones (std ~ 0.01+ rad/s).
+        g100 = np.zeros_like(g100)
 
     q = integrate_gyro(g100, IMU_FS)
     af = quat_rotate(q, a100) * G
