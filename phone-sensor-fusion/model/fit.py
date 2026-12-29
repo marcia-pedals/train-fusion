@@ -55,14 +55,22 @@ DWELL_PRIOR_WEIGHT = 2.0
 # leaving the wait costs log(1200) ~ 7 nats once, which a door chime or a departure pays easily.
 LONG_WAIT_S = 1200.0
 MIN_LEVEL_FRAMES = 15
+# Winsorize level residuals at +-3 sd before computing sample autocorrelation: mean, sd and
+# ar_sd already use medians/MAD (matching emissions.LEVEL_OUTLIER), whereas unclipped sums of
+# squares let a single multi-second mic dropout or handling burst dominate rho and ar_phi.
+AUTOCORR_CLIP_SD = 3.0
 
 
-def _autocorr(res_runs: list[np.ndarray], max_lag=30) -> np.ndarray:
-    """[max_lag + 1] sample autocorrelation rho[0..max_lag] of residuals given as contiguous runs."""
+def _autocorr(res_runs: list[np.ndarray], max_lag=30, clip: float | None = None) -> np.ndarray:
+    """[max_lag + 1] sample autocorrelation rho[0..max_lag] of residuals given as contiguous runs.
+    When `clip` is given, residuals are Winsorized to +-clip so non-Gaussian outliers (mic
+    dropouts, voices, handling bursts) cannot dominate the sum of squares."""
     num, den = np.zeros(max_lag + 1), 0.0
     for r in res_runs:
         if len(r) <= max_lag + 1:
             continue
+        if clip is not None:
+            r = np.clip(r, -clip, clip)
         r = r - r.mean()
         den += np.sum(r * r)
         for k in range(1, max_lag + 1):
@@ -189,7 +197,7 @@ def fit_level(xs: list[np.ndarray], labels: list[FrameLabels], masks: list[np.nd
         for a, b in _runs(o):
             res_runs.append(res[at + a:at + b])
         at += len(xx)
-    rho = _autocorr(res_runs)
+    rho = _autocorr(res_runs, clip=AUTOCORR_CLIP_SD * sd)
     tau = 1.0
     for lag in range(1, len(rho)):
         if rho[lag] < 0.05:
