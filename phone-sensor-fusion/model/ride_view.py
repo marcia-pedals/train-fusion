@@ -268,8 +268,11 @@ def export(rid: str, p: dict, res: Result, f: dict, lab: FrameLabels, stops: lis
         "mode_names": MODE_NAMES,
         "regime_names": list(states.REGIMES),
         "stops": [{"station": s.station, **{k: (float(v) if np.isfinite(v) else None) for k, v in
-                   (("t_arrive", s.t_arrive), ("t_open", s.t_open), ("t_close", s.t_close), ("t_depart", s.t_depart))}}
+                   (("t_arrive", s.t_arrive), ("t_open", s.t_open), ("t_open_end", s.t_open_end),
+                    ("t_close", s.t_close), ("t_close_end", s.t_close_end), ("t_depart", s.t_depart),
+                    ("t_arrive_manual", s.t_arrive_manual), ("t_depart_manual", s.t_depart_manual))}}
                   for s in stops],
+        "holds": [{"t_start": float(h.t_start), "t_end": float(h.t_end), "leg": h.leg} for h in load.holds(rid)],
         "events": _events(rid, stops),
         "series": {
             "v_smooth": _r(res.v, 2), "v_smooth_sd": _r(res.v_sd, 2),
@@ -277,6 +280,7 @@ def export(rid: str, p: dict, res: Result, f: dict, lab: FrameLabels, stops: lis
             "v_filt_lo": _r(filt_lo, 2), "v_filt_hi": _r(filt_hi, 2),
             "v_smooth_lo": _r(smooth_lo, 2), "v_smooth_hi": _r(smooth_hi, 2),
             "v_label": _r(lab.v, 2), "v_label_confident": [int(c) for c in lab.confident],
+            "v_label_source": [str(x) for x in lab.source],
             "mode_filt": _r(res.mode_p_filt, 3), "mode_smooth": _r(res.mode_p, 3),
             "mode_label": [int(m) for m in lab.mode],
             "mode_path": [int(m) for m in res.path_mode], "v_path": _r(res.path_v, 2),

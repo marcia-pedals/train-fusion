@@ -3,8 +3,9 @@
 import {useMemo, type ReactNode} from "react";
 import {stationCode} from "../lib/stations";
 import {
-  DOOR_CLOSE, DOOR_OPEN, MODE_SHORT, drawBand, drawCrosses, drawEvents, drawGrid, drawLine,
-  drawLoading, drawStrip, drawTiles, makeStackTiles, type Tiles,
+  DOOR_CLOSE, DOOR_OPEN, HOLD_COLOR, MODE_SHORT, WHEEL_MANUAL, drawBand, drawCrosses, drawEvents,
+  drawGrid, drawLabelRegions, drawLine, drawLoading, drawStrip, drawTiles, drawWheelAndHoldEvents,
+  makeStackTiles, type Tiles,
 } from "./draw";
 import {BLUES, BLUES_DARK, DIVERGING, DIVERGING_DARK, MAGMA, MODE_COLORS, cssVar, xOf} from "./timeline";
 import type {LevelCurve, Ride, View} from "./types";
@@ -30,6 +31,7 @@ export interface Track {
 
 export const GROUPS = {
   spectra: "Spectra",
+  labels: "Labels",
   evidence: "Evidence",
   levels: "Levels",
   belief: "Speed",
@@ -43,8 +45,8 @@ export type GroupKey = keyof typeof GROUPS;
 /** Track sets to switch to in one click: the tracks they show (null: all). */
 export const PRESETS: {name: string; on: string[] | null}[] = [
   {name: "All", on: null},
-  {name: "Speed", on: ["comb-tone", "comb-wheel", "rumble", "rumble-ar", "rumble-offset", "vib", "speed-smooth"]},
-  {name: "Stops", on: ["audio", "mode-label", "mode-filt", "mode-smooth", "mode-path"]},
+  {name: "Speed", on: ["labels", "comb-tone", "comb-wheel", "rumble", "rumble-ar", "rumble-offset", "vib", "speed-smooth"]},
+  {name: "Stops", on: ["audio", "labels", "mode-label", "mode-filt", "mode-smooth", "mode-path"]},
 ];
 
 const GUESS_H = 24;  // px: the localiser's best-guess row, under its probabilities
@@ -339,6 +341,25 @@ export function useTracks(ride: Ride, tiles: RideTiles,
       draw: (ctx, w, h, view) => drawCrosses(ctx, w, h, view, ts, color, m?.map(km), colors.text)});
     const truth = meta.true_stops;
     const locStops = meta.loc_stops ?? meta.loc_openings ?? [];
+    const holds = meta.holds ?? [];
+    const hasManual = meta.stops.some((st) => st.t_arrive_manual != null || st.t_depart_manual != null);
+    const labelColor = cssVar("--text");
+    const labelsLegend = <span className="legend-row">
+      <Key color={labelColor}>speed</Key>
+      <Key color={labelColor + "55"} dashed>unconfident</Key>
+      <Key color={colors.smooth + "33"} square>station stop</Key>
+      <Key color={HOLD_COLOR + "44"} square>hold</Key>
+      <Key color={DOOR_OPEN}>open start</Key>
+      <Key color={DOOR_OPEN} dashed>open end</Key>
+      <Key color={DOOR_CLOSE}>close start</Key>
+      <Key color={DOOR_CLOSE} dashed>close end</Key>
+      <Key color={colors.smooth}>wheel stop</Key>
+      <Key color={colors.smooth} dashed>wheel start</Key>
+      {hasManual && <>
+        <Key color={WHEEL_MANUAL}>manual stop</Key>
+        <Key color={WHEEL_MANUAL} dashed>manual start</Key>
+      </>}
+    </span>;
     const tracksOut: Track[] = [
       {key: "audio", name: "Audio", short: "Audio", group: "spectra", height: 150, legend: doorLegend, sharedLegend: true,
         draw: (ctx, w, h, view) => {
@@ -351,6 +372,31 @@ export function useTracks(ride: Ride, tiles: RideTiles,
           if (tiles.accel) drawTiles(ctx, w, h, view, tiles.accel); else drawLoading(ctx, w, h, MAGMA);
           freqAxis(ctx, w, h, meta.accel.fmax, [0, 10, 20, 30, 40], unitOnTop([0, 10, 20, 30, 40], "Hz"));
           drawEvents(ctx, w, h, view, meta.events);
+        }},
+      {key: "labels", name: "Labels", short: "Labels", group: "labels", height: 120, below: labelsLegend,
+        value: (i) => {
+          if (i >= T) return null;
+          const v = s.v_label[i];
+          const conf = s.v_label_confident[i] > 0;
+          const src = s.v_label_source?.[i];
+          const mode = s.mode_label[i];
+          return <>
+            <span>
+              {v != null ? <><b>{v.toFixed(1)}</b> m/s</> : "–"}
+              {src ? <span className="muted"> · {src}</span> : null}
+              {v != null && !conf ? <span className="muted"> (unconf)</span> : null}
+            </span>
+            {mode >= 0 && <span className="muted">{modeShort[mode]}</span>}
+          </>;
+        },
+        draw: (ctx, w, h, view) => {
+          drawLabelRegions(ctx, w, h, view, meta.stops, holds);
+          speedAxis(ctx, w, h);
+          drawEvents(ctx, w, h, view, meta.events);
+          drawWheelAndHoldEvents(ctx, w, h, view, meta.stops, holds);
+          const yy = ySpeed(h);
+          drawLine(ctx, w, view, s.v_label, yy, {color: labelColor + "55", width: 1.25, dash: [3, 3]});
+          drawLine(ctx, w, view, s.v_label, yy, {color: labelColor, width: 1.75, where: (i) => s.v_label_confident[i] > 0});
         }},
       combTrack("comb-tone", "Motor tone says", "Tone", ride.combTone, tiles.combTone),
       combTrack("comb-wheel", "Wheel lines say", "Wheel", ride.combWheel, tiles.combWheel),
@@ -652,12 +698,13 @@ function Interval({mean, lo, hi}: {mean: number | null; lo: number | undefined; 
   </>;
 }
 
-/** One entry of a legend: a line (solid or dashed) or a square of colour, then the text. */
-function Key({color, dashed, square, children}: {color: string; dashed?: boolean; square?: boolean; children: ReactNode}) {
+/** One entry of a legend: a line (solid, dashed, or dotted) or a square of colour, then the text. */
+function Key({color, dashed, dotted, square, children}: {color: string; dashed?: boolean; dotted?: boolean; square?: boolean; children: ReactNode}) {
+  const style = dotted ? "dotted" : dashed ? "dashed" : "solid";
   return (
     <span className="key">
       {square ? <i className="sq" style={{background: color}} />
-        : <i className="ln" style={{borderTop: `2px ${dashed ? "dashed" : "solid"} ${color}`}} />}
+        : <i className="ln" style={{borderTop: `2px ${style} ${color}`}} />}
       {children}
     </span>
   );

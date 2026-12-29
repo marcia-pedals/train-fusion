@@ -114,6 +114,36 @@ def test_local_gyro_wheel_times_recover_held_stop_and_reject_high_turn():
     assert np.isnan(wt_wild.t_arrive) and np.isnan(wt_wild.t_depart)
 
 
+def test_local_gyro_wheel_times_do_not_inject_bias_on_slowly_tilting_held_phone():
+    """A calmly held phone tilting slowly during dwell (gm ~ 0.02 rad/s, std ~ 0.01 rad/s)
+    must keep OS-calibrated device_motion rot intact instead of subtracting dwell mean."""
+    fs = 100.0
+    t = np.arange(0.0, 140.0, 1.0 / fs)
+    # Slow pitch tilt during dwell (0.005 rad/s mean + 0.015 rad/s hand tremor)
+    rot = np.column_stack([
+        0.005 * ((t >= 55.0) & (t <= 72.0)) + 0.015 * np.sin(2.0 * np.pi * 0.7 * t),
+        0.012 * np.cos(2.0 * np.pi * 0.5 * t),
+        0.010 * np.sin(2.0 * np.pi * 0.3 * t),
+    ])
+    q_world = integrate_gyro(rot, fs)
+    a_long = np.zeros_like(t)
+    a_long[(t >= 28.0) & (t < 40.0)] = -0.6
+    a_long[(t >= 80.0) & (t < 95.0)] = +0.5
+    f_world = np.column_stack([a_long / 9.80665, np.zeros_like(t), np.ones_like(t)])
+    q_inv = q_world.copy()
+    q_inv[:, :3] *= -1.0
+    a_phone = quat_rotate(q_inv, f_world)
+    rec = SimpleNamespace(
+        accel=(t, a_phone),
+        gyro=(t, rot),
+        device_motion={"t": t, "rot": rot},
+        has=lambda name: name == "device_motion",
+    )
+    wt = detect_wheel_times(rec, t_open=42.5, t_close=62.0, t_close_end=70.0)
+    assert abs(wt.t_arrive - 40.0) < 0.35
+    assert abs(wt.t_depart - 80.0) < 0.35
+
+
 def test_refine_hold_bounds_recovers_calm_edges():
     rec = _synthetic_stop_rec(t_arr=40.0, t_dep=75.0, turn_rate=0.03)
     ns, ts_turn, ne, te_turn = refine_hold_bounds(rec, 38.0, 77.0)
