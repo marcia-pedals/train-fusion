@@ -27,11 +27,12 @@ class FrameLabels:
     on_train: np.ndarray  # the phone's owner: 1 on the train, 0 off it, UNKNOWN (presence.csv)
     phone: np.ndarray  # 0 resting, 1 held, 2 handled (features/phone_state.py)
     leg: np.ndarray  # str: "A > B" on the way from A to B, "" otherwise
-    source: np.ndarray  # str: where v comes from: "dwell", "accel", "tone" (labels/build_speed.py), ""
+    source: np.ndarray  # str: where v comes from: "dwell", "hold", "accel", "tone" (labels/build_speed.py), ""
 
 
-def stop_modes(stops: list[load.Stop], T: int) -> np.ndarray:
-    """The train's mode per frame from stops.csv alone: UNKNOWN wherever it doesn't say."""
+def stop_modes(stops: list[load.Stop], T: int, holds: list[load.Hold] = ()) -> np.ndarray:
+    """The train's mode per frame from stops.csv (and optional holds.csv): UNKNOWN wherever
+    neither says."""
     c = np.arange(T) + 0.5
     mode = np.full(T, UNKNOWN)
     for i, st in enumerate(stops):
@@ -53,6 +54,8 @@ def stop_modes(stops: list[load.Stop], T: int) -> np.ndarray:
                 # the recording ends on the train after the last departure: it runs on to a
                 # next stop the recording doesn't reach
                 mode[c >= st.t_depart] = MOVING
+    for h in holds:
+        mode[(c >= h.t_start) & (c < h.t_end)] = PRE
     return mode
 
 
@@ -66,7 +69,7 @@ def frame_labels(rid: str) -> FrameLabels:
     leg = np.full(T, "", dtype=object)
     source = np.full(T, "", dtype=object)
     v[idx], conf[idx], leg[idx], source[idx] = sp["v_mps"], sp["confident"] > 0, sp["leg"], sp["source"]
-    mode = stop_modes(load.stops(rid), T)
+    mode = stop_modes(load.stops(rid), T, load.holds(rid))
     # where wheel-stop / wheel-start aren't labelled, only clearly moving frames are known
     mode[(mode == UNKNOWN) & conf & (v > 1.0)] = MOVING
     # stretches stops.csv can't describe (doors opened and closed again during a long hold)

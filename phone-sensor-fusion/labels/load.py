@@ -28,6 +28,8 @@ class Stop:
     t_close: float  # door-close chime starts
     t_close_end: float
     t_depart: float  # wheels start
+    t_arrive_manual: float = np.nan  # optional manual app wheel-stop tap (kept separate from accel)
+    t_depart_manual: float = np.nan  # optional manual app wheel-start tap (has ~0.55 s reaction lag)
 
     @property
     def times(self) -> np.ndarray:
@@ -52,15 +54,78 @@ class Stop:
         return self.t_depart if np.isfinite(self.t_depart) or not self.doors else self.t_close_end
 
 
+@dataclass
+class Hold:
+    """A verified non-station stop (e.g. signal hold) where the train stands with doors closed."""
+    t_start: float
+    t_end: float
+    leg: str = ""
+    evidence: str = ""
+
+
 def journey(rid: str) -> dict:
     return tomllib.loads((paths.LABELS / rid / "journey.toml").read_text())
 
 
 def stops(rid: str) -> list[Stop]:
     rows = csv.DictReader((paths.LABELS / rid / "stops.csv").open())
-    return [Stop(r["station"], *(_f(r[k]) for k in
-                 ("t_arrive", "t_open", "t_open_end", "t_close", "t_close_end", "t_depart")))
+    return [Stop(r["station"], *(_f(r.get(k, "")) for k in
+                 ("t_arrive", "t_open", "t_open_end", "t_close", "t_close_end", "t_depart",
+                  "t_arrive_manual", "t_depart_manual")))
             for r in rows]
+
+
+def holds(rid: str) -> list[Hold]:
+    """Optional holds.csv: verified non-station holds (t_start, t_end, leg, evidence)."""
+    path = paths.LABELS / rid / "holds.csv"
+    if not path.exists():
+        return []
+    return [Hold(float(r["t_start"]), float(r["t_end"]), r.get("leg", ""), r.get("evidence", ""))
+            for r in csv.DictReader(path.open())]
+
+
+def manual_wheel_taps(rid: str) -> list[float]:
+    """Manual app wheel start/stop tap timestamps (recording time s) from raw meta.json."""
+    from common.recording import Recording
+    rec = Recording(rid)
+    raw = rec.meta.get("wheel_start_stop_uptime_s") or []
+    return sorted(float(u) - float(rec.t0_uptime) for u in raw)
+
+
+def match_manual_wheel_taps(
+    taps: list[float],
+    stop_list: list[Stop],
+    max_arr_before_open_s: float = 25.0,
+    max_dep_after_close_s: float = 60.0,
+) -> tuple[list[float], list[float], list[float]]:
+    """Assign raw manual wheel tap timestamps to stops as (t_arrive_manual, t_depart_manual, unmatched).
+    A tap is matched to the nearest stop before t_open (arrival) or after t_close_end (departure)."""
+    arr = [np.nan] * len(stop_list)
+    dep = [np.nan] * len(stop_list)
+    unmatched: list[float] = []
+    max_d = max(max_arr_before_open_s, max_dep_after_close_s)
+    for tt in taps:
+        best_i, best_d = None, 1e9
+        for i, st in enumerate(stop_list):
+            chimes = [x for x in (st.t_open, st.t_open_end, st.t_close, st.t_close_end) if np.isfinite(x)]
+            if not chimes:
+                chimes = list(st.times)
+            if not chimes:
+                continue
+            d = min(abs(tt - x) for x in chimes)
+            if d < best_d:
+                best_d, best_i = d, i
+        if best_i is None or best_d > max_d:
+            unmatched.append(tt)
+            continue
+        st = stop_list[best_i]
+        if np.isfinite(st.t_open) and tt < st.t_open and st.t_open - tt <= max_arr_before_open_s:
+            arr[best_i] = tt
+        elif np.isfinite(st.t_close_end) and tt > st.t_close_end and tt - st.t_close_end <= max_dep_after_close_s:
+            dep[best_i] = tt
+        else:
+            unmatched.append(tt)
+    return arr, dep, unmatched
 
 
 def phone(rid: str) -> list[tuple[float, float, str]]:

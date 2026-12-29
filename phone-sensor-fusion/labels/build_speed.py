@@ -100,6 +100,11 @@ def main(only=()):
                     msg += " | REJECTED: no usable speed label for this leg"
             print(msg)
 
+        # Non-station holds (holds.csv): standing with v = 0 mid-leg
+        for h in load.holds(rec.id):
+            m = (sec - 0.5 >= h.t_start) & (sec + 0.5 <= h.t_end)
+            v[m], src[m], conf[m] = 0.0, "hold", 1
+
         with (paths.LABELS / rec.id / "speed.csv").open("w", newline="") as fh:
             w = csv.writer(fh)
             w.writerow(["t", "v_mps", "source", "confident", "leg"])
