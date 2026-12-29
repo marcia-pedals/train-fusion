@@ -12,8 +12,10 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
+import com.google.android.play.core.appupdate.testing.FakeAppUpdateManager
 import io.github.danielkarp.trainfusion.TrainFusionApp
 import io.github.danielkarp.trainfusion.core.recording.Ride
+import io.github.danielkarp.trainfusion.platform.AppUpdates
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import org.junit.Assert.assertTrue
@@ -134,6 +136,29 @@ class ScreensTest {
         shot("measure-idle") { MainScreen(app, LaunchArgs(), null) {} }
         compose.onNodeWithText("Not recording").assertExists()
         compose.onNodeWithText("Not on train? Play sample ride").assertExists()  // (installed on first run)
+        compose.onNodeWithText("Update available").assertDoesNotExist()
+    }
+
+    /** Play has a newer version: a banner while nothing is recording or playing, whose button starts Play's update. */
+    @Test
+    fun measureUpdate() {
+        val app = ApplicationProvider.getApplicationContext<TrainFusionApp>()
+        val play = FakeAppUpdateManager(app).apply { setUpdateAvailable(1000) }
+        app.updates = AppUpdates(app, play)
+        shot("measure-update") { MainScreen(app, LaunchArgs(), null) {} }
+        compose.onNodeWithText("Update available").assertExists()
+
+        compose.onNodeWithText("Update").performClick()
+        compose.waitForIdle()
+        assertTrue(play.isImmediateFlowVisible)
+
+        // gone during a playback (the clock by hand: a playback's screen is never idle)
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("Not on train? Play sample ride").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        assertTrue(app.replay.recording != null)
+        compose.onNodeWithText("Update available").assertDoesNotExist()
+        app.replay.exit()
     }
 
     @Test

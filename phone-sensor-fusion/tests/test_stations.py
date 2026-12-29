@@ -179,10 +179,8 @@ def _imu_ride(stop_indices, false_at: dict | None = None):
         "mag_accuracy": np.full(T, 2, np.int8),
     }
     u_frame = np.column_stack([np.cos(theta_mag), -np.sin(theta_mag), np.zeros(T)])
-    hz = motion.horizontal({"acc_frame": acc})
-    u_hz = np.column_stack([(u_frame * hz["e1"]).sum(axis=1), (u_frame * hz["e2"]).sum(axis=1)])
-    al = along.Along(a=dv, sd=np.full(T, 0.05), used=np.ones(T, bool), u=u_hz, zero=np.zeros((T, 2)), gain=np.ones(T))
-    lv = along.LiveTrace(factor=np.ones((T, 1)), u=u_hz, known=np.ones(T, bool), y=np.zeros((T, 2)), u_frame=u_frame)
+    al = along.Along(a=dv, sd=np.full(T, 0.05), used=np.ones(T, bool), u_frame=u_frame)
+    lv = along.LiveTrace(factor=np.ones((T, 1)), u=u_frame[:, :2], known=np.ones(T, bool), y=np.zeros((T, 2)), u_frame=u_frame)
     res = Result(
         v=v_exact, v_sd=np.zeros(T), v_filt=msgs.alpha @ states.V,
         mode_p=states.mode_probs(msgs.gamma), path_mode=mode, path_v=v_exact,
@@ -202,34 +200,6 @@ def test_mag_accuracy_gate_drops_low_accuracy_heading():
     loc_no = stations.localise(res, f, use=())
     loc_yes = stations.localise(res, f, use=("heading",))
     assert np.allclose(loc_yes.filt, loc_no.filt)
-
-
-def test_gyro_drift_gate_drops_heading_after_drift_only():
-    tr, res, f = _imu_ride([3, 4, 5, 6, 7])
-    T = len(res.v)
-    t_stop = stations.stops(res, f, causal=False)
-    t0 = int(t_stop[0])
-    # First: rotating phone + att_q together by 180 deg (a hand turn or curve) produces zero drift
-    turn = np.linspace(0.0, 180.0, T)
-    f["frame_q"] = _z_rot(turn)
-    f["att_q"] = _z_rot(turn)
-    h = stations._heading_meas(res, f, t_stop, causal=False)
-    assert h is not None and np.isfinite(h[t0:-1]).any()
-    valid_base = np.isfinite(h)
-    # Second: slow linear gyro bias over a long ride stays under 60 deg per 5-min window
-    if T > 600:
-        slow_gyro = np.linspace(0.0, 90.0, T)
-        f["att_q"] = _z_rot(turn + slow_gyro)
-        h_slow = stations._heading_meas(res, f, t_stop, causal=False)
-        assert h_slow is not None and (np.isfinite(h_slow) == valid_base).all()
-    # Third: att_q drifts by 90 deg abruptly halfway through -> dropped from then on
-    mid = T // 2
-    drift = np.where(np.arange(T) >= mid, 90.0, 0.0)
-    f["att_q"] = _z_rot(turn + drift)
-    h2 = stations._heading_meas(res, f, t_stop, causal=False)
-    assert h2 is not None
-    assert (np.isfinite(h2[:mid]) == valid_base[:mid]).all()
-    assert np.isnan(h2[mid:]).all()
 
 
 def test_heading_never_changes_p_real_on_a_false_stop():
@@ -521,3 +491,46 @@ def test_yaw_disambiguates_moderate_error_curvy_leg_and_preserves_p_real():
     assert loc_yaw.smooth[1, i_sjd, 1] > 0.80
     assert loc_yaw.smooth[1, i_sjd, 1] > loc_no.smooth[1, i_sjd, 1] + 0.5
     assert np.allclose(loc_yaw.p_real, loc_no.p_real, rtol=0, atol=1e-9)
+
+
+def test_yaw_marginalizes_car_position_longitudinal_shift():
+    """A curvy leg shifted longitudinally by -95 m (e.g. sitting near the end of a 7-car
+    consist) must still score far higher than a straighter lookalike leg."""
+    tr = trackmod.load()
+    i_sjd = tr.stations.index("San Jose Diridon")
+    i_scl = tr.stations.index("Santa Clara")
+    i_mlb = tr.stations.index("Millbrae")
+    i_brg = tr.stations.index("Burlingame")
+    _, res, f = _ride([i_sjd, i_scl], {})
+    T = len(res.v)
+    t_stop = stations.stops(res, f, causal=False)
+    t0, t1 = int(t_stop[0]), int(t_stop[1])
+    stand = stations.standing(res, False)
+    dist = np.r_[0, np.cumsum(np.where(stand, 0.0, res.v) * stations.DT)]
+    d = float(dist[t1] - dist[t0])
+    pos = (dist[t0:t1] - dist[t0]) * float(tr.leg_m(i_sjd, i_scl)) / d
+    yaw = np.full(T, np.nan)
+    yaw[t0:t1] = res.v[t0:t1] * tr.curvature_on_leg([i_sjd], [i_scl], pos - 95.0)[0]
+    meas = {"yaw": yaw, "yaw_sd": np.full(T, stations.YAW_SD), "heading": None}
+    ll = stations._leg_yaw_ll(tr, dist, res.v, meas, t0, t1,
+                              np.array([i_sjd, i_mlb]), np.array([i_scl, i_brg]), d)
+    assert ll[0] > ll[1] + 20.0
+
+
+def test_profile_curvature_at_matches_np_interp():
+    """Uniform-grid curvature_at must agree with np.interp (arrays, scalars, clamping, NaNs)
+    and fall back cleanly for non-uniform grids."""
+    tr = trackmod.load()
+    prof = tr.profile(trackmod.SOUTH)
+    xs = np.array([-50.0, 0.0, 3.7, 10.0, 1234.5, prof.s[-1], prof.s[-1] + 100.0])
+    assert np.allclose(prof.curvature_at(xs), np.interp(xs, prof.s, prof.curvature), rtol=0, atol=1e-15)
+    assert abs(prof.curvature_at(1234.5) - float(np.interp(1234.5, prof.s, prof.curvature))) < 1e-15
+    with_nan = np.array([5.0, np.nan, 15.0])
+    got = prof.curvature_at(with_nan)
+    assert np.isnan(got[1]) and np.allclose(got[[0, 2]], np.interp([5.0, 15.0], prof.s, prof.curvature), rtol=0, atol=1e-15)
+    nonuniform = trackmod.Profile(
+        "test", "sb", s=np.array([0.0, 10.0, 25.0]), curvature=np.array([0.0, 1.0, 4.0]),
+        heading=np.zeros(3), elev_s=np.array([0.0, 25.0]), elev=np.zeros(2),
+    )
+    assert nonuniform._uniform_s is None
+    assert np.allclose(nonuniform.curvature_at([5.0, 17.5]), [0.5, 2.5])

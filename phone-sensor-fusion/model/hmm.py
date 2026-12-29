@@ -65,14 +65,15 @@ def smooth_upto(m: Messages, log_b: np.ndarray, trans, t1: int) -> np.ndarray:
 def smooth_upto_cached(m: Messages, log_b: np.ndarray, trans, t1: int,
                        prev_gamma: np.ndarray | None = None,
                        prev_beta: np.ndarray | None = None,
-                       pending=None) -> tuple[np.ndarray, np.ndarray, int]:
+                       pending=None,
+                       prev_valid_upto: int | None = None) -> tuple[np.ndarray, np.ndarray, int]:
     """Like smooth_upto(), also returning the normalized backward messages [t1 + 1, N] and the
     last frame `t_conv` (-1 if none) where the backward message converged to `prev_beta`: all
     frames <= t_conv then match `prev_gamma` and are copied without walking further back.
 
     If `pending` is given (for frames `t_start..t1` whose wheel lines have not arrived yet),
     those frames and transitions into them use `pending.alpha`, `pending.b`, and `pending.bwd`;
-    `prev_gamma` / `prev_beta` are only matched on settled frames `<= pending.s_end`."""
+    `prev_gamma` / `prev_beta` are matched on frames `<= prev_valid_upto` (defaults to `pending.s_end`)."""
     N = m.alpha.shape[1]
     gamma = np.empty((t1 + 1, N))
     betas = np.empty((t1 + 1, N))
@@ -83,7 +84,8 @@ def smooth_upto_cached(m: Messages, log_b: np.ndarray, trans, t1: int,
     betas[t1] = beta
     b_all = m.b
     fast = hasattr(trans, "bwd")
-    prev_len = 0 if prev_beta is None else min(len(prev_beta), s_end + 1)
+    v_upto = s_end if prev_valid_upto is None else prev_valid_upto
+    prev_len = 0 if (prev_beta is None or v_upto < 0) else min(len(prev_beta), v_upto + 1)
     t_conv = -1
     for t in range(t1 - 1, -1, -1):
         if pending is not None and t + 1 >= t_start:
@@ -94,14 +96,14 @@ def smooth_upto_cached(m: Messages, log_b: np.ndarray, trans, t1: int,
             b = b_all[t + 1] if b_all is not None else np.exp(log_b[t + 1] - log_b[t + 1].max())
             y = b * beta
             beta = trans.bwd(y, t) if fast else (trans(t) @ y)
-        s = beta.sum()
-        if s > 0:
+        s = float(beta.sum())
+        if s > 0.0:
             beta /= s
         alpha_t = pending.alpha[t - t_start] if (pending is not None and t >= t_start) else m.alpha[t]
         g = alpha_t * beta
-        gamma[t] = g / g.sum()
+        gamma[t] = g / float(g.sum())
         betas[t] = beta
-        if t < prev_len and np.allclose(beta, prev_beta[t], rtol=1e-7, atol=1e-14) and np.max(np.abs(gamma[t] - prev_gamma[t])) < 1e-7:
+        if t < prev_len and np.max(np.abs(gamma[t] - prev_gamma[t])) < 1e-7 and np.allclose(beta, prev_beta[t], rtol=1e-7, atol=1e-14):
             t_conv = t
             if t > 0:
                 gamma[:t] = prev_gamma[:t]
@@ -147,10 +149,21 @@ def _best_into(d: np.ndarray, A) -> tuple[np.ndarray, np.ndarray]:
 def viterbi(log_b: np.ndarray, trans, prior: np.ndarray) -> np.ndarray:
     T, N = log_b.shape
     fast_csc = hasattr(trans, "log_data") and hasattr(trans, "A")
+    fast_quiet = fast_csc and hasattr(trans, "log_data_quiet") and hasattr(trans, "Aq_csc") and hasattr(trans, "heard")
     with np.errstate(divide="ignore"):
         d = np.log(prior) + log_b[0]
         back = np.zeros((T, N), dtype=np.int32)
-        if fast_csc:
+        if fast_quiet:
+            meta_h = _csc_meta(trans.A)
+            meta_q = _csc_meta(trans.Aq_csc)
+            heard = trans.heard
+            for t in range(1, T):
+                if heard[t - 1]:
+                    best, back[t] = _best_into_csc(d, meta_h[0], trans.log_data(t - 1), *meta_h[1:])
+                else:
+                    best, back[t] = _best_into_csc(d, meta_q[0], trans.log_data_quiet(t - 1), *meta_q[1:])
+                d = best + log_b[t]
+        elif fast_csc:
             indices, cols, arange_nv, empty, s = _csc_meta(trans.A)
             for t in range(1, T):
                 best, back[t] = _best_into_csc(d, indices, trans.log_data(t - 1), cols, arange_nv, empty, s)

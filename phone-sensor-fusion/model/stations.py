@@ -19,12 +19,12 @@ This layer explains those with the map:
                ~ N(direction x speed x track curvature at the position the leg hypothesis
                puts us, YAW_SD), a robust version, discounted for correlation
   post-hoc compass update (recordings with fused attitude; any phone state): turns Layer 1's
-  already-computed travel direction (`res.along.u` in hindsight, `res.live.u_frame` causally)
+  already-computed travel direction (`res.along.u_frame` in hindsight, `res.live.u_frame` causally)
   into true compass degrees (`features/motion.py`). After the distance + yaw HMM, each stop's
   belief over (station, direction) is updated once by Bayes' rule using the arrival heading
-  at the stop, guarded by magnetometer accuracy (MIN_MAG_ACCURACY), a 5-minute sliding-window
-  gyro-frame drift check (HEADING_MAX_DRIFT), and a bounded bad-compass floor (HEADING_P_BAD).
-  Because heading stays outside the HMM, it never votes on whether a stop was real or false.
+  at the stop, guarded by magnetometer accuracy (MIN_MAG_ACCURACY) and a bounded bad-compass
+  floor (HEADING_P_BAD). Because heading stays outside the HMM, it never votes on whether a
+  stop was real or false.
 
 Start: any station, either direction, equally likely. The forward pass gives, after every
 stop, the probability of each station using only the past, which is what a phone
@@ -84,24 +84,29 @@ YAW_WEIGHT = 0.2  # consecutive seconds of yaw residual are correlated: count 1 
 YAW_FREE_FALLBACK = 0.05  # share of leg weight kept yaw-free (for severely misaligned outlier legs)
 MIN_YAW_SPEED = 5.0  # m/s; below this v x curvature is too small to matter
 YAW_CROSS_SD = 0.008  # rad/s: that yaw rate's error (7 mrad/s against the map, in a hand)
+# Marginalize yaw over a small constant longitudinal shift (m): a 7-car consist is ~175 m
+# long (front vs rear car shifts track position by +/-85 m), plus platform spotting and
+# minor odometry skew. Shifting preserves sharp S-curve signatures without smearing them.
+YAW_SHIFT_MAX_M = 120.0
+YAW_SHIFT_STEP_M = 30.0
+YAW_SHIFT_SD_M = 80.0
+_YAW_SHIFTS = np.arange(-YAW_SHIFT_MAX_M, YAW_SHIFT_MAX_M + 0.5 * YAW_SHIFT_STEP_M, YAW_SHIFT_STEP_M)
+_YAW_SHIFT_LOG_P = -0.5 * (_YAW_SHIFTS / YAW_SHIFT_SD_M) ** 2
+_YAW_SHIFT_LOG_P = _YAW_SHIFT_LOG_P - float(np.log(np.sum(np.exp(_YAW_SHIFT_LOG_P))))
+# Skip yaw on multi-false-stop spans whose distance-only mixture posterior is below exp(this)
+YAW_SPAN_PRUNE = -35.0
+_CURV_PAD_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, int, np.ndarray, float, float, int] | None] = {}
 # heading (recordings with fused attitude): on most rides it is within 20 degrees of the
 # track, with a slow steady offset of ~5-15 degrees, so the sd is set wide: heading then
-# settles north- or southbound early and barely votes on position. Three layers guard
+# settles north- or southbound early and barely votes on position. Two guards protect
 # against broken compasses on steel electric trains:
 #   1. sensor gate: reject frames with mag_accuracy < MIN_MAG_ACCURACY;
-#   2. gyro-frame consistency: magnetic north rotated into the gyro frame should stay fixed
-#      (hand rotations and train curves cancel); once it moves more than HEADING_MAX_DRIFT
-#      within any HEADING_DRIFT_WINDOW_S sliding window (immune to slow linear gyro bias),
-#      compass is latched off for the rest of the ride;
-#   3. bounded post-hoc Bayes update: applied once outside the distance + yaw HMM, with
+#   2. bounded post-hoc Bayes update: applied once outside the distance + yaw HMM, with
 #      prior HEADING_P_BAD that the compass is uninformative. Because it is outside the HMM
 #      and applied once (not compounded across legs), it never biases p_real and distances +
 #      yaw automatically override even a static 180-degree backwards compass.
 MIN_MAG_ACCURACY = 1  # -1 uncalibrated, 0 low/unreliable, 1 medium, 2 high
-HEADING_MAX_DRIFT = 60.0  # degrees: max north drift in the gyro frame within HEADING_DRIFT_WINDOW_S
-HEADING_DRIFT_WINDOW_S = 300  # 5-minute causal sliding window
 HEADING_SD = 30.0  # degrees
-HEADING_OUTLIER = 0.02
 HEADING_P_BAD = 0.1  # prior probability that the compass is uninformative
 HEADING_VS_ANY = np.log(360 / (np.sqrt(2 * np.pi) * HEADING_SD))  # Gaussian peak against uniform 1/360
 
@@ -138,17 +143,102 @@ def _robust(r, outlier, weight):
     return weight * np.sum(np.log((1 - outlier) * np.exp(-0.5 * r * r) + outlier * 0.05), axis=-1)
 
 
+def _padded_curv(prof, direction: int):
+    """Pre-padded uniform curvature arrays for fast multi-shift lookup, or None if non-uniform."""
+    key = (id(prof), direction)
+    if key in _CURV_PAD_CACHE:
+        return _CURV_PAD_CACHE[key]
+    info = prof._uniform_s
+    if info is None:
+        _CURV_PAD_CACHE[key] = None
+        return None
+    s0, inv = info
+    sh_steps = direction * _YAW_SHIFTS * inv
+    d_idx = np.rint(sh_steps).astype(np.intp)
+    if not np.allclose(sh_steps, d_idx, rtol=0.0, atol=1e-9):
+        _CURV_PAD_CACHE[key] = None
+        return None
+    y_curv = prof.curvature
+    ny = len(y_curv) - 1
+    pad = int(np.max(np.abs(d_idx))) + 1
+    y_pad = np.empty(len(y_curv) + 2 * pad, dtype=np.float64)
+    y_pad[:pad] = y_curv[0]
+    y_pad[pad:pad + len(y_curv)] = y_curv
+    y_pad[pad + len(y_curv):] = y_curv[-1]
+    dy_pad = np.zeros_like(y_pad)
+    dy_pad[pad:pad + ny] = np.diff(y_curv)
+    val = (y_pad, dy_pad, pad, d_idx, s0, inv, ny)
+    _CURV_PAD_CACHE[key] = val
+    return val
+
+
 def _leg_yaw_ll(tr, dist, v, meas, t0, t1, a, b, d_meas):
-    """[P] yaw log-likelihood along the leg for P station-pair hypotheses."""
+    """[P] yaw log-likelihood along the leg for P station-pair hypotheses, marginalized
+    over a small constant longitudinal shift `_YAW_SHIFTS`."""
     ll = np.zeros(len(a))
     if meas["yaw"] is None:
         return ll
-    v = v[t0:t1]
-    ok = np.isfinite(meas["yaw"][t0:t1]) & (v > MIN_YAW_SPEED)
-    if ok.sum() >= 5:
-        pos = (dist[t0:t1] - dist[t0]) * tr.leg_m(a, b)[:, None] / d_meas
-        pred = v[ok] * tr.curvature_on_leg(a, b, pos[:, ok])
-        ll += _robust((meas["yaw"][t0:t1][ok] - pred) / meas["yaw_sd"][t0:t1][ok], YAW_OUTLIER, YAW_WEIGHT)
+    v_seg = v[t0:t1]
+    yaw_seg = meas["yaw"][t0:t1]
+    ok = np.isfinite(yaw_seg) & (v_seg > MIN_YAW_SPEED)
+    if int(ok.sum()) < 5:
+        return ll
+    frac_ok = (dist[t0:t1][ok] - dist[t0]) / d_meas
+    y_ok = yaw_seg[ok]
+    sd_ok = meas["yaw_sd"][t0:t1][ok]
+    v_ok = v_seg[ok]
+    y_s = y_ok / sd_ok
+    v_s = v_ok / sd_ok
+    a_arr = np.atleast_1d(a)
+    b_arr = np.atleast_1d(b)
+    leg_len = tr.leg_m(a_arr, b_arr)
+    c1 = 1.0 - YAW_OUTLIER
+    c2 = YAW_OUTLIER * 0.05
+    per_shift = np.empty((len(_YAW_SHIFTS), len(a_arr)))
+
+    for direction in (trackmod.SOUTH, trackmod.NORTH):
+        rows = (b_arr > a_arr) == (direction == trackmod.SOUTH)
+        if not rows.any():
+            continue
+        prof = tr.profile(direction)
+        pc = _padded_curv(prof, direction)
+        if pc is None:
+            pos_r = leg_len[rows, None] * frac_ok[None, :]
+            a_r, b_r = a_arr[rows], b_arr[rows]
+            for k, sh in enumerate(_YAW_SHIFTS):
+                pred = v_ok * tr.curvature_on_leg(a_r, b_r, pos_r + sh)
+                per_shift[k, rows] = _YAW_SHIFT_LOG_P[k] + _robust((y_ok - pred) / sd_ok, YAW_OUTLIER, YAW_WEIGHT)
+            continue
+        y_pad, dy_pad, pad, d_idx, s0, inv, ny = pc
+        stand_r = tr.stand(direction)[a_arr[rows]]
+        len_r = leg_len[rows]
+        u0 = ((stand_r - s0) * inv)[:, None] + ((direction * inv) * len_r)[:, None] * frac_ok[None, :]
+        np.clip(u0, -float(pad), float(ny + pad), out=u0)
+        i0 = np.floor(u0).astype(np.intp)
+        fr = u0 - i0
+        i_base = i0 + pad
+        dir_v_s = direction * v_s
+        n_r = len(stand_r)
+        ps_dir = np.empty((len(_YAW_SHIFTS), n_r), dtype=np.float64)
+        chunk = 32
+        for r0 in range(0, n_r, chunk):
+            r1 = min(r0 + chunk, n_r)
+            ib = i_base[r0:r1]
+            frc = fr[r0:r1]
+            for k, di in enumerate(d_idx):
+                ii = ib + di
+                r = y_pad[ii] + frc * dy_pad[ii]
+                r *= -dir_v_s
+                r += y_s
+                r *= r
+                r *= -0.5
+                np.exp(r, out=r)
+                r *= c1
+                r += c2
+                np.log(r, out=r)
+                ps_dir[k, r0:r1] = _YAW_SHIFT_LOG_P[k] + YAW_WEIGHT * r.sum(axis=-1)
+        per_shift[:, rows] = ps_dir
+    ll += _lse(per_shift, axis=0)
     return ll
 
 
@@ -162,7 +252,7 @@ def _circ_mean_deg(seg: np.ndarray) -> float | None:
 
 
 def _station_heading_like(tr, deg: float | None) -> np.ndarray | None:
-    """[n_stations, 2] Gaussian + outlier compass likelihood in (0, 1] against each station's
+    """[n_stations, 2] Gaussian compass likelihood in (0, 1] against each station's
     standing track bearing (direction 0 = south, 1 = north), before HEADING_VS_ANY and HEADING_P_BAD."""
     if deg is None:
         return None
@@ -170,7 +260,7 @@ def _station_heading_like(tr, deg: float | None) -> np.ndarray | None:
     for d, direction in enumerate((1, -1)):
         diff = (deg - tr.heading_standing(direction) + 180) % 360 - 180
         zz = diff / HEADING_SD
-        out[:, d] = (1 - HEADING_OUTLIER) * np.exp(-0.5 * zz * zz) + HEADING_OUTLIER * 0.05
+        out[:, d] = np.exp(-0.5 * zz * zz)
     return out
 
 
@@ -218,13 +308,9 @@ def leg_loglik(d, m):
     return np.logaddexp(core, out)
 
 
-def _span_obs(tr, dist, v, meas, use, t0, t1, d, n_false, pre_line):
-    """([n, n] lw_obs, total_line): pure observation log-likelihood of a span from station a
-    to station b (distance + yaw + false-stop position density), independent of stop pattern.
-
-    Yaw is shifted by one shared full-line scalar so it never biases p_real while still
-    voting freely between directions and across stop patterns."""
-    n = len(tr.stations)
+def _span_dist_obs(tr, d, n_false, pre_line):
+    """([n, n] ldist_obs, ldist_base, total_line): distance-only observation log-likelihood
+    for a span of length `d` with `n_false` false stops inside it."""
     true_d, log_true_d, log_trans_base = pre_line
     d = max(d, 1.0)
     false_pos = math.lgamma(n_false + 1) - n_false * log_true_d if n_false else 0.0
@@ -232,24 +318,19 @@ def _span_obs(tr, dist, v, meas, use, t0, t1, d, n_false, pre_line):
     np.fill_diagonal(ldist_obs, -np.inf)
     ldist_base = ldist_obs + log_trans_base
     total_line = float(_lse(ldist_base, axis=None))
-    if not np.isfinite(total_line):  # nothing explains it: its distance anywhere on the line
-        np.fill_diagonal(ldist_obs, -np.inf)
-        return ldist_obs, -math.log(tr.length_m)
+    if not np.isfinite(total_line):
+        return ldist_obs, ldist_base, -math.log(tr.length_m), False
+    return ldist_obs, ldist_base, total_line, True
 
-    if "yaw" not in use:
-        np.fill_diagonal(ldist_obs, -np.inf)
-        return ldist_obs, total_line
 
-    # Score yaw across all plausible station pairs (both core and moderate-error Laplace legs,
-    # e.g. slow curvy legs at 2-5% distance error whose curves still align cleanly), keeping a
-    # small yaw-free fallback so severely stretched outlier legs survive. Both terms normalize
-    # to `total_line` so yaw never biases p_real.
+def _span_add_yaw(tr, dist, v, meas, t0, t1, d, ldist_obs, ldist_base, total_line):
+    """Fold leg yaw likelihood into a distance-only span observation `(ldist_obs, total_line)`."""
+    n = len(tr.stations)
     mask = ldist_obs >= ldist_obs.max() - LEG_PRUNE
     a, b = np.nonzero(mask)
     if not len(a):
-        np.fill_diagonal(ldist_obs, -np.inf)
         return ldist_obs, total_line
-    ls_vals = _leg_yaw_ll(tr, dist, v, meas, t0, t1, a, b, d)
+    ls_vals = _leg_yaw_ll(tr, dist, v, meas, t0, t1, a, b, max(d, 1.0))
     ls = np.full((n, n), float(ls_vals.min()))
     ls[a, b] = ls_vals
     np.fill_diagonal(ls, -np.inf)
@@ -258,6 +339,18 @@ def _span_obs(tr, dist, v, meas, use, t0, t1, d, n_false, pre_line):
                           math.log(YAW_FREE_FALLBACK) + ldist_obs)
     np.fill_diagonal(lw_obs, -np.inf)
     return lw_obs, total_line
+
+
+def _span_obs(tr, dist, v, meas, use, t0, t1, d, n_false, pre_line):
+    """([n, n] lw_obs, total_line): pure observation log-likelihood of a span from station a
+    to station b (distance + yaw + false-stop position density), independent of stop pattern.
+
+    Yaw is shifted by one shared full-line scalar so it never biases p_real while still
+    voting freely between directions and across stop patterns."""
+    ldist_obs, ldist_base, total_line, ok = _span_dist_obs(tr, d, n_false, pre_line)
+    if not ok or "yaw" not in use:
+        return ldist_obs, total_line
+    return _span_add_yaw(tr, dist, v, meas, t0, t1, d, ldist_obs, ldist_base, total_line)
 
 
 def _pattern_span_logw(lw_obs: np.ndarray, total_line: float, stops_idx: np.ndarray,
@@ -362,25 +455,11 @@ def stops_from(t0: int | None, stand: np.ndarray) -> np.ndarray:
     return np.array(out, dtype=int)
 
 
-def _sliding_drift_exceeded(th: np.ndarray, window: int, max_drift: float) -> np.ndarray:
-    """[M] bool: True from the first frame where max - min of `th` inside the causal sliding
-    window of length `window` exceeds `max_drift` (latched True for the rest of the ride)."""
-    M = len(th)
-    if M == 0:
-        return np.zeros(0, bool)
-    span = np.empty(M)
-    for i in range(M):
-        seg = th[max(0, i - window + 1):i + 1]
-        span[i] = seg.max() - seg.min()
-    return np.maximum.accumulate(span > max_drift)
-
-
 def _heading_meas(res: Result, f: dict, t_stop: np.ndarray, causal: bool,
                   upto: int | None = None, pending=None) -> np.ndarray | None:
-    """Compass heading [:upto] directly from Layer 1's travel direction (`res.along.u` in
-    hindsight, `res.live.u_frame` causally), after applying Layer 1 (mag_accuracy gate) and
-    Layer 2 (causal 5-minute sliding-window gyro-frame north-drift gate starting at the first
-    stop, latched off once tripped), or None if fused attitude / travel direction is absent."""
+    """Compass heading [:upto] directly from Layer 1's travel direction (`res.along.u_frame` in
+    hindsight, `res.live.u_frame` causally), after applying the mag_accuracy gate, or None if
+    fused attitude / travel direction is absent."""
     gq_key = "live_q" if causal else "frame_q"
     if not (len(t_stop) and "att_q" in f and gq_key in f):
         return None
@@ -402,16 +481,13 @@ def _heading_meas(res: Result, f: dict, t_stop: np.ndarray, causal: bool,
             u_frame[M - 1] = np.nan
         h = motion.compass_frame(f["att_q"][:M], f[gq_key][:M], u_frame)
     else:
-        if res.along is None or "acc_frame" not in f:
+        if res.along is None:
             return None
-        hz = motion.horizontal(f)
-        h = motion.compass(f["att_q"][:M], f[gq_key][:M], hz["e1"][:M], hz["e2"][:M], res.along.u[:M])
+        h = motion.compass_frame(f["att_q"][:M], f[gq_key][:M], res.along.u_frame[:M])
         h[~res.along.used[:M]] = np.nan
     h[:t0] = np.nan
     if "mag_accuracy" in f:
         h[np.asarray(f["mag_accuracy"])[:M] < MIN_MAG_ACCURACY] = np.nan
-    th = motion.compass_drift(f["att_q"][:M], f[gq_key][:M])[t0:]
-    h[t0:][_sliding_drift_exceeded(th, HEADING_DRIFT_WINDOW_S, HEADING_MAX_DRIFT)] = np.nan
     return h if np.isfinite(h).any() else None
 
 
@@ -432,7 +508,7 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE,
     # acceleration implies (model/along.py, Curves), which needs no resting phone
     yaw = yaw_sd = yaw_gyro = None
     if "yaw" in use:
-        yaw_gyro = motion.yaw_rate(f, (res.phone == phone_state.RESTING).astype(float))
+        yaw_gyro = motion.yaw_rate(f, (res.phone == phone_state.RESTING).astype(float), causal=causal)
         yaw_sd = np.full(len(yaw_gyro), YAW_SD)
         cross = res.yaw_cross_filt if causal else res.yaw_cross
         if cross is not None:
@@ -454,6 +530,8 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE,
                          patterns=pats)
     runs = []
     prev_g = prev_b = None
+    prev_reproj_g = prev_reproj_b = None
+    prev_v = prev_stand = prev_yaw = None
     v = res.v_now.copy()
     stand = np.zeros(len(v), bool)
     span_cache: dict = {}
@@ -461,13 +539,21 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE,
     for j, tj in enumerate(t_stop):
         tj = int(tj)
         pend = res.pending_at(tj)
-        g, b_msg, t_conv = hmm.smooth_upto_cached(res.msgs, res.log_b, res.trans, tj, prev_g, prev_b, pending=pend)
+        if pend is not None and pend.s_end < 0 and pend.valid_upto >= 0 and prev_reproj_b is not None:
+            g, b_msg, t_conv = hmm.smooth_upto_cached(
+                res.msgs, res.log_b, res.trans, tj, prev_reproj_g, prev_reproj_b,
+                pending=pend, prev_valid_upto=pend.valid_upto)
+        else:
+            g, b_msg, t_conv = hmm.smooth_upto_cached(res.msgs, res.log_b, res.trans, tj, prev_g, prev_b, pending=pend)
         if pend is None:
             prev_g, prev_b = g, b_msg
+            prev_reproj_g = prev_reproj_b = None
         elif pend.s_end >= 0:
             prev_g, prev_b = g[:pend.s_end + 1], b_msg[:pend.s_end + 1]
+            prev_reproj_g = prev_reproj_b = None
         else:
             prev_g = prev_b = None
+            prev_reproj_g, prev_reproj_b = g, b_msg
         s0 = t_conv + 1
         v[s0:tj + 1] = g[s0:] @ states.V
         stand[s0:tj + 1] = g[s0:, states.N_STOPPED:].sum(axis=1) < 0.5
@@ -481,10 +567,28 @@ def localise(res: Result, f: dict, use=ALL, causal=False, p_false=P_FALSE,
                 yaw_j[s_st:s_st + n_fill] = np.where(np.isfinite(g_sl), g_sl, pend.yaw_cross[:n_fill])
             if not np.isfinite(yaw_gyro[tj]):
                 yaw_j[tj] = np.nan
+        # Invalidate cached spans whose underlying (v, stand, yaw) changed since stop j - 1
+        if prev_v is not None and span_cache:
+            leg_same = [True] * j
+            for s in range(j - 1):
+                a_s, b_s = int(t_stop[s]), int(t_stop[s + 1])
+                same = (np.array_equal(stand[a_s:b_s], prev_stand[a_s:b_s])
+                        and np.allclose(v[a_s:b_s], prev_v[a_s:b_s], rtol=0.0, atol=1e-6))
+                if same and yaw_j is not None:
+                    y0, y1 = yaw_j[a_s:b_s], prev_yaw[a_s:b_s]
+                    same = bool(np.allclose(y0, y1, rtol=0.0, atol=1e-6, equal_nan=True))
+                leg_same[s] = same
+            for key_s in list(span_cache):
+                ks, js = key_s
+                if js >= j or not all(leg_same[ks:js]):
+                    del span_cache[key_s]
+        prev_v = v[:tj + 1].copy()
+        prev_stand = stand[:tj + 1].copy()
+        prev_yaw = None if yaw_j is None else yaw_j[:tj + 1].copy()
         meas_j = {**meas, "yaw": yaw_j,
                   "heading": _heading_meas(res, f, t_stop[:j + 1], True, upto=tj + 1, pending=pend) if "heading" in use else None}
         runs.append(_localise(tr, meas_j, use, t_stop[:j + 1], odometry(v, stand), v, p_false,
-                              full=(j == last_idx), span_cache=span_cache, valid_upto=t_conv,
+                              full=(j == last_idx), span_cache=span_cache, valid_upto=tj,
                               patterns=pats))
     if not runs:
         stand_c = standing(res, True)
@@ -552,20 +656,6 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false, full: bool = True,
     log_trans_base = np.where(np.triu(np.ones((n, n), bool), 1), base_south, base_south[::-1, ::-1])
     pre_line = (true_d, np.log(true_d), log_trans_base)
 
-    # spans between two real stops k < j, with the j - k - 1 stops between them false
-    # (any number of them: each costs a factor p_false; none at all when that is 0)
-    spans = [(k, j) for j in range(J) for k in range(j) if p_false > 0 or k == j - 1]
-    span_obs: dict[tuple[int, int], tuple[np.ndarray, float]] = {}
-    for k, j in spans:
-        if span_cache is not None and (k, j) in span_cache and t_stop[j] <= valid_upto:
-            span_obs[k, j] = span_cache[k, j]
-        else:
-            obs = _span_obs(tr, dist, v, meas, use, t_stop[k], t_stop[j],
-                            dist[t_stop[j]] - dist[t_stop[k]], j - k - 1, pre_line)
-            span_obs[k, j] = obs
-            if span_cache is not None:
-                span_cache[k, j] = obs
-
     # a false stop with no real stop after it (before the first, after the last):
     # anywhere on an average leg of the full line, bounded by remaining track to the line's
     # end (depends only on station & direction, so open false stops never bias pattern weights)
@@ -581,8 +671,88 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false, full: bool = True,
         for j in range(J) for k in range(j + 1)
     }
 
-    # Per-pattern forward pass
     pat_stops = [np.asarray(p.stops, int) for p in pats]
+    pat_log_T = [_log_skip_matrix(len(si), pat.p_skip) for si, pat in zip(pat_stops, pats)]
+    pat_log_unexp = [_log_unexp_row_matrix(len(si)) for si in pat_stops]
+
+    # spans between two real stops k < j, with the j - k - 1 stops between them false
+    # (any number of them: each costs a factor p_false; none at all when that is 0)
+    spans = [(k, j) for j in range(J) for k in range(j) if p_false > 0 or k == j - 1]
+    span_obs: dict[tuple[int, int], tuple[np.ndarray, float]] = {}
+    want_yaw = "yaw" in use and meas["yaw"] is not None
+    need_yaw_eval: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, float, float]] = {}
+    for k, j in spans:
+        hit = span_cache.get((k, j)) if (span_cache is not None and t_stop[j] <= valid_upto) else None
+        if hit is not None and (not want_yaw or hit[2]):
+            span_obs[k, j] = (hit[0], hit[1])
+            continue
+        d_kj = float(dist[t_stop[j]] - dist[t_stop[k]])
+        ldist_obs, ldist_base, total_line, ok_line = _span_dist_obs(tr, d_kj, j - k - 1, pre_line)
+        span_obs[k, j] = (ldist_obs, total_line)
+        if want_yaw and ok_line:
+            need_yaw_eval[k, j] = (ldist_obs, ldist_base, total_line, d_kj)
+        elif span_cache is not None:
+            span_cache[k, j] = (ldist_obs, total_line, True)
+
+    # When there are multi-false-stop spans needing yaw, run one cheap distance-only forward-
+    # backward pass to identify spans whose mixture posterior is below exp(YAW_SPAN_PRUNE)
+    # (~6e-16) and skip their expensive multi-shift yaw evaluation.
+    if need_yaw_eval:
+        skip_yaw: set[tuple[int, int]] = set()
+        if p_false > 0 and J >= 4 and len(need_yaw_eval) > 2:
+            d_la_list: list[np.ndarray] = []
+            d_lb_list: list[np.ndarray] = []
+            d_lw_list: list[dict[tuple[int, int], np.ndarray]] = []
+            d_lz_m = np.full(M, -np.inf)
+            for m, pat in enumerate(pats):
+                si = pat_stops[m]
+                k_m = len(si)
+                d_dir = pat.direction
+                lw_m = {
+                    (k, j): _pattern_span_logw(span_obs[k, j][0], span_obs[k, j][1], si,
+                                               pat_log_T[m], pat_log_unexp[m], n, j - k - 1, p_false)
+                    for k, j in spans
+                }
+                la_m = np.full((J, k_m), -np.inf)
+                for j in range(J):
+                    terms = [head_grid[j][si, d_dir] + l_real - math.log(k_m)]
+                    for k in range(j):
+                        if (k, j) in lw_m:
+                            terms.append(_lse(la_m[k, :, None] + lw_m[k, j], axis=0))
+                    la_m[j] = _lse(np.stack(terms), axis=0)
+                lb_m = np.full((J, k_m), -np.inf)
+                for k in range(J - 1, -1, -1):
+                    terms = [tail_grid[k, J - 1][si, d_dir]]
+                    for j in range(k + 1, J):
+                        if (k, j) in lw_m:
+                            terms.append(_lse(lw_m[k, j] + lb_m[j, None, :], axis=1))
+                    lb_m[k] = _lse(np.stack(terms), axis=0)
+                d_lz_m[m] = float(_lse(np.stack([la_m[k] + tail_grid[k, J - 1][si, d_dir] for k in range(J)]), axis=None))
+                d_la_list.append(la_m)
+                d_lb_list.append(lb_m)
+                d_lw_list.append(lw_m)
+            d_lz_mix = float(_lse(log_priors + d_lz_m, axis=None))
+            if np.isfinite(d_lz_mix):
+                for k, j in need_yaw_eval:
+                    if j - k - 1 == 0:
+                        continue
+                    s_terms = np.array([
+                        log_priors[m] + float(_lse(d_la_list[m][k, :, None] + d_lw_list[m][k, j] + d_lb_list[m][j, None, :], axis=None))
+                        for m in range(M)
+                    ])
+                    if float(_lse(s_terms, axis=None)) - d_lz_mix < YAW_SPAN_PRUNE:
+                        skip_yaw.add((k, j))
+        for (k, j), (ldist_obs, ldist_base, total_line, d_kj) in need_yaw_eval.items():
+            if (k, j) in skip_yaw:
+                if span_cache is not None:
+                    span_cache[k, j] = (ldist_obs, total_line, False)
+                continue
+            obs = _span_add_yaw(tr, dist, v, meas, t_stop[k], t_stop[j], d_kj, ldist_obs, ldist_base, total_line)
+            span_obs[k, j] = obs
+            if span_cache is not None:
+                span_cache[k, j] = (obs[0], obs[1], True)
+
+    # Per-pattern forward pass
     pat_logw: list[dict[tuple[int, int], np.ndarray]] = []
     la_list: list[np.ndarray] = []
     lreal_mat = np.full((M, J), -np.inf)
@@ -590,8 +760,8 @@ def _localise(tr, meas, use, t_stop, dist, v, p_false, full: bool = True,
         stops_idx = pat_stops[m]
         k_m = len(stops_idx)
         d = pat.direction
-        log_T = _log_skip_matrix(k_m, pat.p_skip)
-        log_unexp = _log_unexp_row_matrix(k_m)
+        log_T = pat_log_T[m]
+        log_unexp = pat_log_unexp[m]
         lw_m = {
             (k, j): _pattern_span_logw(span_obs[k, j][0], span_obs[k, j][1], stops_idx,
                                        log_T, log_unexp, n, j - k - 1, p_false)

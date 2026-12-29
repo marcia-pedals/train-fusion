@@ -8,6 +8,24 @@ export interface DoorEvent {
   station: string | null;
 }
 
+export interface LabelStop {
+  station: string;
+  t_arrive: number | null;
+  t_open: number | null;
+  t_open_end?: number | null;
+  t_close: number | null;
+  t_close_end?: number | null;
+  t_depart: number | null;
+  t_arrive_manual?: number | null;
+  t_depart_manual?: number | null;
+}
+
+export interface LabelHold {
+  t_start: number;
+  t_end: number;
+  leg: string;
+}
+
 /** A level the model expects to follow speed (model/emissions.py _level_ll): mean at each
  *  speed knot (knots[0] = 0 is standing), sd, and the weight its log-likelihood gets. */
 export interface LevelCurve {
@@ -36,7 +54,8 @@ export interface RideMeta {
   phone_states: string[];  // resting, held, handled
   mode_names: string[];
   regime_names?: string[];  // states.REGIMES; absent in older runs
-  stops: {station: string; t_arrive: number | null; t_open: number | null; t_close: number | null; t_depart: number | null}[];
+  stops: LabelStop[];
+  holds?: LabelHold[];  // verified non-station holds (holds.csv); absent in older runs
   events: DoorEvent[];
   series: {
     v_smooth: (number | null)[]; v_smooth_sd: (number | null)[];
@@ -44,6 +63,7 @@ export interface RideMeta {
     v_filt_lo: number[]; v_filt_hi: number[];  // the central 95 % of the belief
     v_smooth_lo: number[]; v_smooth_hi: number[];
     v_label: (number | null)[]; v_label_confident: number[];
+    v_label_source?: string[];  // "dwell", "hold", "accel", "tone", ""; absent in older runs
     mode_filt: number[][]; mode_smooth: number[][]; mode_label: number[];
     mode_path?: number[];  // the most likely (Viterbi) path's mode; absent in older runs
     v_path?: number[];  // the most likely path's speed, m/s; absent in older runs

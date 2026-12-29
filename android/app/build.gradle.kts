@@ -34,7 +34,7 @@ android {
         applicationId = "io.github.marcia_pedals.trainfusion"
         minSdk = 29
         targetSdk = 36
-        versionCode = 11
+        versionCode = 14
         // "-android": meta.json and Train Measurements say which app made them
         versionName = "0.1-android"
         buildConfigField("String", "API_HOST", "\"${config("API_HOST")}\"")
@@ -182,6 +182,7 @@ dependencies {
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services)
     implementation(libs.googleid)
+    implementation(libs.play.app.update)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)

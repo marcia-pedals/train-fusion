@@ -179,14 +179,15 @@ tracker believes, over the half minute the train arrived in, is set against the 
 (`phone-sensor-fusion/model/README.md`). The phone's state (resting, held, handled) is the
 second's gyro level against two thresholds. The rumble's level is relative to standing:
 each recording's gain offset (phones and pockets differ by several dB) is learnt from the
-first door chime on, from seconds the filter is sure of, and the rumble then weighs each
+first door cycle on, from seconds the filter is sure of and the phone isn't being handled,
+and the rumble then weighs each
 step by how it changed (an AR(1) residual) rather than each second by its level. The
 smoothing at each stop lets only the first door-open chime re-anchor the belief. There is
 no barometer in it (the app still records one).
 
 One thing the online version can't have as the offline pipeline does: the gyro's yaw rate
-while the phone rests is about the resting stretch's vertical and less its median, which
-the pipeline takes over the whole stretch and the app over the stretch so far. Without it
+while the phone rests leaves out the ends of the resting stretch, and stretches too short;
+the pipeline knows where a stretch ends, the app only how far it has got. Without it
 (`-causal`, below) the app and the pipeline agree throughout, but for rounding.
 
 ### The acceleration dial

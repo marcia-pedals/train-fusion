@@ -4,7 +4,7 @@ Input: the per-frame measurements (features/) and per-frame labels (labels/frame
 the training recordings. Output: one JSON-able dict (written to params/all.json, or to data/ for the leave-one-out fits):
 
   tone, wheel  features/comb.py's tables, for the audio and the accelerometer line spectra
-               (wheel: separately for a resting and for a held phone)
+               (wheel: one pooled table over resting and held frames)
   chime        P(chime measurement category | that chime's mode / any other mode)
   level        rumble_db and vib_db (2..10 Hz, resting phone only) as Gaussians whose mean
                depends on speed, with a weight < 1 that discounts the frame-to-frame
@@ -55,14 +55,22 @@ DWELL_PRIOR_WEIGHT = 2.0
 # leaving the wait costs log(1200) ~ 7 nats once, which a door chime or a departure pays easily.
 LONG_WAIT_S = 1200.0
 MIN_LEVEL_FRAMES = 15
+# Winsorize level residuals at +-3 sd before computing sample autocorrelation: mean, sd and
+# ar_sd already use medians/MAD (matching emissions.LEVEL_OUTLIER), whereas unclipped sums of
+# squares let a single multi-second mic dropout or handling burst dominate rho and ar_phi.
+AUTOCORR_CLIP_SD = 3.0
 
 
-def _autocorr(res_runs: list[np.ndarray], max_lag=30) -> np.ndarray:
-    """[max_lag + 1] sample autocorrelation rho[0..max_lag] of residuals given as contiguous runs."""
+def _autocorr(res_runs: list[np.ndarray], max_lag=30, clip: float | None = None) -> np.ndarray:
+    """[max_lag + 1] sample autocorrelation rho[0..max_lag] of residuals given as contiguous runs.
+    When `clip` is given, residuals are Winsorized to +-clip so non-Gaussian outliers (mic
+    dropouts, voices, handling bursts) cannot dominate the sum of squares."""
     num, den = np.zeros(max_lag + 1), 0.0
     for r in res_runs:
         if len(r) <= max_lag + 1:
             continue
+        if clip is not None:
+            r = np.clip(r, -clip, clip)
         r = r - r.mean()
         den += np.sum(r * r)
         for k in range(1, max_lag + 1):
@@ -189,7 +197,7 @@ def fit_level(xs: list[np.ndarray], labels: list[FrameLabels], masks: list[np.nd
         for a, b in _runs(o):
             res_runs.append(res[at + a:at + b])
         at += len(xx)
-    rho = _autocorr(res_runs)
+    rho = _autocorr(res_runs, clip=AUTOCORR_CLIP_SD * sd)
     tau = 1.0
     for lag in range(1, len(rho)):
         if rho[lag] < 0.05:
@@ -247,11 +255,12 @@ def regime_labels(v: np.ndarray, confident: np.ndarray) -> np.ndarray:
     return g
 
 
-def _kernel_weights_unique(x: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _kernel_weights_unique(x: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """([len(grid), len(ux)] kernel weight per unique observation, [len(x)] inverse index,
-    [len(grid)] kernel sd): compact representation of kernel_weights()."""
+    [len(grid)] kernel sd, [len(ux)] unique x, [len(ux)] counts): compact representation of kernel_weights()."""
     if not len(x):
-        return np.zeros((len(grid), 0)), np.zeros(0, dtype=int), np.full(len(grid), DYN_H_MAX)
+        return (np.zeros((len(grid), 0)), np.zeros(0, dtype=int),
+                np.full(len(grid), DYN_H_MAX), np.zeros(0), np.zeros(0, dtype=int))
     ux, inv_idx, counts = np.unique(x, return_inverse=True, return_counts=True)
     du2 = -0.5 * (grid[:, None] - ux[None, :]) ** 2
     lo = np.zeros(len(grid), dtype=int)
@@ -264,7 +273,7 @@ def _kernel_weights_unique(x: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray,
         lo = np.where(ok, lo, np.minimum(mid + 1, len(DYN_H_GRID) - 1))
     h = DYN_H_GRID[hi]
     w_u = np.exp(du2 / (h[:, None] ** 2))
-    return w_u, inv_idx, h
+    return w_u, inv_idx, h, ux, counts
 
 
 def kernel_weights(x: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -273,7 +282,7 @@ def kernel_weights(x: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.ndar
     that holds DYN_N_EFF seconds of data, the nearest-neighbour bandwidth rule. Where data
     is dense, a table describes its own speed; where it is sparse, it pools as widely as it
     must for its probabilities to be about as well determined everywhere."""
-    w_u, inv_idx, h = _kernel_weights_unique(x, grid)
+    w_u, inv_idx, h, _, _ = _kernel_weights_unique(x, grid)
     return w_u[:, inv_idx], h
 
 
@@ -285,7 +294,7 @@ def _switch_table(x: np.ndarray, y: np.ndarray, grid: np.ndarray) -> tuple[np.nd
     Returns ([len(grid), N_R] probabilities, [len(grid)] kernel sd)."""
     pooled = np.bincount(y, minlength=states.N_R) + 0.5
     pooled = pooled / pooled.sum()
-    w_u, inv_idx, h = _kernel_weights_unique(x, grid)
+    w_u, inv_idx, h, _, _ = _kernel_weights_unique(x, grid)
     if len(y):
         # Aggregate counts per (unique speed, next regime) before multiplying by w_u
         n_u = w_u.shape[1]
@@ -316,24 +325,17 @@ def centred_steps(obs: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.nda
     the same centre."""
     M, DV = DYN_MAX_STEP, states.DV
     x, a = obs[:, 0], obs[:, 2]
-    w_u, inv_idx, h = _kernel_weights_unique(x, grid)
+    w_u, inv_idx, h, ux, counts_u = _kernel_weights_unique(x, grid)
     n_grid = len(grid)
-    s0 = np.empty(n_grid)
-    s1 = np.empty(n_grid)
-    s2 = np.empty(n_grid)
-    t0 = np.empty(n_grid)
-    t1 = np.empty(n_grid)
-    chunk = 16
-    for g0 in range(0, n_grid, chunk):
-        g1 = min(g0 + chunk, n_grid)
-        w = w_u[g0:g1][:, inv_idx]
-        d = x[None, :] - grid[g0:g1, None]
-        wd = w * d
-        s0[g0:g1] = w.sum(1)
-        s1[g0:g1] = wd.sum(1)
-        s2[g0:g1] = (wd * d).sum(1)
-        t0[g0:g1] = w @ a
-        t1[g0:g1] = wd @ a
+    counts_f = counts_u.astype(float)
+    sum_a_u = np.bincount(inv_idx, weights=a, minlength=len(ux))
+    du = ux[None, :] - grid[:, None]
+    wd_u = w_u * du
+    s0 = w_u @ counts_f
+    s1 = wd_u @ counts_f
+    s2 = (wd_u * du) @ counts_f
+    t0 = w_u @ sum_a_u
+    t1 = wd_u @ sum_a_u
     det = s0 * s2 - s1**2
     flat = det <= 1e-9 * np.maximum(s0 * s2, 1e-300)
     centre = np.where(flat, t0 / np.maximum(s0, 1e-300), (s2 * t0 - s1 * t1) / np.where(flat, 1.0, det))
@@ -345,6 +347,7 @@ def centred_steps(obs: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.nda
     K = 2 * M + 1
     counts = np.empty((n_grid, K))
     prior = np.empty((n_grid, K))
+    chunk = 16
     for g0 in range(0, n_grid, chunk):
         g1 = min(g0 + chunk, n_grid)
         nr = g1 - g0
@@ -432,7 +435,32 @@ def fit_dwell(labels: list[FrameLabels]) -> dict:
     return out
 
 
-def fit(frames: list[dict], labels: list[FrameLabels]) -> dict:
+TONE_RATIO_RANGE, TONE_RATIO_STEP = (12.0, 66.0), 0.05
+WHEEL_RATIO_RANGE, WHEEL_RATIO_STEP = (0.2, 1.38), 0.0025
+
+
+def precompute_comb(frames: list[dict], labels: list[FrameLabels]) -> dict[str, list]:
+    """Per-recording additive ratio-spectrum sums for `tone` and `wheel`, computed once and
+    reused across CV folds and `comb_view.export`."""
+    phones = [phone_state.classify(f) for f in frames]
+    rest, held = ([(ph == k) & (l.phone == k) for ph, l in zip(phones, labels)]
+                  for k in (phone_state.RESTING, phone_state.HELD))
+    vs = [np.nan_to_num(l.v) for l in labels]
+    known = [l.confident & np.isfinite(l.v) for l in labels]
+    return {
+        "tone": comb.precompute_ratio_spectra(
+            [comb.steady_removed(f, "tone_spec") for f in frames], frames[0]["tone_f"], vs, known,
+            TONE_RATIO_RANGE, TONE_RATIO_STEP,
+        ),
+        "wheel": comb.precompute_ratio_spectra(
+            [comb.steady_removed(f, "accel_spec") for f in frames], frames[0]["accel_f"], vs,
+            [k & (r | h) for k, r, h in zip(known, rest, held)],
+            WHEEL_RATIO_RANGE, WHEEL_RATIO_STEP,
+        ),
+    }
+
+
+def fit(frames: list[dict], labels: list[FrameLabels], precomputed_comb: dict | None = None) -> dict:
     p = {}
     phones = [phone_state.classify(f) for f in frames]
     # learn each phone-dependent block from frames that are labelled, and classified, as that state
@@ -443,16 +471,14 @@ def fit(frames: list[dict], labels: list[FrameLabels]) -> dict:
 
     # the tables are fitted on what they are applied to: line spectra with steady lines taken out
     p["tone"] = comb.fit([comb.steady_removed(f, "tone_spec") for f in frames], frames[0]["tone_f"], vs, known,
-                         ratio_range=(12.0, 66.0), ratio_step=0.05)
-    # wheel-rotation lines: one set of 1-D comb tables per phone state they can be seen in
-    # (a hand damps and adds to what the phone feels, so the same line is fainter there).
+                         ratio_range=TONE_RATIO_RANGE, ratio_step=TONE_RATIO_STEP,
+                         precomputed=None if precomputed_comb is None else precomputed_comb["tone"])
+    # wheel-rotation lines: one 1-D comb table pooled over all non-handled (resting + held) frames
     acc_specs = [comb.steady_removed(f, "accel_spec") for f in frames]
-    p["wheel"] = {
-        "resting": comb.fit(acc_specs, frames[0]["accel_f"], vs, [k & m for k, m in zip(known, rest)],
-                            ratio_range=(0.2, 1.38), ratio_step=0.0025),
-        "held": comb.fit(acc_specs, frames[0]["accel_f"], vs, [k & m for k, m in zip(known, held)],
-                         ratio_range=(0.2, 1.38), ratio_step=0.0025),
-    }
+    p["wheel"] = comb.fit(acc_specs, frames[0]["accel_f"], vs,
+                          [k & (r | h) for k, r, h in zip(known, rest, held)],
+                          ratio_range=WHEEL_RATIO_RANGE, ratio_step=WHEEL_RATIO_STEP,
+                          precomputed=None if precomputed_comb is None else precomputed_comb["wheel"])
     p["chime"] = {"open": fit_chime([f["open_chime"] for f in frames], labels, OPEN_CHIME),
                   "close": fit_chime([f["close_chime"] for f in frames], labels, CLOSE_CHIME)}
     p["level"] = {

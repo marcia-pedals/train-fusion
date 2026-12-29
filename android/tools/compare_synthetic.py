@@ -39,7 +39,7 @@ r = export.r
 frames.extract(Recording(rid))
 f = frames.load(rid)
 p = json.loads((paths.PARAMS / "all.json").read_text())
-ref = {"sway_cov": export.sig_all(f["sway_cov_live"]), "roll_cov": export.sig_all(f["roll_cov_live"]),
+ref = {"sway_cov": export.sig_all(f["sway_cov_live"]),
        "open_chime": r(f["open_chime"], 3), "close_chime": r(f["close_chime"], 3), "rumble_db": r(f["rumble_db"], 2),
        "vib_db": r(f["vib_db"], 2), "gyro_rms": r(f["gyro_rms"], 3),
        "acc_mean": r(f["acc_mean"], 4), "acc_live": r(f["acc_live"], 5), "live_q": r(f["live_q"], 5),

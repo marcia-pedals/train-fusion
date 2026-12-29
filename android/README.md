@@ -141,6 +141,16 @@ developers; encrypted in transit; deletion in the app), the privacy policy URL, 
 page or address for account deletion requests (Play requires one besides the in-app
 deletion).
 
+### The "Update available" banner
+
+When Google Play has a newer version (a higher `versionCode`) for the phone, the Measure
+screen says so while nothing is recording or playing, with a button that runs Play's own
+full-screen update (`platform/AppUpdates`, the Play In-App Updates library). It asks Play each
+time the app is opened or returned to. Only copies installed from Play (internal testing
+included) ever show it, not ones from adb or `just android-upload`'s link. Play can take a
+while (hours, sometimes) to tell a phone about a new upload; opening the app's page in the
+Play Store on the phone usually makes it look again.
+
 ## Differences from the iOS app
 
 What can't be replicated cleanly, and what the Android app does instead:
@@ -349,7 +359,13 @@ written so the Python pipeline reads them unchanged:
   both apps have their latest 2 seconds unsettled where the pipeline's `v_now` assumes 3
   (`WHEEL_LAG`). On the made-up ride so can the leg distances and P(station), a little: each
   stop reads the ride so far again from the belief as it is then. The iOS app's replay is the
-  same. With `infer.WHEEL_LAG = 2` they agree to rounding on the app's own features.
+  same. With `infer.WHEEL_LAG = 2` they agree to rounding on the app's own features, but for
+  the leg distances (and P(station) at the last stop): both apps keep the ride's history as
+  float32, where the least likely states underflow to 0, and where the made-up ride's
+  evidence conflicts the smoothing needs them. The longest leg is some 290 m off by it.
+  Recordings made on Android read the same way, in either app's replay: the low-pass over fast
+  samples waits 0.08 s for the samples after each point, and replay feeds whole seconds, so a
+  second is only complete with the next one fed. iPhone recordings settle 3 seconds behind.
 - On real recordings, on a laptop (the Android `bin/ios-replay-cli`):
   `./gradlew :core:replay --args="[-causal | -exact] <recording dir | sample> <out>"` writes
   the same dump as the app's replay (`<out>/<id>.jsonl`, `.tone.f32`, `.accel.f32`), then

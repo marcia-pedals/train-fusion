@@ -107,8 +107,6 @@ class AlongConstants(c: Map<String, Double>) {
     val calmTurning = c.getValue("CALM_TURNING")
     val fastV = c.getValue("FAST_V")
     val ringDirs = c.getValue("RING_DIRS").toInt()
-    val crossGain = c.getValue("CROSS_GAIN")
-    val crossRelSd = c.getValue("CROSS_REL_SD")
     val crossMinV = c.getValue("CROSS_MIN_V")
     val crossMaxTurn = c.getValue("CROSS_MAX_TURN")
 }
@@ -118,13 +116,12 @@ class AlongSecond(
     val acc: Vec3,  // mean specific force in the gyro frame, g
     val liveQ: Quat,  // the phone's attitude in it at the second's middle
     val liveOK: Boolean,  // whether that frame can be used yet
-    val sway: Mat3, val roll: Mat3,  // the carbody's vibration in it (Frame.swayCov, rollCov)
+    val sway: Mat3,  // the carbody's sway in it (Frame.swayCov)
     val turning: Double,  // rad/s rms
     val phone: Int, val phoneBefore: Int,  // resting, held, handled: this second and the one before
     val turnedBy: Quat?,  // how the attitude turned from the second before to this one; null in the first
-    // door chimes: a strong one for this second and the one before (opening, closing); any
-    // sign of a closing one; a fair sign of either
-    val opening: Boolean, val closing: Boolean, val closeHeard: Boolean, val chimed: Boolean,
+    // door chimes: a strong one for this second and the one before
+    val opening: Boolean, val closing: Boolean,
 )
 
 private fun square(x: Double) = x * x
@@ -142,10 +139,10 @@ private fun Vec2.rotated(a: Double): Vec2 {
  *
  * Each second the phone reads gravity, less the train's acceleration along its heading u,
  * plus noise. Neither gravity nor u is known beforehand:
- *  - gravity is pinned while the train certainly stands (a door chime, and between the
- *    chimes), and followed in between: across the track where that is straight, and along it
+ *  - gravity is pinned while the train certainly stands (at a door chime), and followed
+ *    in between: across the track where that is straight, and along it
  *    by the bounds of what speed a train can have and on fast cruises ([cruise]);
- *  - u's axis comes from how the carbody shakes (sideways sway, and roll about the track),
+ *  - u's axis comes from how the carbody sways (across the track),
  *    turned along curves with a resting phone's gyro; which end is forward, from pulling
  *    away from a stop and braking into one.
  * Until both are known the reading still says how much the speed changes, not which way
@@ -172,7 +169,7 @@ class AlongLive private constructor(
     private var e1 = Vec3()
     private var e2 = Vec3()
 
-    // the axis: the vibration's direction as a doubled angle, accumulated, and its weight
+    // the axis: the sway's direction as a doubled angle, accumulated, and its weight
     private var nem = Vec2()
     private var nemW = 0.0
     private var axis: Vec2? = null
@@ -181,8 +178,6 @@ class AlongLive private constructor(
 
     // stops
     private var inStop = false
-    private var doorOpen = false
-    private var doorOpenS = 0
     private var sinceStop = 999
     private var burstS = 0
     private var burstRun = 0
@@ -222,7 +217,7 @@ class AlongLive private constructor(
         o.realIdx = realIdx; o.allIdx = allIdx; o.ring = ring
         o.gHat = gHat; o.pinned = pinned; o.P = P; o.pLat = pLat; o.e1 = e1; o.e2 = e2
         o.nem = nem; o.nemW = nemW; o.axis = axis; o.sign = sign; o.early = early
-        o.inStop = inStop; o.doorOpen = doorOpen; o.doorOpenS = doorOpenS
+        o.inStop = inStop;
         o.sinceStop = sinceStop; o.burstS = burstS; o.burstRun = burstRun
         o.fastSinceStop = fastSinceStop; o.seenFirstStop = seenFirstStop; o.chimeStops = chimeStops
         o.stopSum = stopSum; o.stopCount = stopCount; o.recent = recent
@@ -273,7 +268,7 @@ class AlongLive private constructor(
     /** The heading on the basis (as model/along.py's `u` has it: x while not known). */
     val u: Vec2 get() = heading ?: Vec2(1.0, 0.0)
 
-    /** The track's axis from the vibration alone, either way round, in the gyro frame. */
+    /** The track's axis from the sway alone, either way round, in the gyro frame. */
     val axisFrame: Vec3? get() = axis?.let(::inFrame)
 
     /** Forget the axis and the heading from before boarding; gravity stays. */
@@ -290,37 +285,19 @@ class AlongLive private constructor(
     class Read(val factor: DoubleArray, val across: Double?)
 
     /**
-     * One step of the model, t -> t + 1, out of second `now` into `next`. seenChime: a door
-     * chime has been heard by t + 1; v, pMoving: the filter's belief at t; allDv: false when
+     * One step of the model, t -> t + 1, out of second `now` into `next`. seenDoor: the
+     * filter has been sure of a door cycle by t; v, pMoving: the filter's belief at t; allDv: false when
      * the speed changes no train makes have no weight this step (no re-anchor).
      */
-    fun step(t: Int, now: AlongSecond, next: AlongSecond, seenChime: Boolean, v: Double, pMoving: Double, allDv: Boolean): Read {
+    fun step(t: Int, now: AlongSecond, next: AlongSecond, seenDoor: Boolean, v: Double, pMoving: Double, allDv: Boolean): Read {
         val accMid = (now.acc + next.acc) * 0.5
         val turning = max(now.turning, next.turning)
         val turn = turnBetween(now.liveQ, next.liveQ)
         val phone = now.phone
         val resting = phone == 0
-        if ((now.chimed || seenChime) && !seenFirstStop) resetForBoarding()
+        if (seenDoor && !seenFirstStop) resetForBoarding()
 
-        // whether the train stands at a door chime, or between the two
-        val sway3 = sqrt(max(now.sway.m[0] + now.sway.m[4] + now.sway.m[8], 0.0))
-        val slow = !resting || sway3 < 0.020
-        var stop = false
-        if (now.opening && slow) {
-            doorOpen = true; doorOpenS = 0; stop = true
-        } else if (now.closing && slow) {
-            doorOpen = false; doorOpenS = 0; stop = true
-        } else if (doorOpen && now.closeHeard && slow && pMoving <= 0.35) {
-            doorOpen = false; doorOpenS = 0; stop = true
-        } else if (doorOpen) {
-            doorOpenS += 1
-            val stay = when (phone) {
-                0 -> sway3 < 0.015 && doorOpenS < 180
-                1 -> sway3 < 0.045 && doorOpenS < 40
-                else -> doorOpenS < 28
-            }
-            if (stay && pMoving <= 0.35) stop = true else doorOpen = false
-        }
+        val stop = now.opening || now.closing  // the train stands at a door chime
 
         // 1. turn what is known of the heading along the curve, with a resting phone's gyro
         var turnU = 0.0
@@ -409,8 +386,9 @@ class AlongLive private constructor(
         val hNow = onBasis((now.acc - gHat) * c.g)
         val h = onBasis((accMid - gHat) * c.g)
 
-        // 3. the axis from the vibration, and which end is forward from pulling away
+        // 3. the axis from the sway, and which end is forward from pulling away
         var swaying = false
+        var burstStarts = false
         if (seenFirstStop && !stop && calm) {
             // a covariance on the basis: xx, xy, yy
             fun onto(m: Mat3): Vec3 {
@@ -418,23 +396,16 @@ class AlongLive private constructor(
                 return Vec3(e1 dot (m * e1), e1 dot b, e2 dot b)
             }
             val a = onto(now.sway)
-            val w = onto(now.roll)
             val ta = a.x + a.z
-            val tw = w.x + w.z
             swaying = sqrt(max(ta, 0.0)) > (if (resting) 0.015 else 0.035)
-            val rolling = resting && sqrt(max(tw, 0.0)) > 0.0008
-            if ((swaying || rolling) && pMoving > 0.5 && v >= 5 && sinceStop > 6) {
+            if (swaying && pMoving > 0.5 && v >= 5 && sinceStop > 6) {
                 val decay = if (resting) 0.996 else 0.985
                 nem *= decay
                 nemW *= decay
-                if (swaying && (burstS == 0 || burstS > 8)) {  // (sway is across the track)
+                if (burstS == 0 || burstS > 8) {  // (sway is across the track)
                     val weight = if (resting) 1.0 else 0.7
                     nem += weight * Vec2(-(a.x - a.z), -2 * a.y) / ta
                     nemW += weight
-                }
-                if (rolling) {  // (roll is about it)
-                    nem += 0.6 * Vec2(w.x - w.z, 2 * w.y) / tw
-                    nemW += 0.6
                 }
             }
             if (nemW > 4 && nem.length / nemW > (if (axis != null) 0.08 else 0.15)) {
@@ -459,11 +430,10 @@ class AlongLive private constructor(
                 val size = hNow.length
                 var counts = false
                 if (burstS > 0) {
-                    burstS += 1
                     counts = size > max(0.25, 2.2 * sd)
                 } else if (size > max(0.35, 3 * sd)) {
                     burstRun += 1
-                    if (burstRun >= 2) { burstS = 1; counts = true }
+                    if (burstRun >= 2) { burstS = 1; burstStarts = true; counts = true }
                 } else {
                     burstRun = 0
                 }
@@ -474,6 +444,7 @@ class AlongLive private constructor(
                 }
             }
         }
+        if (!stop && burstS > 0 && !burstStarts) burstS += 1  // (its seconds count on, calm or not)
         if (!resting && !stop && pMoving > 0.5) {
             early *= 0.992
             sign *= 0.998
@@ -540,10 +511,8 @@ class AlongLive private constructor(
         val logs: DoubleArray  // per speed change (known), or per direction and speed change
         if (locked) {
             val va = noise + P
-            val vc = noise + pLat + square(c.crossRelSd * v * turnU) + square(if (resting) 0.08 else 0.25)
-            val lateral = -h.x * u.y + h.y * u.x + c.crossGain * v * turnU
-            val rest = -0.5 * lateral * lateral / vc - 0.5 * ln(va * vc)
-            logs = DoubleArray(use.size) { -0.5 * square(along - dv[use[it]]) / va + rest }
+            val norm = 0.5 * ln(va)
+            logs = DoubleArray(use.size) { -0.5 * square(along - dv[use[it]]) / va - norm }
         } else {
             val variance = noise + iso
             val norm = ln(variance)
@@ -555,7 +524,7 @@ class AlongLive private constructor(
             }
         }
         val vo = iso + outVar
-        val logOut = -0.5 * hh / vo - ln(vo)
+        val logOut = if (locked) -0.5 * along * along / vo - 0.5 * ln(vo) else -0.5 * hh / vo - ln(vo)
         val top = max(logs.max(), logOut)
         val out = eps * exp(logOut - top)
         val factor = DoubleArray(dv.size) { out }

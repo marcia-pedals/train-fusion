@@ -108,7 +108,7 @@ struct AlongConstants {
     let zeroWalk: Double, zeroWalkHeld: Double, zeroWalkPerRad: Double, zeroSdPerRad: Double, zeroStartSd: Double
     let maxDv: Double, calmTurning: Double, fastV: Double
     let ringDirs: Int
-    let crossGain: Double, crossRelSd: Double, crossMinV: Double, crossMaxTurn: Double
+    let crossMinV: Double, crossMaxTurn: Double
 
     init(_ c: [String: Double]) {
         g = c["G"]!
@@ -117,7 +117,7 @@ struct AlongConstants {
         (zeroSdPerRad, zeroStartSd) = (c["ZERO_SD_PER_RAD_S"]!, c["ZERO_START_SD"]!)
         (maxDv, calmTurning, fastV) = (c["MAX_DV"]!, c["CALM_TURNING"]!, c["FAST_V"]!)
         ringDirs = Int(c["RING_DIRS"]!)
-        (crossGain, crossRelSd, crossMinV, crossMaxTurn) = (c["CROSS_GAIN"]!, c["CROSS_REL_SD"]!, c["CROSS_MIN_V"]!, c["CROSS_MAX_TURN"]!)
+        (crossMinV, crossMaxTurn) = (c["CROSS_MIN_V"]!, c["CROSS_MAX_TURN"]!)
     }
 }
 
@@ -126,13 +126,12 @@ struct AlongSecond {
     var acc: SIMD3<Double>  // mean specific force in the gyro frame, g
     var liveQ: Quat  // the phone's attitude in it at the second's middle
     var liveOK: Bool  // whether that frame can be used yet
-    var sway: simd_double3x3, roll: simd_double3x3  // the carbody's vibration in it (Frame.swayCov, rollCov)
+    var sway: simd_double3x3  // the carbody's sway in it (Frame.swayCov)
     var turning: Double  // rad/s rms
     var phone: Int, phoneBefore: Int  // resting, held, handled: this second and the one before
     var turnedBy: Quat?  // how the attitude turned from the second before to this one; nil in the first
-    // door chimes: a strong one for this second and the one before (opening, closing); any
-    // sign of a closing one; a fair sign of either
-    var opening: Bool, closing: Bool, closeHeard: Bool, chimed: Bool
+    // door chimes: a strong one for this second and the one before
+    var opening: Bool, closing: Bool
 }
 
 private func square(_ x: Double) -> Double { x * x }
@@ -147,10 +146,10 @@ private func rotated(_ v: SIMD2<Double>, _ a: Double) -> SIMD2<Double> {
 ///
 /// Each second the phone reads gravity, less the train's acceleration along its heading u,
 /// plus noise. Neither gravity nor u is known beforehand:
-///  - gravity is pinned while the train certainly stands (a door chime, and between the
-///    chimes), and followed in between: across the track where that is straight, and along it
+///  - gravity is pinned while the train certainly stands (at a door chime), and followed
+///    in between: across the track where that is straight, and along it
 ///    by the bounds of what speed a train can have and on fast cruises (`cruise`);
-///  - u's axis comes from how the carbody shakes (sideways sway, and roll about the track),
+///  - u's axis comes from how the carbody sways (across the track),
 ///    turned along curves with a resting phone's gyro; which end is forward, from pulling
 ///    away from a stop and braking into one.
 /// Until both are known the reading still says how much the speed changes, not which way
@@ -171,13 +170,13 @@ struct AlongLive {
     private var pinned = false
     private var P: Double, pLat: Double
     private var e1: SIMD3<Double>, e2: SIMD3<Double>
-    // the axis: the vibration's direction as a doubled angle, accumulated, and its weight
+    // the axis: the sway's direction as a doubled angle, accumulated, and its weight
     private var nem = SIMD2<Double>(), nemW = 0.0
     private var axis: SIMD2<Double>?
     private var sign = 0.0  // > 0: forward is along `axis`
     private var early = SIMD2<Double>()  // forward, from departures and braking
     // stops
-    private var inStop = false, doorOpen = false, doorOpenS = 0
+    private var inStop = false
     private var sinceStop = 999, burstS = 0, burstRun = 0
     private var fastSinceStop = false, seenFirstStop = false
     private(set) var chimeStops = 0
@@ -234,7 +233,7 @@ struct AlongLive {
     /// The heading on the basis (as model/along.py's `u` has it: x while not known).
     var u: SIMD2<Double> { heading ?? SIMD2(1, 0) }
 
-    /// The track's axis from the vibration alone, either way round, in the gyro frame.
+    /// The track's axis from the sway alone, either way round, in the gyro frame.
     var axisFrame: SIMD3<Double>? { axis.map(inFrame) }
 
     /// Forget the axis and the heading from before boarding; gravity stays.
@@ -244,32 +243,18 @@ struct AlongLive {
         (vImu, burstS, burstRun, fastSinceStop, legTurn) = (0, 0, 0, false, 0)
     }
 
-    /// One step of the model, t -> t + 1, out of second `now` into `next`. seenChime: a door
-    /// chime has been heard by t + 1; v, pMoving: the filter's belief at t; allDv: false when
+    /// One step of the model, t -> t + 1, out of second `now` into `next`. seenDoor: the
+    /// filter has been sure of a door cycle by t; v, pMoving: the filter's belief at t; allDv: false when
     /// the speed changes no train makes have no weight this step (no re-anchor).
     /// Returns the reading's likelihood under each speed change (any scale), and the
     /// acceleration across the track (m/s^2) where it can be trusted.
-    mutating func step(_ t: Int, _ now: AlongSecond, _ next: AlongSecond, seenChime: Bool, v: Double,
+    mutating func step(_ t: Int, _ now: AlongSecond, _ next: AlongSecond, seenDoor: Bool, v: Double,
                        pMoving: Double, allDv: Bool) -> (factor: [Double], across: Double?) {
         let accMid = (now.acc + next.acc) * 0.5, turning = max(now.turning, next.turning)
         let turn = turnBetween(now.liveQ, next.liveQ), phone = now.phone, resting = phone == 0
-        if now.chimed || seenChime, !seenFirstStop { resetForBoarding() }
+        if seenDoor, !seenFirstStop { resetForBoarding() }
 
-        // whether the train stands at a door chime, or between the two
-        let sway3 = max(now.sway[0, 0] + now.sway[1, 1] + now.sway[2, 2], 0).squareRoot()
-        let slow = !resting || sway3 < 0.020
-        var stop = false
-        if now.opening, slow {
-            (doorOpen, doorOpenS, stop) = (true, 0, true)
-        } else if now.closing, slow {
-            (doorOpen, doorOpenS, stop) = (false, 0, true)
-        } else if doorOpen, now.closeHeard, slow, pMoving <= 0.35 {
-            (doorOpen, doorOpenS, stop) = (false, 0, true)
-        } else if doorOpen {
-            doorOpenS += 1
-            let stay = resting ? sway3 < 0.015 && doorOpenS < 180 : phone == 1 ? sway3 < 0.045 && doorOpenS < 40 : doorOpenS < 28
-            if stay, pMoving <= 0.35 { stop = true } else { doorOpen = false }
-        }
+        let stop = now.opening || now.closing  // the train stands at a door chime
 
         // 1. turn what is known of the heading along the curve, with a resting phone's gyro
         var turnU = 0.0
@@ -351,28 +336,23 @@ struct AlongLive {
         (_, e1, e2) = Self.basis(gHat, along: e1)
         let hNow = onBasis((now.acc - gHat) * c.g), h = onBasis((accMid - gHat) * c.g)
 
-        // 3. the axis from the vibration, and which end is forward from pulling away
-        var swaying = false
+        // 3. the axis from the sway, and which end is forward from pulling away
+        var swaying = false, burstStarts = false
         if seenFirstStop, !stop, calm {
             func onto(_ m: simd_double3x3) -> (xx: Double, xy: Double, yy: Double) {
                 let (a, b) = (m * e1, m * e2)
                 return (simd_dot(e1, a), simd_dot(e1, b), simd_dot(e2, b))
             }
-            let a = onto(now.sway), w = onto(now.roll), ta = a.xx + a.yy, tw = w.xx + w.yy
+            let a = onto(now.sway), ta = a.xx + a.yy
             swaying = max(ta, 0).squareRoot() > (resting ? 0.015 : 0.035)
-            let rolling = resting && max(tw, 0).squareRoot() > 0.0008
-            if swaying || rolling, pMoving > 0.5, v >= 5, sinceStop > 6 {
+            if swaying, pMoving > 0.5, v >= 5, sinceStop > 6 {
                 let decay = resting ? 0.996 : 0.985
                 nem *= decay
                 nemW *= decay
-                if swaying, burstS == 0 || burstS > 8 {  // (sway is across the track)
+                if burstS == 0 || burstS > 8 {  // (sway is across the track)
                     let weight = resting ? 1 : 0.7
                     nem += weight * SIMD2(-(a.xx - a.yy), -2 * a.xy) / ta
                     nemW += weight
-                }
-                if rolling {  // (roll is about it)
-                    nem += 0.6 * SIMD2(w.xx - w.yy, 2 * w.xy) / tw
-                    nemW += 0.6
                 }
             }
             if nemW > 4, simd_length(nem) / nemW > (axis != nil ? 0.08 : 0.15) {
@@ -395,11 +375,10 @@ struct AlongLive {
                 let size = simd_length(hNow)
                 var counts = false
                 if burstS > 0 {
-                    burstS += 1
                     counts = size > max(0.25, 2.2 * sd)
                 } else if size > max(0.35, 3 * sd) {
                     burstRun += 1
-                    if burstRun >= 2 { (burstS, counts) = (1, true) }
+                    if burstRun >= 2 { (burstS, burstStarts, counts) = (1, true, true) }
                 } else {
                     burstRun = 0
                 }
@@ -410,6 +389,7 @@ struct AlongLive {
                 }
             }
         }
+        if !stop, burstS > 0, !burstStarts { burstS += 1 }  // (its seconds count on, calm or not)
         if !resting, !stop, pMoving > 0.5 {
             early *= 0.992
             sign *= 0.998
@@ -470,10 +450,7 @@ struct AlongLive {
         let hh = simd_dot(h, h)
         if locked {
             let va = noise + P
-            let vc = noise + pLat + square(c.crossRelSd * v * turnU) + square(resting ? 0.08 : 0.25)
-            let lateral = -h.x * u.y + h.y * u.x + c.crossGain * v * turnU
-            let rest = -0.5 * lateral * lateral / vc - 0.5 * log(va * vc)
-            log1 = use.map { -0.5 * square(along - dv[$0]) / va + rest }
+            log1 = use.map { -0.5 * square(along - dv[$0]) / va - 0.5 * log(va) }
         } else {
             let variance = noise + iso
             log1 = []
@@ -483,7 +460,7 @@ struct AlongLive {
                 for d in use { log1.append(-0.5 * (hh - 2 * hn * dv[d] + dv[d] * dv[d]) / variance - log(variance)) }
             }
         }
-        let vo = iso + outVar, logOut = -0.5 * hh / vo - log(vo)
+        let vo = iso + outVar, logOut = locked ? -0.5 * along * along / vo - 0.5 * log(vo) : -0.5 * hh / vo - log(vo)
         let top = max(log1.max()!, logOut), out = eps * exp(logOut - top)
         var factor = [Double](repeating: out, count: dv.count)
         let share = (1 - eps) / Double(log1.count / use.count)

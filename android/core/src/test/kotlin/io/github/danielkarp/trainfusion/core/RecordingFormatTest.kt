@@ -101,6 +101,10 @@ class RecordingFormatTest {
         assertNull(RideInfo.carProblem("3012"))
         assertNotNull(RideInfo.carProblem("412"))
         assertNotNull(RideInfo.carProblem("31"))
+        // the sheet doesn't offer a vestibule in the middle of the car, but nothing else refuses one
+        assertEquals(false, RideInfo.fits(RideInfo.Position.VESTIBULE, RideInfo.End.MIDDLE))
+        assertEquals(true, RideInfo.fits(RideInfo.Position.VESTIBULE, RideInfo.End.NORTH))
+        assertEquals(true, RideInfo.fits(RideInfo.Position.UPPER, RideInfo.End.MIDDLE))
         // nothing set is no ride
         assertNull(RideInfo().orNull)
         assertEquals(RideInfo(trip = 123), RideInfo(trip = 123).orNull)

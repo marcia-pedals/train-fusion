@@ -281,7 +281,7 @@ def test_current_belief_and_pending_smoothing_match_wheel_delayed_filter():
             "close": {"in": [0.1, 0.3, 0.6], "out": [0.98, 0.015, 0.005]},
         },
         "tone": None,
-        "wheel": {"resting": {"ratios": [0.5], "llr": [wheel_table]}, "held": None},
+        "wheel": {"ratios": [0.5], "llr": [wheel_table]},
         "level": {
             "rumble": {
                 "knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
@@ -337,7 +337,10 @@ def test_current_belief_and_pending_smoothing_match_wheel_delayed_filter():
             assert np.allclose(res.alpha_now[t1], ref.alpha[t1], atol=1e-11), (use, t1)
             pend = res.pending_at(t1)
             g_uncached, _, _ = hmm.smooth_upto_cached(res.msgs, res.log_b, res.trans, t1, pending=pend)
-            g_ref = hmm.smooth_upto(ref.msgs, ref.log_b, ref.trans, t1)
+            if pend is not None and pend.s_end == -1 and t1 >= infer._REPROJ_MIN_T:
+                g_ref, _, _ = hmm.smooth_upto_cached(ref.msgs, ref.log_b, ref.trans, t1, pending=ref.pending_at(t1))
+            else:
+                g_ref = hmm.smooth_upto(ref.msgs, ref.log_b, ref.trans, t1)
             assert np.allclose(g_uncached, g_ref, atol=1e-10), (use, t1)
             g_cached, b_msg, _ = hmm.smooth_upto_cached(res.msgs, res.log_b, res.trans, t1, prev_g, prev_b, pending=pend)
             assert np.allclose(g_cached, g_ref, atol=1e-7), (use, t1)
@@ -366,7 +369,7 @@ def test_causal_stop_reprojection_is_strictly_causal_and_wheel_lag_safe():
             "close": {"in": [0.1, 0.3, 0.6], "out": [0.98, 0.015, 0.005]},
         },
         "tone": None,
-        "wheel": {"resting": {"ratios": [0.5], "llr": [wheel_table]}, "held": None},
+        "wheel": {"ratios": [0.5], "llr": [wheel_table]},
         "level": {
             "rumble": {
                 "knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
@@ -384,8 +387,6 @@ def test_causal_stop_reprojection_is_strictly_causal_and_wheel_lag_safe():
     acc[28:36, 0] = 0.06   # braking into Stop 1
     sway = np.zeros((T, 3, 3), np.float32)
     sway[12:34, 1, 1] = 0.04 ** 2  # lateral sway along y
-    roll = np.zeros((T, 3, 3), np.float32)
-    roll[12:34, 0, 0] = 0.004 ** 2  # roll about x
     f = {
         "open_chime": np.zeros(T, np.float32),
         "close_chime": np.zeros(T, np.float32),
@@ -404,9 +405,7 @@ def test_causal_stop_reprojection_is_strictly_causal_and_wheel_lag_safe():
         "live_q": q_id.copy(),
         "live_ok": np.ones(T, bool),
         "sway_cov_live": sway.copy(),
-        "roll_cov_live": roll.copy(),
         "sway_cov_frame": sway.copy(),
-        "roll_cov_frame": roll.copy(),
     }
     f["open_chime"][2:5] = 0.8
     f["close_chime"][6:9] = 0.8
@@ -424,7 +423,6 @@ def test_causal_stop_reprojection_is_strictly_causal_and_wheel_lag_safe():
     f_mut["acc_live"][t1 + 1:] = rng.normal(0.0, 1.0, (T - t1 - 1, 3)).astype(np.float32)
     f_mut["live_q"][t1 + 1:] = np.array([0.5, 0.5, 0.5, 0.5], np.float32)
     f_mut["sway_cov_live"][t1 + 1:] = 9.0
-    f_mut["roll_cov_live"][t1 + 1:] = 9.0
     f_mut["open_chime"][t1 + 1:] = 1.0
     f_mut["rumble_db"][t1 + 1:] = -10.0
     f_mut["gyro_rms"][t1 + 1:] = 0.5
@@ -545,12 +543,32 @@ def test_rumble_live_is_causal_shift_invariant_and_forgets_platform():
     # Outlier cruise frame (+20 dB burst) barely moves delta
     prev_d = t0.delta
     t0.update(-25.0, cruise_post)
-    assert abs(t0.delta - prev_d) < 0.05
+    assert abs(t0.delta - prev_d) < 0.1
     # PRE / POST frames (closed doors) are skipped so slow undetected departures cannot pull delta
     post_st = np.zeros(states.N); post_st[states.idx(5)] = 1.0  # POST
     prev_d = t0.delta
     t0.update(-40.0, post_st)
     assert t0.delta == prev_d
+
+
+def test_rumble_live_escapes_loud_initial_burst_and_adapts():
+    """A sustained loud burst during the first ~10 s (e.g. loud platform/boarding audio) must
+    not trap RumbleLive in the wrong mode once quieter carriage frames arrive."""
+    q = {"knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
+         "mean": [0.0, -1.5, 0.8, 3.3, 6.4, 8.7, 9.2, 10.3, 10.2],
+         "sd": 2.4, "weight": 0.05}
+    open_post = np.zeros(states.N); open_post[states.idx(3)] = 1.0
+    trk = emissions.RumbleLive(q)
+
+    # 10 loud frames (+12 dB above true carriage offset -46 dB) lock onto -34 dB initially
+    for _ in range(10):
+        trk.update(-34.0, open_post)
+    assert trk.delta is not None and abs(trk.delta - (-34.0)) < 0.3
+
+    # 20 clean carriage frames at -46 dB must overtake the loud initial mode cleanly
+    for _ in range(20):
+        trk.update(-46.0, open_post)
+    assert abs(trk.delta - (-46.0)) < 0.5
 
 
 def test_fit_level_stopped_modes_and_ar1():
@@ -591,6 +609,13 @@ def test_fit_level_stopped_modes_and_ar1():
     q1 = fit.fit_level([xs[0] + 9.2, xs[1] - 18.4, xs[2] + 4.0], labels, masks,
                        per_ride_offset=True, stopped_modes=True, ar1=True)
     assert q1 == q0
+
+    # A sustained -120 dB mic dropout must not hijack _autocorr / ar_phi / weight
+    xs_drop = [xx.copy() for xx in xs]
+    xs_drop[0][200:220] = -160.0
+    q_drop = fit.fit_level(xs_drop, labels, masks, per_ride_offset=True, stopped_modes=True, ar1=True)
+    assert abs(q_drop["ar_phi"] - q0["ar_phi"]) < 0.05
+    assert abs(q_drop["weight"] - q0["weight"]) < 0.05
 
 
 def test_trans_ar1_matches_dense_forward_backward_smooth_upto_and_viterbi():
@@ -673,3 +698,173 @@ def test_streaming_comb_fit_matches_single_recording():
     assert p_stream["n_frames"] == p_single["n_frames"]
     assert np.allclose(p_stream["ratios"], p_single["ratios"], atol=1e-9)
     assert p_stream["llr"] == p_single["llr"]
+
+
+def test_seen_door_ignores_false_chime_and_multistep_reanchor_forgets_rumble():
+    """1. A weak 1-frame platform chime while moving does not unlock RumbleLive (`seen_door`).
+    2. If an earlier door cycle did unlock `seen_door` and the filter later drifted to high speed,
+    a multi-second boarding P_REANCHOR jump still resets the contaminated RumbleLive offset."""
+    from model import infer
+
+    T = 60
+    f_tone = np.arange(0, 600.0, 2.0)
+    f_acc = np.arange(0, 50.0, 0.25)
+    # Strong tone comb pointing to 30 m/s during bogus platform cruise
+    tone_table = [[round(-2.0 + 0.5 * z, 3) for z in range(len(comb.Z_EDGES) + 1)]
+                  for _ in range(len(comb.V_EDGES) + 1)]
+    p = {
+        "dynamics": _dynamics(),
+        "dwell": {"1": 2.0, "2": 6.0, "3": 20.0, "4": 8.0, "5": 5.0},
+        "chime": {
+            "open": {"in": [0.05, 0.25, 0.70], "out": [0.99, 0.008, 0.002]},
+            "close": {"in": [0.05, 0.25, 0.70], "out": [0.99, 0.008, 0.002]},
+        },
+        "tone": {"ratios": [10.0], "llr": [tone_table]},
+        "wheel": None,
+        "level": {
+            "rumble": {
+                "knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
+                "mean": [0.0, -1.0, 1.0, 3.0, 5.0, 7.0, 8.5, 9.5, 10.0],
+                "stopped_mean": [-3.0, -1.5, 0.0, -0.5, -3.5],
+                "sd": 2.0, "weight": 0.1, "ar_phi": 0.7, "ar_sd": 1.5, "ar_weight": 0.3,
+            },
+            "vib": None,
+        },
+    }
+    tone_spec = np.zeros((T, len(f_tone)), np.float32)
+    # Plant a strong tone line at 300 Hz (= 10 * 30 m/s) during pre-boarding
+    tone_spec[:, int(round(300.0 / 2.0))] = 20.0
+    q_id = np.tile([0.0, 0.0, 0.0, 1.0], (T, 1)).astype(np.float32)
+    acc = np.tile([0.0, 0.0, -1.0], (T, 1)).astype(np.float32)
+
+    def _make_f(open_ch, rumble_db):
+        return {
+            "open_chime": open_ch.astype(np.float32),
+            "close_chime": np.zeros(T, np.float32),
+            "tone_spec": tone_spec,
+            "tone_f": f_tone,
+            "accel_spec": np.zeros((T, len(f_acc)), np.float32),
+            "accel_f": f_acc,
+            "_steady_tone_spec": tone_spec.copy(),
+            "_steady_accel_spec": np.zeros((T, len(f_acc)), np.float32),
+            "rumble_db": rumble_db.astype(np.float32),
+            "vib_db": np.full(T, -30.0, np.float32),
+            "gyro_rms": np.full(T, -2.0, np.float32),
+            "acc_frame": acc,
+            "frame_q": q_id,
+            "acc_live": acc,
+            "live_q": q_id,
+            "live_ok": np.ones(T, bool),
+        }
+
+    # Case 1: single weak false chime at t=5 while cruising at 30 m/s must NOT unlock RumbleLive
+    oc1 = np.zeros(T)
+    oc1[5] = 0.25
+    rmb1 = np.full(T, -52.0)
+    for use in (("chime", "tone", "rumble", "accel"), ("chime", "tone", "rumble")):
+        res1 = infer.infer(p, _make_f(oc1, rmb1), use=use)
+        assert res1.v_filt[15] > 20.0
+        assert np.all(np.isnan(res1.rumble_offset_live)), use
+
+    # Case 2: mid-ride P_REANCHOR jump (after leaving the first door stop) must NOT wipe
+    # RumbleLive back to NaN, and RumbleLive.update skips handled frames.
+    T2 = 90
+    tone_spec_2 = np.zeros((T2, len(f_tone)), np.float32)
+    tone_spec_2[10:65, int(round(300.0 / 2.0))] = 20.0
+    oc2 = np.zeros(T2, np.float32)
+    oc2[2:7] = 0.9
+    oc2[65:73] = 0.9
+    rmb2 = np.full(T2, -47.0, np.float32)
+    rmb2[10:65] = -37.5  # consistent with true offset -47 dB at 30 m/s (mu=9.5)
+    rmb2[65:73] = -30.0  # loud handling burst at Stop 1
+    q_id2 = np.tile([0.0, 0.0, 0.0, 1.0], (T2, 1)).astype(np.float32)
+    acc2 = np.tile([0.0, 0.0, -1.0], (T2, 1)).astype(np.float32)
+    gyro2 = np.full(T2, -2.0, np.float32)
+    gyro2[65:73] = 0.0  # HANDLED during Stop 1
+    f2 = {
+        "open_chime": oc2,
+        "close_chime": np.zeros(T2, np.float32),
+        "tone_spec": tone_spec_2,
+        "tone_f": f_tone,
+        "accel_spec": np.zeros((T2, len(f_acc)), np.float32),
+        "accel_f": f_acc,
+        "_steady_tone_spec": tone_spec_2.copy(),
+        "_steady_accel_spec": np.zeros((T2, len(f_acc)), np.float32),
+        "rumble_db": rmb2,
+        "vib_db": np.full(T2, -30.0, np.float32),
+        "gyro_rms": gyro2,
+        "acc_frame": acc2,
+        "frame_q": q_id2,
+        "acc_live": acc2,
+        "live_q": q_id2,
+        "live_ok": np.ones(T2, bool),
+    }
+    for use in (("chime", "tone", "rumble", "accel"), ("chime", "tone", "rumble")):
+        res2 = infer.infer(p, f2, use=use)
+        assert res2.v_filt[63] > 20.0
+        assert res2.v_filt[70] < 0.5  # re-anchored onto Stop 1 chime
+        # Offset was NOT wiped mid-ride and ignored the -30 dB HANDLED burst at Stop 1
+        assert np.all(np.isfinite(res2.rumble_offset_live[64:75])), (use, res2.rumble_offset_live[64:75])
+        assert abs(res2.rumble_offset_live[74] - (-47.0)) < 1.5, (use, res2.rumble_offset_live[64:75])
+
+
+def test_precompute_ratio_spectra_matches_comb_fit():
+    rng = np.random.default_rng(29)
+    f = np.arange(0, 600, 2.0)
+    specs, vs, masks = [], [], []
+    for n in (160, 140, 180):
+        v = rng.uniform(1.0, 28.0, n)
+        s = rng.uniform(0.0, 3.0, (n, len(f))).astype(np.float16)
+        idx = np.clip(np.round(18.0 * v / 2.0).astype(int), 1, len(f) - 1)
+        s[np.arange(n), idx] = 17.0
+        specs.append(s)
+        vs.append(v)
+        masks.append(np.ones(n, bool))
+    pre = comb.precompute_ratio_spectra(specs, f, vs, masks, (10.0, 25.0), 0.2)
+    for subset in ([0, 1], [1, 2], [0, 1, 2]):
+        p_ref = comb.fit([specs[i] for i in subset], f, [vs[i] for i in subset], [masks[i] for i in subset],
+                         (10.0, 25.0), 0.2)
+        p_pre = comb.fit([specs[i] for i in subset], f, [vs[i] for i in subset], [masks[i] for i in subset],
+                         (10.0, 25.0), 0.2, precomputed=[pre[i] for i in subset])
+        assert p_pre == p_ref
+
+
+def test_assign_folds_groups_overlapping_rides_and_stratifies(monkeypatch):
+    from labels.frames import FrameLabels
+    import pipeline
+
+    # 8 synthetic rides; r1 and r2 overlap in wall-clock time (two phones on one trip)
+    spans = {
+        "r0": (1000.0, 600.0),
+        "r1": (5000.0, 900.0),
+        "r2": (5020.0, 880.0),
+        "r3": (9000.0, 600.0),
+        "r4": (13000.0, 600.0),
+        "r5": (17000.0, 600.0),
+        "r6": (21000.0, 600.0),
+        "r7": (25000.0, 600.0),
+    }
+    phones = {"r0": 0, "r1": 0, "r2": 1, "r3": 1, "r4": 0, "r5": 1, "r6": 0, "r7": 1}
+
+    class _FakeRec:
+        def __init__(self, rid):
+            self._t0, self.duration = spans[rid]
+        def unix(self, t):
+            return self._t0 + t
+
+    monkeypatch.setattr(pipeline, "Recording", _FakeRec)
+    ids = list(spans)
+    labels = {
+        r: FrameLabels(np.zeros(10), np.ones(10, bool), np.zeros(10, int), np.ones(10, int),
+                       np.full(10, phones[r], int), np.full(10, ""), np.full(10, ""))
+        for r in ids
+    }
+    folds = pipeline.assign_folds(ids, labels, 3)
+    assert len(folds) == 3
+    assert sorted(r for fl in folds for r in fl) == ids
+    # Overlapping pair (r1, r2) must land in the same fold
+    fold_of = {r: k for k, fl in enumerate(folds) for r in fl}
+    assert fold_of["r1"] == fold_of["r2"]
+    # LOO fallback
+    assert pipeline.assign_folds(ids, labels, 0) == [[r] for r in ids]
+    assert pipeline.assign_folds(ids, labels, 20) == [[r] for r in ids]

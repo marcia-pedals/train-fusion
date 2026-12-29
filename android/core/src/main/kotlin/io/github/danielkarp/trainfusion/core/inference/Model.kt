@@ -36,7 +36,7 @@ class Model(
     val chime_edges: DoubleArray,
     val tone: Comb,
     val steady: Map<String, Steady>,  // "tone", "accel"
-    val wheel: Map<String, Comb?>,
+    val wheel: Comb?,
     val level: Map<String, Level?>,
     val level_outlier: Double,
     val level_floor: Double,
@@ -114,7 +114,7 @@ class Model(
         val rumble_sos: List<DoubleArray>,
         val vib_sos: List<DoubleArray>,
         val gyro_sos: List<DoubleArray>,  // the low-pass before the gyro's level
-        val sway_sos: List<DoubleArray>, val roll_sos: List<DoubleArray>,  // the carbody's vibration, in the gyro frame
+        val sway_sos: List<DoubleArray>,  // the carbody's sway, in the gyro frame
     )
 
     /**

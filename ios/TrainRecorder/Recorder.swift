@@ -27,6 +27,13 @@ struct RideInfo: Equatable {
     var position: Position = .unspecified
     var end: End = .unspecified
 
+    /// Whether the car sheet offers this level with this side: the vestibules are at the
+    /// cars' ends, so it greys out Vestibule while Middle is chosen and Middle while Vestibule
+    /// is. Only the sheet asks; meta.json and the API still take a middle vestibule.
+    static func fits(position: Position, end: End) -> Bool {
+        !(position == .vestibule && end == .middle)
+    }
+
     /// nil when nothing is set.
     var orNil: RideInfo? { self == RideInfo() ? nil : self }
 

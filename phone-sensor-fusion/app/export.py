@@ -17,8 +17,8 @@
       port against (app/compare.py). The beliefs three times:
         "full"    as the pipeline has them;
         "causal"  without the gyro's own yaw rate (features/motion.py yaw_rate), the one
-                  thing in them that looks ahead (a resting stretch's vertical and bias
-                  are taken over the whole stretch): the app, run the same way (launch
+                  thing in them that looks ahead (by 2 s, and to whether a resting stretch
+                  gets long enough): the app, run the same way (launch
                   argument -causal), should agree with this throughout;
         "exact"   without the along-track acceleration, yaw and heading (-exact): the
                   filter and the station layer on distances alone.
@@ -30,13 +30,14 @@ change freely, and nothing has to stay compatible.
     python -m app.export
 """
 
+import argparse
 import dataclasses
 import json
 
 import numpy as np
 from scipy import signal
 
-from common import paths
+from common import parallel, paths
 from common.recording import Recording
 from features import comb, frames, motion, phone_state
 from labels.frames import CLOSE_CHIME, OPEN, OPEN_CHIME
@@ -154,7 +155,49 @@ def export_gtfs():
     print("wrote", GTFS_OUT, f"{GTFS_OUT.stat().st_size / 1e3:.0f} kB from", zips[-1][1].name)
 
 
-def main():
+_WORKER_P: dict | None = None
+
+
+def _init_worker(p: dict) -> None:
+    global _WORKER_P
+    _WORKER_P = p
+
+
+def export_recording(rid: str, p: dict | None = None) -> str:
+    """Compute and write data/phone-sensor-fusion/app/<rid>.ref.json."""
+    if p is None:
+        p = _WORKER_P
+    f = frames.load(rid, check=False)
+    comb.preload_steady(f, rid)
+    ref = {"sway_cov": sig_all(f["sway_cov_live"]),
+           "open_chime": r(f["open_chime"], 3), "close_chime": r(f["close_chime"], 3), "rumble_db": r(f["rumble_db"], 2),
+           "vib_db": r(f["vib_db"], 2), "gyro_rms": r(f["gyro_rms"], 3),
+           "acc_mean": r(f["acc_mean"], 4), "acc_live": r(f["acc_live"], 5), "live_q": r(f["live_q"], 5),
+           "tone_spec": {str(b): r(f["tone_spec"][:, b], 2) for b in (150, 300, 475, 700)},
+           "accel_spec": {str(b): r(f["accel_spec"][:, b], 2) for b in (100, 250, 500)}}
+    # the line spectra as the tables see them (features/comb.py)
+    tone, acc = comb.steady_removed(f, "tone_spec"), comb.steady_removed(f, "accel_spec")
+    ref["tone_steady"] = {str(b): r(tone[:, b], 2) for b in (150, 300, 475, 700)}
+    ref["accel_steady"] = {str(b): r(acc[:, b], 2) for b in (100, 250, 500)}
+    res = infer.infer(p, f)
+    pats = ride_patterns(rid)
+    ref["full"], ref["causal"], ref["exact"] = (beliefs(p, f, "full", res, pats), beliefs(p, f, "causal", res, pats),
+                                                beliefs(p, f, "exact", pats=pats))
+    out = paths.derived("app", f"{rid}.ref.json")
+    out.write_text(json.dumps(ref, separators=(",", ":")))
+    return rid
+
+
+def main(argv: list[str] | None = None):
+    ap = argparse.ArgumentParser(description="Export model.json, gtfs.json, and per-recording app reference features.")
+    ap.add_argument("rids", nargs="*", help="recording ids to export references for (default: all)")
+    ap.add_argument("--jobs", type=int, default=parallel.default_jobs(),
+                    help="recordings at once (default: one per core); 1 runs serially")
+    ap.add_argument("--model-only", action="store_true", help="only write model.json and gtfs.json")
+    args = ap.parse_args(argv)
+    if args.jobs < 1:
+        raise SystemExit("--jobs: at least 1")
+
     p = json.loads((paths.PARAMS / "all.json").read_text())
     tr = trackmod.load()
     # without the jump into the door-open chime from anywhere, which model/infer.py adds
@@ -165,7 +208,7 @@ def main():
     f_tone = np.fft.rfftfreq(frames.TONE_NFFT, 1 / frames.FS)
     n_tone = int(np.sum(f_tone <= frames.TONE_FMAX))
     f_acc = np.fft.rfftfreq(frames.ACC_NFFT, 1 / frames.IMU_FS)
-    wheel = {name: comb_tables(emissions.wheel_tables(p, name)[0], f_acc, frames.ACC_POOL_BINS) for name in ("resting", "held")}
+    wheel = comb_tables(p["wheel"], f_acc, frames.ACC_POOL_BINS)
     keys = list(tr.profiles)
 
     def profile(key):
@@ -192,15 +235,15 @@ def main():
         "level": {k.replace("/", "_"): level(v) for k, v in p["level"].items()},
         "level_outlier": emissions.LEVEL_OUTLIER, "level_floor": emissions.LEVEL_FLOOR,
         # the rumble's causal gain offset (model/emissions.py RumbleLive)
-        "rumble_live": {k: float(getattr(emissions, f"RUMBLE_LIVE_{k}")) for k in ("INIT_N", "MAX_W", "MAX_SD", "INIT_SD", "CRUISE_V")},
+        "rumble_live": {k: float(getattr(emissions, f"RUMBLE_LIVE_{k}")) for k in ("INIT_N", "MAX_W", "MAX_SD", "CRUISE_V")},
         "accel": {"outlier": emissions.ACCEL_OUTLIER[0], "sd_outlier": emissions.ACCEL_OUTLIER[1]},
         # the acceleration's tracker (model/along.py Live)
         "along": {k: float(getattr(along, k)) for k in (
             "G", "ACCEL_SD", "ACCEL_SD_PER_RAD_S", "ZERO_WALK", "ZERO_WALK_HELD", "ZERO_WALK_PER_RAD", "ZERO_SD_PER_RAD_S",
             "ZERO_START_SD", "MAX_DV", "CALM_TURNING", "CHIME_STRONG", "FAST_V", "RING_DIRS",
-            "CROSS_GAIN", "CROSS_REL_SD", "CROSS_MIN_V", "CROSS_MAX_TURN")},
+            "CROSS_MIN_V", "CROSS_MAX_TURN")},
         "reproject_min_t": infer._REPROJ_MIN_T,  # no re-projection at a stop before this second
-        "motion": {"BASE_S": motion.BASE_S, "MIN_STRETCH_S": motion.MIN_STRETCH_S, "EDGE_S": motion.EDGE_S,
+        "motion": {"MIN_YAW_STRETCH_S": motion.MIN_YAW_STRETCH_S, "EDGE_S": motion.EDGE_S,
                    "GYRO_STILL": frames.GYRO_STILL, "GYRO_STILL_MIN": frames.GYRO_STILL_MIN, "LIVE_QUIET_RMS": frames.LIVE_QUIET_RMS,
                    "LIVE_BIAS_INIT": frames.LIVE_BIAS_INIT, "LIVE_BIAS_JUMP": frames.LIVE_BIAS_JUMP, "LIVE_BIAS_SLEW": frames.LIVE_BIAS_SLEW,
                    "LIVE_REANCHOR_AC": frames.LIVE_REANCHOR_AC},
@@ -225,9 +268,8 @@ def main():
             "rumble_sos": r(signal.butter(4, frames.RUMBLE_BAND, btype="band", fs=frames.FS, output="sos"), 12),
             "vib_sos": r(signal.butter(4, frames.VIB_BAND, btype="band", fs=frames.IMU_FS, output="sos"), 12),
             "gyro_sos": r(signal.butter(4, frames.GYRO_LP_HZ, btype="low", fs=frames.IMU_FS, output="sos"), 12),
-            # the carbody's vibration in the gyro frame (features/frames.py, vibration_covs)
+            # the carbody's lateral sway in the gyro frame (features/frames.py, sway_cov)
             "sway_sos": r(signal.butter(2, frames.SWAY_BAND, btype="bandpass", fs=frames.IMU_FS, output="sos"), 14),
-            "roll_sos": r(signal.butter(2, frames.ROLL_BAND, btype="bandpass", fs=frames.IMU_FS, output="sos"), 14),
         },
         "track": {
             "stations": list(tr.stations), "profiles": [profile(k) for k in keys],
@@ -237,8 +279,8 @@ def main():
         "stations": {k: float(getattr(stations, k)) for k in (
             "P_SKIP", "LEG_CORE", "LEG_SD", "LEG_OUTLIER_B", "LEG_PRUNE", "P_UNEXPLAINED", "P_FALSE",
             "YAW_SD", "YAW_OUTLIER", "YAW_WEIGHT", "YAW_FREE_FALLBACK", "MIN_YAW_SPEED", "YAW_CROSS_SD",
-            "MIN_MAG_ACCURACY", "HEADING_MAX_DRIFT", "HEADING_DRIFT_WINDOW_S",
-            "HEADING_SD", "HEADING_OUTLIER", "HEADING_P_BAD", "HEADING_VS_ANY",
+            "YAW_SHIFT_MAX_M", "YAW_SHIFT_STEP_M", "YAW_SHIFT_SD_M",
+            "MIN_MAG_ACCURACY", "HEADING_SD", "HEADING_P_BAD", "HEADING_VS_ANY",
             "START_CHIME_S", "START_CHIME_MIN", "STAND_AFTER_MOVING_S", "STAND_MIN_S", "TERMINUS_TOL_M")},
         # turning gtfs.json into the station layer's stop patterns (model/patterns.py)
         "patterns": {k: float(getattr(patterns, k)) for k in (
@@ -247,26 +289,24 @@ def main():
     OUT.write_text(json.dumps(model, separators=(",", ":")))
     print("wrote", OUT, f"{OUT.stat().st_size / 1e6:.2f} MB")
     export_gtfs()
+    if args.model_only:
+        return
 
-    for rid in paths.recording_ids():
-        f = frames.load(rid)
-        print(rid)
-        ref = {"sway_cov": sig_all(f["sway_cov_live"]), "roll_cov": sig_all(f["roll_cov_live"]),
-               "open_chime": r(f["open_chime"], 3), "close_chime": r(f["close_chime"], 3), "rumble_db": r(f["rumble_db"], 2),
-               "vib_db": r(f["vib_db"], 2), "gyro_rms": r(f["gyro_rms"], 3),
-               "acc_mean": r(f["acc_mean"], 4), "acc_live": r(f["acc_live"], 5), "live_q": r(f["live_q"], 5),
-               "tone_spec": {str(b): r(f["tone_spec"][:, b], 2) for b in (150, 300, 475, 700)},
-               "accel_spec": {str(b): r(f["accel_spec"][:, b], 2) for b in (100, 250, 500)}}
-        # the line spectra as the tables see them (features/comb.py)
-        tone, acc = comb.steady_removed(f, "tone_spec"), comb.steady_removed(f, "accel_spec")
-        ref["tone_steady"] = {str(b): r(tone[:, b], 2) for b in (150, 300, 475, 700)}
-        ref["accel_steady"] = {str(b): r(acc[:, b], 2) for b in (100, 250, 500)}
-        res = infer.infer(p, f)
-        pats = ride_patterns(rid)
-        ref["full"], ref["causal"], ref["exact"] = (beliefs(p, f, "full", res, pats), beliefs(p, f, "causal", res, pats),
-                                                    beliefs(p, f, "exact", pats=pats))
-        out = paths.derived("app", f"{rid}.ref.json")
-        out.write_text(json.dumps(ref, separators=(",", ":")))
+    rids = args.rids or paths.recording_ids()
+    if not rids:
+        return
+    jobs = min(args.jobs, len(rids))
+    frames.build_all(rids, jobs=jobs)
+    comb.build_steady_all(rids, jobs=jobs)
+    if jobs == 1:
+        for rid in rids:
+            export_recording(rid, p)
+            print(rid, flush=True)
+    else:
+        print(f"exporting references for {len(rids)} recording(s), {jobs} at a time", flush=True)
+        with parallel.pool(jobs, initializer=_init_worker, initargs=(p,)) as ex:
+            for rid in ex.map(export_recording, rids):
+                print(rid, flush=True)
     print("wrote reference features to", paths.derived("app", "x").parent)
 
 

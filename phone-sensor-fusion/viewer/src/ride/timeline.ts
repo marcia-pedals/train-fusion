@@ -1,7 +1,7 @@
 // Time-axis arithmetic and colours shared by the ride page's tracks.
 import type {View} from "./types";
 
-export const MIN_SPAN_S = 4;
+export const MIN_SPAN_S = 0.8;
 
 /** x in [0, width] for recording time t. */
 export const xOf = (t: number, v: View, width: number) => ((t - v.t0) / (v.t1 - v.t0)) * width;
@@ -19,21 +19,27 @@ export function zoomView(v: View, factor: number, around: number, T: number): Vi
   return clampView({t0: around - (around - v.t0) * factor, t1: around + (v.t1 - around) * factor}, T);
 }
 
-/** "12:05" or "1:02:05": time since the recording started. */
-export function clock(t: number): string {
-  const s = Math.max(0, Math.round(t));
+/** "12:05", "12:05.3", "12:05.34", or "1:02:05": time since the recording started. */
+export function clock(t: number, decimals = 0): string {
+  const scale = 10 ** decimals;
+  const total = Math.max(0, Math.round(t * scale));
+  const s = Math.floor(total / scale);
+  const frac = total % scale;
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
-  return h ? `${h}:${String(m).padStart(2, "0")}:${String(ss).padStart(2, "0")}` : `${m}:${String(ss).padStart(2, "0")}`;
+  const base = h ? `${h}:${String(m).padStart(2, "0")}:${String(ss).padStart(2, "0")}` : `${m}:${String(ss).padStart(2, "0")}`;
+  return decimals > 0 ? `${base}.${String(frac).padStart(decimals, "0")}` : base;
 }
 
-/** Tick times for a view about `width` px wide, at least ~90 px apart. */
-export function ticks(v: View, width: number): number[] {
-  const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+/** Tick step and times for a view about `width` px wide, at least ~90 px apart (down to 0.1 s). */
+export function ticks(v: View, width: number): {step: number; values: number[]} {
+  const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
   const want = ((v.t1 - v.t0) / width) * 90;
   const step = steps.find((s) => s >= want) ?? 3600;
-  const out = [];
-  for (let t = Math.ceil(v.t0 / step) * step; t <= v.t1; t += step) out.push(t);
-  return out;
+  const values: number[] = [];
+  const k0 = Math.ceil(v.t0 / step - 1e-9);
+  const k1 = Math.floor(v.t1 / step + 1e-9);
+  for (let k = k0; k <= k1; k++) values.push(Math.round(k * step * 10) / 10);
+  return {step, values};
 }
 
 /** CSS custom property, for drawing on canvases in the current light/dark theme. */

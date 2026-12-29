@@ -8,7 +8,7 @@ gives the viewer its TypeScript types:
 
 Filtered = the forward pass, using only measurements up to the moment in question (what a
 phone running live would know). Smoothed = given the whole ride. Every per-leg and per-ride
-metric is computed on a ride the model was not fitted on (leave one ride out).
+metric is computed on a ride the model was not fitted on (cross-validation).
 """
 
 import sys

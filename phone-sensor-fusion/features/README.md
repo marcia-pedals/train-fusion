@@ -5,7 +5,7 @@ what the previous ones produced:
 
 | stage | module | learned? | output per second |
 |---|---|---|---|
-| 1 | `frames.py` | no | door-chime presence (open, close); audio line spectrum; accelerometer line spectrum; rumble level; vibration level (2–10 Hz); gyro RMS; mean acceleration and rotation; the acceleration in the gyro frame, the phone's attitude in it, and per-second 3×3 covariances of 0.5–1.5 Hz acceleration sway and 1.0–3.0 Hz gyro roll (twice: for hindsight, and without looking ahead). If the recording has it: fused attitude and magnetometer accuracy |
+| 1 | `frames.py` | no | door-chime presence (open, close); audio line spectrum; accelerometer line spectrum; rumble level; vibration level (2–10 Hz); gyro RMS; mean acceleration and rotation; the acceleration in the gyro frame, the phone's attitude in it, and per-second 3×3 covariance of 0.5–1.5 Hz acceleration sway (twice: for hindsight, and without looking ahead). If the recording has it: fused attitude and magnetometer accuracy |
 | 2 | `phone_state.py` | no: thresholds on gyro RMS | phone resting / held / handled |
 | 3 | `motion.py` | no | the horizontal acceleration in the gyro frame, in any phone state (the model finds the train's along-track acceleration in it); the yaw rate, where the phone is resting |
 | – | `comb.py` | yes: which lines are ∝ speed, and likelihood-ratio tables | log-likelihood of each candidate speed, from a line spectrum with its steady lines taken out |
@@ -62,8 +62,8 @@ mean so hardware DC gyro bias and steady train-curve yaw drop out) against two t
 (`-1.7` and `-0.6`).
 Instantaneous and causal, with no transition lag when the phone is picked up or put down.
 It decides what else is believed: the yaw rate and the vibration level describe the train
-only when the phone is resting, and the wheel lines have tables per state. The train's
-acceleration doesn't depend on it (below).
+only when the phone is resting, and the wheel lines are used whenever the phone is not
+being handled. The train's acceleration doesn't depend on it (below).
 
 **The gyro frame** (`frames.py`, `acc_frame`). The accelerometer's readings turned back by
 the rotation the gyroscope has measured since the recording started (its rates integrated,
@@ -77,10 +77,9 @@ of it, `exploration/README.md` 11: its gravity estimate follows the acceleromete
 seconds, and a train accelerates for a minute.) The frame drifts only as fast as the gyro's
 errors add up. `python -m exploration.gyro_frame` measures this.
 
-In the same gyro frame, `vibration_covs()` also computes per-second 3×3 covariances of
+In the same gyro frame, `sway_cov()` also computes the per-second 3×3 covariance of
 causal 2nd-order Butterworth bandpass-filtered acceleration in 0.5–1.5 Hz (`sway_cov_*`,
-lateral carbody sway perpendicular to the track) and rotation rate in 1.0–3.0 Hz
-(`roll_cov_*`, carbody roll about the track axis), which `model/along.py` uses to find the
+lateral carbody sway perpendicular to the track), which `model/along.py` uses to find the
 train's horizontal axis from the IMU alone.
 
 There are two of them. `acc_frame` takes the gyro's bias out as its median over the
@@ -116,13 +115,13 @@ Everything in stage 1 and 2 needs at most the current second (the accelerometer 
 before the current one. Of the two gyro frames, `acc_live` uses only the past. Stage 3
 does not: the vertical is the mean over ten minutes around each second (or over a whole
 resting stretch). The model's filter doesn't use stage 3's acceleration: it takes
-`acc_live`, `sway_cov_live` and `roll_cov_live`, and tracks its own vertical, travel axis
+`acc_live` and `sway_cov_live`, and tracks its own vertical, travel axis
 and sign as it goes (`model/along.py` `Live`). The yaw rate's bias (its median over a
 resting stretch) still looks ahead.
 
 ## What isn't pulling its weight
 
-The vibration levels do matter on resting rides (removing them degrades hindsight stop
-detection and causes the live localiser to lose its fix). The accelerometer line spectrum
-(wheel rotation, `wheel` in the model) is used whenever the phone is resting or held, with
-tables fitted per phone state.
+The vibration levels do matter on resting rides (removing them degrades filtered distance
+error and live time to fix). The accelerometer line spectrum (wheel rotation, `wheel` in
+the model) uses one pooled table fitted across resting and held frames, applied whenever
+the phone is not being handled.

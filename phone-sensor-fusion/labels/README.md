@@ -12,11 +12,12 @@ of the recording.
 | file | what | how it was made | good to |
 |---|---|---|---|
 | `journey.toml` | direction, the stations called at, and the evidence | announcements in the whisper transcript + the number of door chimes + leg durations against the map | certain |
-| `stops.csv` | one row per station the train **stops** at, in order: `t_open`..`t_open_end` and `t_close`..`t_close_end` (the two door chimes), `t_arrive` (wheels stop), `t_depart` (wheels start). A stop where this car's doors stayed shut has only the wheel times (see below) | chimes: `propose.py`, timed with `chime_times.py`, each checked on a spectrogram (`exploration/zoom.py`). Wheels: `stop_times_accel.py`, checked on `stop_sheets.py` | chimes ±0.1 s; wheels ±0.5 s |
+| `stops.csv` | one row per station the train **stops** at, in order: `t_open`..`t_open_end` and `t_close`..`t_close_end` (the two door chimes), `t_arrive` (wheels stop), `t_depart` (wheels start), plus optional `t_arrive_manual` and `t_depart_manual` (manual app wheel taps from `meta.json`). A stop where this car's doors stayed shut has only the wheel times (see below) | chimes: `propose.py`, timed with `chime_times.py`, each checked on a spectrogram (`exploration/zoom.py`). Wheels & manual taps: `stop_times_accel.py`, checked on `stop_sheets.py` | chimes ±0.1 s; wheels ±0.25 s |
+| `holds.csv` (optional) | verified non-station stops (e.g. signal holds) where the train stands between stations with doors closed: `t_start`, `t_end`, `leg`, `evidence` | proposed by `propose_holds.py` (calibrated mag rate, vibration, rumble; calm edges refined in local gyro frame), checked by eye/ear | ±0.5 s (calm edges ±0.25 s) |
 | `presence.csv` | intervals of where the rider is: `train`, `platform`, `elsewhere` (both off the train), `unknown` (boards / alights somewhere inside the interval), each with its evidence | `presence_sheets.py`: steps in the accelerometer, the door chimes, and the change of ambience | boarding and alighting to within the `unknown` interval (4–15 s) |
 | `phone.csv` | intervals of `resting` (lying on a surface), `held` (in a hand, fairly still), `handled` (being moved about) | drafted by `propose_phone.py`, read against the gyro energy and the low-passed accelerometer in the overview plots, then checked with `check_phone.py` | ±2 s; `held` / `handled` is a judgement |
 | `tone_trace.csv` | the motor tone's frequency through every leg, 4 per second | `trace_tone.py`, overlays checked by eye | see below |
-| `speed.csv` | speed, 1 per second, with its source and whether it is trustworthy | `build_speed.py` from the files above and the map | see below |
+| `speed.csv` | speed, 1 per second, with its source and whether it is trustworthy | `build_speed.py` from the files above and the map, then `review_speed.py` against the smoothed model | see below |
 | `modes.csv` (optional) | the train's mode (`labels/frames.py`: `MODE_KEYS`, or `unknown`) over intervals that `stops.csv` can't describe, e.g. doors reopening during a long hold; overrides what `stops.csv` implies | by hand, from the chimes on a zoom | as the chimes |
 
 `load.py` reads the files; `frames.py` turns them into per-second arrays (speed, mode,
@@ -36,19 +37,34 @@ on the train or not, phone state), which is what `features/` and `model/` train 
   and say so in `evidence`. `frames.py` labels the whole stand `pre` (standing, doors not
   open), and the model's per-leg door metrics skip such stops (there is no opening to find).
 
-- **Wheel-stop and wheel-start times exist only where the phone was resting** (usually
-  not at a ride's first and last stops, when it was in a hand). They come
-  from the accelerometer: braking holds until the wheels stop and then releases in a jerk.
-  With the phone in a hand there is nothing comparable, and the tone can't say either (it is
-  inaudible below 10 m/s). On a ride with the phone in a hand throughout they are instead
-  the model's: the start and end of the stand around each door opening in the most likely
-  path of the model fitted without that ride (`model/infer.py`), not measured, so scoring
-  that ride against them partly scores the model against itself. Neither the
-  accelerometer's brake jerk (in the phone's own axes) nor the audio or vibration levels
-  gave usable times there. In the gyro frame (`features/README.md`) the brake release and
-  the pull-away show in a hand as they do lying still, so these could now be read off the
-  accelerometer too; `stop_times_accel.py` hasn't been taught to.
-  First and last stops blank, as on the other rides.
+- **Wheel-stop and wheel-start times (`t_arrive`, `t_depart`)** come from
+  `stop_times_accel.py` in a **local gyro-stabilised frame** around each stop (integrating
+  `device_motion["rot"]` when present, else quiet-median bias-corrected raw gyro), so they
+  work on both resting and calmly held phones — not only resting stretches. Braking holds
+  negative longitudinal acceleration until the wheels stop, then releases to zero; traction
+  holds positive acceleration from wheel-start. Both require a sustained 1.5 s run past
+  `0.08 m/s²`, and any edge whose local ±2 s gyro RMS exceeds `0.35 rad/s` (walking or
+  actively handling the phone, e.g. at boarding or alighting) is rejected and left blank
+  rather than guessed from a model. Check them on `stop_sheets.py`.
+
+- **Manual app wheel taps (`t_arrive_manual`, `t_depart_manual`)** come from the recorder
+  app's "Wheel start/stop" button (`meta.json`: `wheel_start_stop_uptime_s`).
+  `stop_times_accel.py` matches them to stops and prints them alongside the accelerometer
+  times (and writes them to separate `t_arrive_manual` / `t_depart_manual` columns with
+  `--write`); `stop_sheets.py` marks them with orange dotted lines. They are kept separate
+  from `t_arrive` and `t_depart` — never merged over them — because manual departure taps
+  carry a consistent ~0.55 s human reaction lag and because keeping them separate preserves
+  a sensor-independent evaluation set for wheel-stop/start detectors. Review any unmatched
+  or clearly accidental taps before keeping them.
+
+- **Non-station holds (`holds.csv`)** record mid-leg dead stops where the train stands with
+  doors closed (e.g. signal holds). Run `propose_holds.py` to scan between station stops
+  using calibrated world-frame magnetometer rate (rotation-invariant even in a hand),
+  15–45 Hz and 2–10 Hz vibration, and 20–70 Hz audio rumble; calm hold boundaries are
+  refined with the same local gyro-frame braking/traction detector. Verify each candidate
+  by eye/ear (distinguishing true dead stops from slow crawls) before writing `holds.csv`
+  with `t_start,t_end,leg,evidence`. `frames.py` labels holds as `pre` (standing, doors
+  closed) and `build_speed.py` labels them `v = 0` (`source = "hold"`).
 - **Which stations**: from announcements on every ride ("next stop" after each departure
   names every station on most rides; a ride with a conversation next to the phone may
   have only a few). Leg durations matching other rides and the accelerometer's own leg
@@ -79,12 +95,35 @@ Each second gets the best source available (`speed.csv`, column `source`):
 | source | where | how |
 |---|---|---|
 | `dwell` | at a platform | 0, from wheel-stop (else the opening chime) to wheel-start (else the end of the closing chime) |
+| `hold` | non-station hold (`holds.csv`) | 0, from `t_start` to `t_end` |
 | `accel` | legs through which the phone lay still | integral of the along-track acceleration between wheel-start and wheel-stop |
 | `tone` | the other legs | the traced motor tone ÷ a constant |
+| `smooth` | non-`accel` legs (or broken `accel` legs) repaired with `review_speed.py` | the existing model's smoothed speed belief, scaled to the leg's map distance |
 
-On `accel` and `tone` legs **one constant per leg is chosen so that the leg's integral
+On `accel`, `tone` and `smooth` legs **one constant per leg is chosen so that the leg's integral
 equals the map distance between its stations.** So the labels' scale is the map's; a model
 is never tested on a recording whose labels it was fitted to.
+
+**Model-assisted review (`review_speed.py`)**: after `build_speed.py`, run
+`python -m labels.review_speed <id>` on every new recording. It runs the existing fitted model
+(`params/all.json`) through the ride, compares its smoothed speed belief against `speed.csv`
+leg by leg, and draws `data/phone-sensor-fusion/labels/<id>.speed_review.png` for any leg
+that isn't already clean:
+
+- `OK`: good `accel` legs stay untouched as independent ground truth.
+- `FILL`: non-`accel` legs with unconfident low-speed or speech-covered stretches where the
+  smoothed speed matches the map distance within 3 % (`--max-err`) and has tight posterior
+  uncertainty (`v_sd` 90th percentile ≤ 1 m/s).
+- `FIX`: legs where confident labels clearly disagree with a map-accurate smoothed speed
+  (e.g. a tone trace that jumped onto interference, or an `accel` leg whose zero drifted
+  across a bump or mid-leg hold).
+- `WARN` / `CHECK`: minor `accel` disagreements or legs where the smoothed model itself
+  missed the map distance by > 3 % — never auto-applied; inspect visually before deciding
+  whether to fix anything (or select specific legs with `--legs`).
+
+After inspecting the report and review plot, run `python -m labels.review_speed <id> --write`
+to write the accepted `FILL`/`FIX` legs into `speed.csv` with `source = "smooth"` (leaving
+`dwell`, `hold`, and `OK` `accel` rows untouched).
 
 `trace_tone.py` follows the tone by dynamic programming: the path through the spectrogram
 that collects the most line prominence (at the tone and at its 2.2× partial), is smooth in
@@ -127,14 +166,21 @@ python -m exploration.overview                 # look at it
 python -m exploration.transcribe <id>          # announcements -> journey.toml
 python -m labels.propose <id>                  # where the chimes are
 python -m labels.chime_times <id> "<opens>" "<closes>"   # their edges -> stops.csv, after checking each with exploration.zoom
-python -m labels.stop_times_accel <id> <t0> <t1> "<opens>" "<closes>"   # resting stretches only: t_arrive, t_depart
-python -m labels.stop_sheets <id> "<opens>" "<closes>"                  # ... to check them
+python -m labels.stop_times_accel <id> [--write]        # local gyro-frame t_arrive/t_depart (resting & held) + manual taps
+python -m labels.stop_sheets <id>                       # ... to check them (and compare with manual taps)
+python -m labels.propose_holds <id>                     # candidate non-station holds -> verify and write holds.csv if any
 python -m labels.presence_sheets <id>          # first / last 150 s -> presence.csv
 python -m labels.propose_phone <id> > <labels>/<id>/phone.csv   # a draft: correct it from the overview
 python -m labels.check_phone <id>              # resting / held that the sensors disagree with
 python -m labels.trace_tone <id>               # tone_trace.csv; check data/phone-sensor-fusion/labels/*.trace_*.png
 python -m labels.build_speed <id>              # speed.csv; prints tone-vs-accelerometer agreement
+python -m labels.review_speed <id>             # compare speed.csv against smoothed model; inspect data/phone-sensor-fusion/labels/<id>.speed_review.png
+python -m labels.review_speed <id> --write     # apply accepted FILL/FIX legs -> source=smooth (or --legs 1,3)
 ```
+
+Do `review_speed` every time you add a new ride (after `build_speed`, before `just sync-recordings`)
+so unconfident low-speed stretches and bad tone traces or drifted accel legs are fixed in `speed.csv`
+right away.
 
 **Stations (`journey.toml`)**: the announcements are the evidence to use first. Grep the
 transcript (`~/data/train-fusion/whisper/<id>.csv`; times in ms) for "next stop",

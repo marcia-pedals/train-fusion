@@ -16,9 +16,9 @@ Prints, per recording:
     last real stop and how likely this one was real; at the end, the most likely
     explanation of all the stops. Against the pipeline run the same way:
       (nothing)  as it is. One thing the app can't have as the pipeline does: the gyro's
-                 yaw rate over a resting stretch is about the stretch's vertical and less
-                 its median, which the pipeline takes over the whole stretch and the app
-                 over the stretch so far. Close, not equal;
+                 yaw rate leaves out the ends of a resting stretch, and short ones; the
+                 pipeline knows where a stretch ends, the app only how far it has got.
+                 Close, not always equal;
       --causal   (the app run with -causal) both without that yaw rate: these should
                  agree but for the features' rounding;
       --exact    (-exact) both without the along-track acceleration, yaw and heading: likewise.
@@ -154,7 +154,7 @@ def app_features(rid, rows, tone_path):
     g["accel_spec"][:min(len(acc), T)] = acc[:T]  # (the app's last 3 s never get theirs: the pipeline's stand in)
     for key in ("open_chime", "close_chime", "rumble_db", "vib_db", "gyro_rms", "acc_mean", "acc_live", "live_q"):
         g[key] = np.array([r[key] for r in rows[:T]], np.float32)
-    for key in ("sway_cov", "roll_cov"):  # xx, yy, zz, xy, xz, yz
+    for key in ("sway_cov",):  # xx, yy, zz, xy, xz, yz
         g[f"{key}_live"] = np.array([r[key] for r in rows[:T]], np.float32)[:, [0, 3, 4, 3, 1, 5, 4, 5, 2]].reshape(-1, 3, 3)
     return g
 
@@ -184,8 +184,8 @@ def main(args):
         show("acc_live", np.linalg.norm(np.array([r["acc_live"] for r in rows[:T]]) - np.array(ref["acc_live"])[:T], axis=1), 0.002)
         qa, qp = np.array([r["live_q"] for r in rows[:T]]), np.array(ref["live_q"])[:T]
         show("live_q (deg)", np.degrees(2 * np.arcsin(np.minimum(np.linalg.norm(qa - qp, axis=1), np.linalg.norm(qa + qp, axis=1)).clip(0, 2) / 2)), 0.05)
-        # the carbody's vibration: the largest difference of the covariance's entries, relative to its trace
-        for key in ("sway_cov", "roll_cov"):
+        # the carbody's lateral sway: the largest difference of the covariance's entries, relative to its trace
+        for key in ("sway_cov",):
             ca, cp = np.array([r[key] for r in rows[:T]]), np.array(ref[key])[:T]
             show(f"{key} (relative)", np.abs(ca - cp).max(axis=1) / np.maximum(cp[:, :3].sum(axis=1), 1e-9), 0.01)
         for i, b in enumerate(("150", "300", "475", "700")):

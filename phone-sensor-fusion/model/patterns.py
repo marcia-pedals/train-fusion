@@ -146,7 +146,7 @@ class _ParsedFeed:
     calendar_dates: dict[str, list[tuple[str, bool]]]  # date_iso -> [(service_id, added)]
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=64)
 def _load_feed(zip_path: Path) -> _ParsedFeed:
     """Parse static GTFS zip into compact trip and calendar structures (cached per zip)."""
     stations = _station_coords()

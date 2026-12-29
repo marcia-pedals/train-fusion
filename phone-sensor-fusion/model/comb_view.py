@@ -1,5 +1,5 @@
-"""What the viewer's combs page shows (viewer/src/combs/): all three fitted spectral combs
-(audio motor tone, resting accelerometer wheel, held accelerometer wheel) fitted on every
+"""What the viewer's combs page shows (viewer/src/combs/): the fitted spectral combs
+(audio motor tone and accelerometer wheel) fitted on every
 labelled ride, together with their ratio spectra, detected peaks, on-line vs detuned
 prominence distributions, and raw vs isotonic LLR.
 
@@ -33,7 +33,7 @@ from features import comb, frames as feat_frames, phone_state
 from labels.frames import FrameLabels, frame_labels
 
 
-def build(frames: list[dict], labels: list[FrameLabels]) -> dict:
+def build(frames: list[dict], labels: list[FrameLabels], precomputed_comb: dict | None = None) -> dict:
     """Fit all three combs with full diagnostics using the exact same masks & settings as
     model/fit.py."""
     phones = [phone_state.classify(f) for f in frames]
@@ -56,26 +56,18 @@ def build(frames: list[dict], labels: list[FrameLabels]) -> dict:
             comb.fit_diagnostics(
                 tone_specs, frames[0]["tone_f"], vs, known,
                 ratio_range=(12.0, 66.0), ratio_step=0.05,
+                precomputed=None if precomputed_comb is None else precomputed_comb["tone"],
             ),
         ),
         (
-            "wheel/resting",
-            "Accelerometer wheel (resting)",
+            "wheel",
+            "Accelerometer wheel (resting + held)",
             "accel",
-            "resting",
+            "resting+held",
             comb.fit_diagnostics(
-                acc_specs, frames[0]["accel_f"], vs, [k & m for k, m in zip(known, rest)],
+                acc_specs, frames[0]["accel_f"], vs, [k & (r | h) for k, r, h in zip(known, rest, held)],
                 ratio_range=(0.2, 1.38), ratio_step=0.0025,
-            ),
-        ),
-        (
-            "wheel/held",
-            "Accelerometer wheel (held)",
-            "accel",
-            "held",
-            comb.fit_diagnostics(
-                acc_specs, frames[0]["accel_f"], vs, [k & m for k, m in zip(known, held)],
-                ratio_range=(0.2, 1.38), ratio_step=0.0025,
+                precomputed=None if precomputed_comb is None else precomputed_comb["wheel"],
             ),
         ),
     ]
@@ -104,8 +96,8 @@ def build(frames: list[dict], labels: list[FrameLabels]) -> dict:
     }
 
 
-def export(frames: list[dict], labels: list[FrameLabels], run: Path) -> None:
-    out = build(frames, labels)
+def export(frames: list[dict], labels: list[FrameLabels], run: Path, precomputed_comb: dict | None = None) -> None:
+    out = build(frames, labels, precomputed_comb=precomputed_comb)
     (run / "combs.json").write_text(json.dumps(out, separators=(",", ":")))
 
 
