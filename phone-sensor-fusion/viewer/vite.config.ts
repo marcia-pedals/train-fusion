@@ -112,7 +112,7 @@ function data(): Plugin {
       let pending: NodeJS.Timeout | undefined;
       server.watcher.on("all", (event, file) => {
         const rel = path.relative(RUNS, file).split(path.sep);
-        const done = rel.length === 2 && rel[1] === "meta.json";
+        const done = rel.length === 2 && (rel[1] === "meta.json" || rel[1] === "comfort.json");
         const gone = rel.length === 1 && rel[0] !== ".." && event === "unlinkDir";
         if (!done && !gone) return;
         clearTimeout(pending);
