@@ -62,6 +62,24 @@ def test_non_station_hold_overrides_moving_as_pre():
     assert mode[115] == MOVING
 
 
+def test_non_station_hold_bounds_moving_when_next_arrival_unlabelled():
+    from labels.frames import MOVING, PRE, UNKNOWN, stop_modes
+
+    stops = [Stop("A", 10.0, 12.0, 18.0, 40.0, 48.0, 55.0),
+             Stop("B", nan, 200.0, 206.0, 220.0, 228.0, nan)]
+    holds = [
+        Hold(80.0, 110.0, "A > B", "first hold"),
+        Hold(140.0, 160.0, "A > B", "second hold"),
+    ]
+    mode = stop_modes(stops, 240, holds)
+    assert (mode[55], mode[79]) == (MOVING, MOVING)
+    assert (mode[80], mode[109]) == (PRE, PRE)
+    assert (mode[110], mode[139]) == (MOVING, MOVING)
+    assert (mode[140], mode[159]) == (PRE, PRE)
+    # after the last hold, arrival at B is unlabelled -> UNKNOWN until B's open chime
+    assert (mode[160], mode[199]) == (UNKNOWN, UNKNOWN)
+
+
 def test_match_manual_wheel_taps():
     stops = [
         Stop("A", nan, 100.0, 106.0, 130.0, 138.0, nan),

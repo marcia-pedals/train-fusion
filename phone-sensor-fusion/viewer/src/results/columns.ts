@@ -52,6 +52,7 @@ const abs = (k: string) => (r: any) => (r[k] == null ? null : Math.abs(r[k]));
 const errDiff: Diff = {badness: Math.abs, eps: 0.005};  // half a percentage point of |error|
 const secDiff: Diff = {eps: 5};
 const wheelDiff: Diff = {badness: Math.abs, eps: 1};  // a second of |error| in a wheel start or stop
+const movingErrDiff: Diff = {eps: 1};  // a second of misclassified moving/still
 const countDiff: Diff = {eps: 0.5};
 const pDiff: Diff = {badness: (x) => -x, eps: 0.01};  // a probability: higher is better
 
@@ -92,12 +93,14 @@ export const LEG_COLUMNS: Column<LegRow>[] = [
     sortBy: abs("filt_depart_err_s")},
   {key: "filt_arrive_err_s", header: "Stop err", group: "Filtered", format: f.secSigned, tone: wheelTone, diff: wheelDiff, summary: "abs",
     sortBy: abs("filt_arrive_err_s")},
+  {key: "filt_moving_err_s", header: "Moving err", group: "Filtered", format: f.sec, tone: above(0, 10), diff: movingErrDiff, summary: "value"},
   {key: "smooth_dist_err", header: "Dist err", group: "Smoothed", format: f.pctSigned, tone: errTone, diff: errDiff, summary: "abs",
     sortBy: abs("smooth_dist_err")},
   {key: "smooth_depart_err_s", header: "Start err", group: "Smoothed", format: f.secSigned, tone: wheelTone, diff: wheelDiff, summary: "abs",
     sortBy: abs("smooth_depart_err_s")},
   {key: "smooth_arrive_err_s", header: "Stop err", group: "Smoothed", format: f.secSigned, tone: wheelTone, diff: wheelDiff, summary: "abs",
     sortBy: abs("smooth_arrive_err_s")},
+  {key: "smooth_moving_err_s", header: "Moving err", group: "Smoothed", format: f.sec, tone: above(0, 10), diff: movingErrDiff, summary: "value"},
 ];
 
 export const RIDE_COLUMNS: Column<RideRow>[] = [
@@ -117,5 +120,7 @@ export const RIDE_COLUMNS: Column<RideRow>[] = [
     format: f.count},
   {key: "loc_hindsight_path_p", header: "P(path)", group: "Localiser, hindsight", format: f.pct, diff: pDiff, summary: "value"},
   {key: "filt_dist_err_mean_abs", header: "Mean |dist err|", group: "Legs, filtered", format: f.pct, tone: errTone, diff: errDiff, summary: "value"},
+  {key: "filt_moving_err_s", header: "Moving err", group: "Legs, filtered", format: f.sec, tone: above(5, 30), diff: movingErrDiff, summary: "value"},
   {key: "smooth_dist_err_mean_abs", header: "Mean |dist err|", group: "Legs, smoothed", format: f.pct, tone: errTone, diff: errDiff, summary: "value"},
+  {key: "smooth_moving_err_s", header: "Moving err", group: "Legs, smoothed", format: f.sec, tone: above(5, 30), diff: movingErrDiff, summary: "value"},
 ];

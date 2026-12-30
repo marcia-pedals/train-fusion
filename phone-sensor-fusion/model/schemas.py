@@ -56,6 +56,14 @@ legs = Table("legs", "One row per labelled leg (consecutive labelled stops) of e
     col("smooth_arrive_err_s", "f64?",
         "when the most likely path given the whole ride last has the train moving before the second stop's door "
         "opening, minus the labelled wheel stop; null where that isn't labelled", "s"),
+    col("filt_moving_err_s", "f64?",
+        "misclassified seconds between moving and stopped (filtered P(moving) > 0.5 vs labelled moving), door "
+        "opening to door opening, over labelled on-train frames excluding ±3 s around switches between moving and "
+        "still; null if no frames are evaluated", "s"),
+    col("smooth_moving_err_s", "f64?",
+        "misclassified seconds between moving and stopped (smoothed P(moving) > 0.5 vs labelled moving), door "
+        "opening to door opening, over labelled on-train frames excluding ±3 s around switches between moving and "
+        "still; null if no frames are evaluated", "s"),
 ])
 
 rides = Table("rides", "One row per test ride.", _RIDE_KEY + [
@@ -97,6 +105,14 @@ rides = Table("rides", "One row per test ride.", _RIDE_KEY + [
     col("smooth_dist_err_mean_abs", "f64?",
         "mean over the ride's legs of the relative error of each leg's distance from the speeds smoothed over the "
         "whole ride, against the map"),
+    col("filt_moving_err_s", "f64?",
+        "misclassified seconds between moving and stopped (filtered P(moving) > 0.5 vs labelled moving), from the "
+        "first stop's door opening to the last's, over labelled on-train frames excluding ±3 s around switches "
+        "between moving and still; null if no frames are evaluated", "s"),
+    col("smooth_moving_err_s", "f64?",
+        "misclassified seconds between moving and stopped (smoothed P(moving) > 0.5 vs labelled moving), from the "
+        "first stop's door opening to the last's, over labelled on-train frames excluding ±3 s around switches "
+        "between moving and still; null if no frames are evaluated", "s"),
 ])
 
 TABLES = [legs, rides]

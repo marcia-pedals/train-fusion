@@ -186,11 +186,14 @@ def test_phone_state_classify_thresholds():
 
 def test_first_chime_only_keeps_boarding_cluster():
     from model import infer
-    heard = np.zeros(200, bool)
-    heard[[15, 16, 17, 25, 120, 121]] = True
+    heard = np.zeros(200, np.int8)
+    heard[[15, 16, 17]] = infer.REANCHOR_OPEN
+    heard[25] = infer.REANCHOR_CLOSE
+    heard[[120, 121]] = infer.REANCHOR_OPEN | infer.REANCHOR_CLOSE
     got = infer._first_chime_only(heard)
     assert np.flatnonzero(got).tolist() == [15, 16, 17, 25]
-    assert not infer._first_chime_only(np.zeros(10, bool)).any()
+    assert got[15] == infer.REANCHOR_OPEN and got[25] == infer.REANCHOR_CLOSE
+    assert not infer._first_chime_only(np.zeros(10, np.int8)).any()
 
 
 def test_line_prominence_matches_ndimage_median():
@@ -619,14 +622,18 @@ def test_fit_level_stopped_modes_and_ar1():
 
 
 def test_trans_ar1_matches_dense_forward_backward_smooth_upto_and_viterbi():
-    """Fast _Trans with AR(1) rumble + accel factors matches dense matrix inference identically."""
+    """Fast _Trans with AR(1) rumble + accel factors matches dense matrix inference identically
+    across all re-anchor bitmask combinations (quiet, open, close, both)."""
     from model import infer
 
     rng = np.random.default_rng(14)
     p = {"dynamics": _dynamics(), "dwell": {"1": 2.0, "2": 6.0, "3": 20.0, "4": 8.0, "5": 5.0}}
     base = infer._prep_transitions(p)
     T, N = 8, states.N
-    heard = np.array([False, True, False, False, True, False, False, False])
+    heard = np.array([
+        0, infer.REANCHOR_OPEN, 0, infer.REANCHOR_CLOSE,
+        infer.REANCHOR_OPEN | infer.REANCHOR_CLOSE, 0, 0, 0,
+    ], dtype=np.int8)
     factors = rng.uniform(0.2, 1.0, (T, len(base["dv_u"])))
     ar_dmu = rng.normal(0.0, 2.0, len(base["Aq_csc"].data))
     ar_y = np.array([0.5, -1.2, np.nan, 2.3, -0.4, 0.8, 1.1])
@@ -806,6 +813,23 @@ def test_seen_door_ignores_false_chime_and_multistep_reanchor_forgets_rumble():
         # Offset was NOT wiped mid-ride and ignored the -30 dB HANDLED burst at Stop 1
         assert np.all(np.isfinite(res2.rumble_offset_live[64:75])), (use, res2.rumble_offset_live[64:75])
         assert abs(res2.rumble_offset_live[74] - (-47.0)) < 1.5, (use, res2.rumble_offset_live[64:75])
+
+    # Case 3: terminus boarding with no open_chime — a strong close_chime alone re-anchors
+    # from bogus high speed into CLOSE_CHIME and unlocks RumbleLive on both code paths.
+    from labels.frames import CLOSE_CHIME
+    f3 = _make_f(np.zeros(T), np.full(T, -52.0))
+    ts3 = tone_spec.copy()
+    ts3[25:, :] = 0.0
+    f3["tone_spec"] = ts3
+    f3["_steady_tone_spec"] = ts3.copy()
+    f3["close_chime"] = np.zeros(T, np.float32)
+    f3["close_chime"][25:33] = 0.9
+    for use in (("chime", "tone", "rumble", "accel"), ("chime", "tone", "rumble")):
+        res3 = infer.infer(p, f3, use=use)
+        assert res3.v_filt[20] > 20.0
+        assert res3.mode_p_filt[30, CLOSE_CHIME] > 0.9, (use, res3.mode_p_filt[30])
+        assert res3.v_filt[30] < 0.5, (use, res3.v_filt[30])
+        assert np.isfinite(res3.rumble_offset_live[35]), use
 
 
 def test_precompute_ratio_spectra_matches_comb_fit():

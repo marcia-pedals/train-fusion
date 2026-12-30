@@ -48,8 +48,14 @@ def stop_modes(stops: list[load.Stop], T: int, holds: list[load.Hold] = ()) -> n
             mode[(c >= st.t_close_end) & (c < st.t_depart)] = POST
             if i + 1 < len(stops):
                 nxt = stops[i + 1]
-                if np.isfinite(nxt.t_arrive):
-                    mode[(c >= st.t_depart) & (c < nxt.t_arrive)] = MOVING
+                end = nxt.t_arrive
+                if not np.isfinite(end):
+                    # even without the next stop's arrival time, any hold on the leg bounds a
+                    # moving stretch before it (and between holds, once holds overwrite below)
+                    nxt_lo = float(nxt.times.min())
+                    end = max((h.t_start for h in holds if st.t_depart < h.t_start < nxt_lo), default=np.nan)
+                if np.isfinite(end):
+                    mode[(c >= st.t_depart) & (c < end)] = MOVING
             else:
                 # the recording ends on the train after the last departure: it runs on to a
                 # next stop the recording doesn't reach
