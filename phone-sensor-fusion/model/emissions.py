@@ -36,15 +36,16 @@ RUMBLE_LIVE_INIT_N = 5  # causal: confident frames before the offset locks on
 RUMBLE_LIVE_MAX_W = 120  # causal: rolling median window (s) so mid-ride shifts adapt
 RUMBLE_LIVE_MAX_SD = 1.5  # causal: max posterior sd of mu(v) (dB) to update the offset
 RUMBLE_LIVE_CRUISE_V = 12.0  # causal: min speed (m/s) for non-door frames to update offset (skips PRE/POST)
-# per s: from any state straight into the door-open chime. The model has no idea of "not
-# on the train", and what it hears on a platform can look like a moving train (steady
-# platform tones sit where the motor tone is at 36 m/s), from which no braking curve
-# reaches the stop in time. A door-open chime is unmistakable, so it is allowed to
-# override whatever was believed before, at this price. Consequence: before the first
+# per s: from any state straight into a heard door chime (open or close). The model has no
+# idea of "not on the train", and what it hears on a platform can look like a moving train
+# (steady platform tones sit where the motor tone is at 36 m/s), from which no braking curve
+# reaches the stop in time. A door chime is unmistakable, so it is allowed to override
+# whatever was believed before, at this price (close chimes included for recordings that
+# start after the doors are already open, e.g. at a terminus). Consequence: before the first
 # chime of a recording that starts on a platform, the model's output is meaningless.
-# Only into a second where an open chime is heard (model/infer.py): otherwise, where the
-# speed is believed too high to brake to the coming stop, a door cycle nobody heard is
-# cheaper than hard braking, and the train "stops" early and creeps to the platform.
+# Only into a second where that chime is heard (model/infer.py): otherwise, where the speed
+# is believed too high to brake to the coming stop, a door cycle nobody heard is cheaper
+# than hard braking, and the train "stops" early and creeps to the platform.
 P_REANCHOR = 1e-6
 N_ST = states.N_STOPPED
 

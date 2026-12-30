@@ -15,6 +15,11 @@ Per leg, filtered and smoothed:
                  most likely path. Only where the wheel time is labelled (labels/README.md:
                  from the accelerometer where the phone lay still; on a ride in a hand
                  throughout, from an earlier model's own path, so not a measurement).
+  moving_err_s   seconds misclassified between moving and stopped (P(moving) > 0.5 vs
+                 labelled moving; filtered: mode_p_filt[:, MOVING]; smoothed: mode_p[:, MOVING])
+                 over labelled on-train frames at least SWITCH_PAD_S (3 s) away from any
+                 switch between moving, stopped, or unlabelled, door opening to door opening.
+                 Also computed at ride level from the first stop's door opening to the last's.
 (The causal localiser's legs, from speeds smoothed up to each stop it is given, come out
 the same as the smoothed ones: it hears of a stop 10 s into the stand, and by then what
 comes after no longer changes the leg.)
@@ -44,7 +49,7 @@ from __future__ import annotations
 import numpy as np
 
 from labels import load
-from labels.frames import MOVING, PHONE_STATES, FrameLabels
+from labels.frames import MOVING, PHONE_STATES, UNKNOWN, FrameLabels
 from maps import track as trackmod
 from model import stations
 from model.infer import Result
@@ -52,10 +57,11 @@ from model.patterns import StopPattern
 
 PAD_S = 5.0  # a labelled stop's window reaches this far beyond its labelled times
 PRE_MAX_S = 20.0  # unlabelled t_arrive: look back at most this far before the stop's first labelled time
+SWITCH_PAD_S = 3  # exclude frames within ±3 s of a switch between moving and still
 FIX_P = 0.9  # the localiser has a fix once it puts this on the true station and direction
 LOST_P = 0.5  # ... and has lost it while that is below this
 
-CONSTANTS = {"pad_s": PAD_S, "fix_p": FIX_P, "lost_p": LOST_P}
+CONSTANTS = {"pad_s": PAD_S, "switch_pad_s": SWITCH_PAD_S, "fix_p": FIX_P, "lost_p": LOST_P}
 
 
 def _window(st: load.Stop) -> tuple[int, int]:
@@ -89,10 +95,36 @@ def _wheel_times(moving: np.ndarray, fa: int, fb: int) -> tuple[float | None, fl
     return float(fa + m[0]), float(stop)
 
 
+def _moving_eval_mask(lab: FrameLabels, pad: int = SWITCH_PAD_S) -> tuple[np.ndarray, np.ndarray]:
+    """Per-frame (keep, is_moving) for scoring moving vs stopped: labelled on-train frames
+    more than `pad` s away from any switch between moving, stopped, or unlabelled."""
+    cls = np.where((lab.mode == UNKNOWN) | (lab.on_train == 0), -1,
+                   np.where(lab.mode == MOVING, 1, 0))
+    keep = cls >= 0
+    for d in range(1, pad + 1):
+        keep[d:] &= cls[d:] == cls[:-d]
+        keep[:-d] &= cls[:-d] == cls[d:]
+    return keep, cls == 1
+
+
+def _moving_err_s(p_moving: np.ndarray, keep: np.ndarray, is_moving: np.ndarray, fa: int, fb: int) -> float | None:
+    """Misclassified seconds (P(moving) > 0.5 vs labelled moving) in [fa, fb) over `keep`
+    frames; None if no frames are evaluated."""
+    lo, hi = max(fa, 0), min(fb, len(p_moving))
+    if hi <= lo:
+        return None
+    k = keep[lo:hi]
+    if not np.any(k):
+        return None
+    return float(np.sum((p_moving[lo:hi][k] > 0.5) != is_moving[lo:hi][k]))
+
+
 def legs(res: Result, lab: FrameLabels, stops: list[load.Stop], key: dict) -> list[dict]:
     T = len(res.v)
     rows = []
-    moving = {"filt": res.mode_p_filt[:, MOVING] > 0.5, "smooth": res.path_mode == MOVING}
+    p_moving = {"filt": res.mode_p_filt[:, MOVING], "smooth": res.mode_p[:, MOVING]}
+    moving = {"filt": p_moving["filt"] > 0.5, "smooth": res.path_mode == MOVING}
+    keep, is_moving = _moving_eval_mask(lab)
     for i in range(len(stops) - 1):
         a, b = stops[i], stops[i + 1]
         fa, fb = int(round(_anchor(a))), int(round(_anchor(b)))
@@ -109,6 +141,7 @@ def legs(res: Result, lab: FrameLabels, stops: list[load.Stop], key: dict) -> li
             start, stop = _wheel_times(moving[name], fa, fb)
             row[f"{name}_depart_err_s"] = start - a.t_depart if start is not None else None
             row[f"{name}_arrive_err_s"] = stop - b.t_arrive if stop is not None else None
+            row[f"{name}_moving_err_s"] = _moving_err_s(p_moving[name], keep, is_moving, fa, fb)
         rows.append(_nan_to_none(row))
     return rows
 
@@ -261,9 +294,12 @@ def ride(res: Result, f: dict, lab: FrameLabels, stops: list[load.Stop], leg_row
     row["loc_hindsight_path_p"] = loc.path_p
     row["loc_hindsight_stops"] = len(loc.t_stop)
 
-    for name in ("filt", "smooth"):
+    fa0, fbl = int(round(_anchor(stops[0]))), int(round(_anchor(stops[-1])))
+    keep, is_moving = _moving_eval_mask(lab)
+    for name, p_mov in (("filt", res.mode_p_filt[:, MOVING]), ("smooth", res.mode_p[:, MOVING])):
         err = [abs(r[f"{name}_dist_err"]) for r in leg_rows]
         row[f"{name}_dist_err_mean_abs"] = float(np.mean(err)) if err else None
+        row[f"{name}_moving_err_s"] = _moving_err_s(p_mov, keep, is_moving, fa0, fbl)
     return row
 
 
@@ -294,7 +330,10 @@ def _nan_to_none(row: dict) -> dict:
 def summary_line(r: dict) -> str:
     fix = "never" if r["loc_filt_time_to_fix_s"] is None else f"{r['loc_filt_time_to_fix_s']:4.0f} s"
     lost = "" if r["loc_filt_lost_s"] is None else f", lost {r['loc_filt_lost_s']:3.0f} s"
+    fe = " n/a" if r.get("filt_moving_err_s") is None else f"{r['filt_moving_err_s']:3.0f}s"
+    se = " n/a" if r.get("smooth_moving_err_s") is None else f"{r['smooth_moving_err_s']:3.0f}s"
     return (f"{r['variant']:28s} leg distance |err| filt {r['filt_dist_err_mean_abs']:6.1%} smooth {r['smooth_dist_err_mean_abs']:6.1%}"
+            f"  moving err filt {fe} smooth {se}"
             f"  localiser: fix after {fix}{lost};"
             f" hindsight: stops missing {r['loc_hindsight_stops_missing']}/{r['stops']}, spurious {r['loc_hindsight_stops_spurious']},"
             f" P(path) {r['loc_hindsight_path_p']:.3f}")

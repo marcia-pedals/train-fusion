@@ -43,6 +43,8 @@ WHEEL_LAG = 3
 _FAST_MASK = states.V >= along.FAST_V
 _MOV_MASK = states.V >= 3.0
 _REPROJ_MIN_T = 15
+REANCHOR_OPEN = 1
+REANCHOR_CLOSE = 2
 
 
 @dataclass
@@ -198,7 +200,11 @@ class _Trans:
         return None if u is None else u[self._ar_inv]
 
     def __call__(self, t: int):
-        B = self.A if self.heard[t] else self.A_quiet
+        h = int(self.heard[t])
+        B = (self.A if h == REANCHOR_OPEN else
+             self._base["A_close"] if h == REANCHOR_CLOSE else
+             self._base["A_both"] if h == (REANCHOR_OPEN | REANCHOR_CLOSE) else
+             self.A_quiet)
         af = self._ar_factor(t)
         has_f = self.factors is not None and (self.used is None or self.used[t])
         if not has_f and af is None:
@@ -213,7 +219,8 @@ class _Trans:
 
     def fwd(self, x: np.ndarray, t: int) -> np.ndarray:
         N = states.N
-        chime_st = states.idx(OPEN_CHIME)
+        open_st = states.idx(OPEN_CHIME)
+        close_st = states.idx(CLOSE_CHIME)
         has_f = self.factors is not None and (self.used is None or self.used[t])
         au = self._ar_u(t)
         if au is None and not has_f:
@@ -231,14 +238,20 @@ class _Trans:
                 np.multiply(self.Aq_csc.data, self._t_buf, out=d)
         out = np.zeros(N)
         _sparsetools.csr_matvec(N, N, self.Aq_csc.indptr, self.Aq_csc.indices, d, x, out)
-        if self.heard[t]:
-            out *= 1.0 - emissions.P_REANCHOR
-            out[chime_st] += emissions.P_REANCHOR * (float(x @ self.factors[t][self.re_to_u]) if has_f else float(x.sum()))
+        h = int(self.heard[t])
+        if h:
+            n_t = (1 if h & REANCHOR_OPEN else 0) + (1 if h & REANCHOR_CLOSE else 0)
+            out *= 1.0 - n_t * emissions.P_REANCHOR
+            mass = emissions.P_REANCHOR * (float(x @ self.factors[t][self.re_to_u]) if has_f else float(x.sum()))
+            if h & REANCHOR_OPEN:
+                out[open_st] += mass
+            if h & REANCHOR_CLOSE:
+                out[close_st] += mass
         return out
 
     def bwd(self, y: np.ndarray, t: int) -> np.ndarray:
         has_f = self.factors is not None and (self.used is None or self.used[t])
-        return _bwd_one_fast(self._base, bool(self.heard[t]), self.factors[t] if has_f else None,
+        return _bwd_one_fast(self._base, int(self.heard[t]), self.factors[t] if has_f else None,
                              self._ar_u(t), self._ar_bwd_inv, y, self._d_buf, self._t_buf)
 
     def log_data_quiet(self, t: int) -> np.ndarray:
@@ -258,7 +271,11 @@ class _Trans:
         return d
 
     def log_data(self, t: int) -> np.ndarray:
-        base = self.log_A if self.heard[t] else self.log_Aq
+        h = int(self.heard[t])
+        base = (self.log_A if h == REANCHOR_OPEN else
+                self._base["log_A_close"] if h == REANCHOR_CLOSE else
+                self._base["log_A_both"] if h == (REANCHOR_OPEN | REANCHOR_CLOSE) else
+                self.log_Aq)
         has_f = self.log_factors is not None and (self.used is None or self.used[t])
         lau = self._log_ar_u(t)
         if not has_f and lau is None:
@@ -270,15 +287,25 @@ class _Trans:
 
 
 def _prep_transitions(p: dict) -> dict:
-    """Precompute the sparse CSC/CSR representations of A and A_quiet once per infer()."""
+    """Precompute the sparse CSC/CSR representations of A (open / close / both) and A_quiet once per infer()."""
     N = states.N
     Aq_dense = emissions.transition(p, reanchor=False)
-    A_dense = Aq_dense * (1.0 - emissions.P_REANCHOR)
-    A_dense[:, states.idx(OPEN_CHIME)] += emissions.P_REANCHOR
-    A = sparse.csc_array(A_dense)
-    cols = np.repeat(np.arange(N), np.diff(A.indptr))
-    A_quiet = sparse.csc_array((Aq_dense[A.indices, cols], A.indices, A.indptr), shape=A.shape)
-    dv_nz = states.V[cols] - states.V[A.indices]
+    open_chime_st = states.idx(OPEN_CHIME)
+    close_chime_st = states.idx(CLOSE_CHIME)
+    P_R = emissions.P_REANCHOR
+    A_open_d = Aq_dense * (1.0 - P_R)
+    A_open_d[:, open_chime_st] += P_R
+    A_close_d = Aq_dense * (1.0 - P_R)
+    A_close_d[:, close_chime_st] += P_R
+    A_both_d = Aq_dense * (1.0 - 2.0 * P_R)
+    A_both_d[:, open_chime_st] += P_R
+    A_both_d[:, close_chime_st] += P_R
+    A_both = sparse.csc_array(A_both_d)
+    cols = np.repeat(np.arange(N), np.diff(A_both.indptr))
+    A = sparse.csc_array((A_open_d[A_both.indices, cols], A_both.indices, A_both.indptr), shape=A_both.shape)
+    A_close = sparse.csc_array((A_close_d[A_both.indices, cols], A_both.indices, A_both.indptr), shape=A_both.shape)
+    A_quiet = sparse.csc_array((Aq_dense[A_both.indices, cols], A_both.indices, A_both.indptr), shape=A_both.shape)
+    dv_nz = states.V[cols] - states.V[A_both.indices]
     dv_u, dv_at = np.unique(dv_nz, return_inverse=True)
     Aq_csc = sparse.csc_array(Aq_dense)
     aq_cols = np.repeat(np.arange(N), np.diff(Aq_csc.indptr))
@@ -286,27 +313,32 @@ def _prep_transitions(p: dict) -> dict:
     Aq_dv_at = np.searchsorted(dv_u, states.V[aq_cols] - states.V[aq_rows])
     Aq_T_perm = sparse.csc_array((np.arange(len(Aq_csc.data)), Aq_csc.indices, Aq_csc.indptr), shape=Aq_csc.shape).tocsr().data
     Aq_bwd_dv_at = Aq_dv_at[Aq_T_perm]
-    open_chime_st = states.idx(OPEN_CHIME)
     open_self_idx = int(np.flatnonzero((aq_rows == open_chime_st) & (aq_cols == open_chime_st))[0])
+    close_self_idx = int(np.flatnonzero((aq_rows == close_chime_st) & (aq_cols == close_chime_st))[0])
     with np.errstate(divide="ignore"):
-        log_A, log_Aq, log_Aq_csc = np.log(A.data), np.log(A_quiet.data), np.log(Aq_csc.data)
+        log_A, log_A_close, log_A_both = np.log(A.data), np.log(A_close.data), np.log(A_both.data)
+        log_Aq, log_Aq_csc = np.log(A_quiet.data), np.log(Aq_csc.data)
     return {
-        "A": A, "A_quiet": A_quiet, "dv_u": dv_u, "dv_at": dv_at,
-        "log_A": log_A, "log_Aq": log_Aq, "log_Aq_csc": log_Aq_csc,
+        "A": A, "A_close": A_close, "A_both": A_both, "A_quiet": A_quiet,
+        "dv_u": dv_u, "dv_at": dv_at,
+        "log_A": log_A, "log_A_close": log_A_close, "log_A_both": log_A_both,
+        "log_Aq": log_Aq, "log_Aq_csc": log_Aq_csc,
         "Aq_csc": Aq_csc, "Aq_rows": aq_rows, "Aq_cols": aq_cols, "Aq_dv_at": Aq_dv_at,
         "Aq_T_perm": Aq_T_perm, "Aq_bwd_dv_at": Aq_bwd_dv_at, "A_is_aq": A_quiet.data > 0,
         "Aq_plain_bwd": sparse.csr_array(Aq_dense),
         "re_to_u": np.searchsorted(dv_u, -states.V),
         "open_self_idx": open_self_idx,
+        "close_self_idx": close_self_idx,
     }
 
 
-def _bwd_one_fast(base: dict, heard_t: bool, f_all: np.ndarray | None,
+def _bwd_one_fast(base: dict, heard_t: int | bool, f_all: np.ndarray | None,
                   af_u: np.ndarray | None, ar_bwd_inv: np.ndarray | None,
                   y: np.ndarray, d_buf: np.ndarray, t_buf: np.ndarray) -> np.ndarray:
     """Single-step backward matvec without temporary allocations or Aq_T_perm gather."""
     N = states.N
-    chime_st = states.idx(OPEN_CHIME)
+    open_st = states.idx(OPEN_CHIME)
+    close_st = states.idx(CLOSE_CHIME)
     M = base["Aq_plain_bwd"]
     if af_u is None and f_all is None:
         d_bwd = M.data
@@ -323,20 +355,25 @@ def _bwd_one_fast(base: dict, heard_t: bool, f_all: np.ndarray | None,
             np.multiply(M.data, t_buf, out=d_bwd)
     out = np.zeros(N)
     _sparsetools.csr_matvec(N, N, M.indptr, M.indices, d_bwd, y, out)
-    if heard_t:
-        out *= 1.0 - emissions.P_REANCHOR
+    h = int(heard_t)
+    if h:
+        n_t = (1 if h & REANCHOR_OPEN else 0) + (1 if h & REANCHOR_CLOSE else 0)
+        out *= 1.0 - n_t * emissions.P_REANCHOR
+        ys = ((float(y[open_st]) if h & REANCHOR_OPEN else 0.0)
+              + (float(y[close_st]) if h & REANCHOR_CLOSE else 0.0))
         if f_all is not None:
-            out += (emissions.P_REANCHOR * float(y[chime_st])) * f_all[base["re_to_u"]]
+            out += (emissions.P_REANCHOR * ys) * f_all[base["re_to_u"]]
         else:
-            out += emissions.P_REANCHOR * float(y[chime_st])
+            out += emissions.P_REANCHOR * ys
     return out
 
 
-def _bwd_one(base: dict, heard_t: bool, f_all: np.ndarray | None,
+def _bwd_one(base: dict, heard_t: int | bool, f_all: np.ndarray | None,
              af: np.ndarray | None, y: np.ndarray) -> np.ndarray:
     """Single-step backward matvec matching `_Trans.bwd`."""
     N = states.N
-    chime_st = states.idx(OPEN_CHIME)
+    open_st = states.idx(OPEN_CHIME)
+    close_st = states.idx(CLOSE_CHIME)
     M = base["Aq_plain_bwd"]
     if af is None and f_all is None:
         d_bwd = M.data
@@ -347,24 +384,29 @@ def _bwd_one(base: dict, heard_t: bool, f_all: np.ndarray | None,
         d_bwd = d[base["Aq_T_perm"]]
     out = np.zeros(N)
     _sparsetools.csr_matvec(N, N, M.indptr, M.indices, d_bwd, y, out)
-    if heard_t:
-        out *= 1.0 - emissions.P_REANCHOR
+    h = int(heard_t)
+    if h:
+        n_t = (1 if h & REANCHOR_OPEN else 0) + (1 if h & REANCHOR_CLOSE else 0)
+        out *= 1.0 - n_t * emissions.P_REANCHOR
+        ys = ((float(y[open_st]) if h & REANCHOR_OPEN else 0.0)
+              + (float(y[close_st]) if h & REANCHOR_CLOSE else 0.0))
         if f_all is not None:
-            out += (emissions.P_REANCHOR * float(y[chime_st])) * f_all[base["re_to_u"]]
+            out += (emissions.P_REANCHOR * ys) * f_all[base["re_to_u"]]
         else:
-            out += emissions.P_REANCHOR * float(y[chime_st])
+            out += emissions.P_REANCHOR * ys
     return out
 
 
 def _first_chime_only(heard: np.ndarray, window_s: int = 20) -> np.ndarray:
-    """Keep only the first door-open chime cluster (within `window_s` of the first heard open
-    chime). In hindsight smoothing and `smooth_upto`, P_REANCHOR is only needed to override
-    pre-boarding platform noise at boarding; allowing a cheap jump into OPEN_CHIME at later
-    stops lets the smoother skip braking when the rider gets up early."""
+    """Keep only the first door-chime cluster (within `window_s` of the first heard chime).
+    In hindsight smoothing and `smooth_upto`, P_REANCHOR is only needed to override
+    pre-boarding platform noise at boarding; allowing a cheap jump at later stops lets the
+    smoother skip braking when the rider gets up early."""
     out = np.zeros_like(heard)
     nz = np.flatnonzero(heard)
     if len(nz):
-        out[nz[nz <= nz[0] + window_s]] = True
+        keep = nz[nz <= nz[0] + window_s]
+        out[keep] = heard[keep]
     return out
 
 
@@ -388,9 +430,10 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
     base = _prep_transitions(p)
     dv_u = base["dv_u"]
     gate_chime = "chime" in use
-    heard = np.zeros(T, bool)  # [t]: the step t -> t + 1 may re-anchor (online filter)
+    heard = np.zeros(T, np.int8)  # [t]: bitmask of chimes that step t -> t + 1 may re-anchor into
     if gate_chime:
-        heard[:-1] = f["open_chime"][1:T] >= CHIME_EDGES[0]
+        heard[:-1] |= np.where(f["open_chime"][1:T] >= CHIME_EDGES[0], REANCHOR_OPEN, 0).astype(np.int8)
+        heard[:-1] |= np.where(f["close_chime"][1:T] >= CHIME_EDGES[0], REANCHOR_CLOSE, 0).astype(np.int8)
     heard_smooth = _first_chime_only(heard)
     prior = emissions.prior()
 
@@ -488,7 +531,7 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
                 obs = ar_p[k]
                 af = (emissions.ar1_rumble_factor(obs[0], ar_u_dmu, obs[1], ar_w)[ar_inv]
                       if obs is not None and ar_u_dmu is not None else None)
-                return _bwd_one(base, bool(heard_smooth[st]), None, af, y)
+                return _bwd_one(base, int(heard_smooth[st]), None, af, y)
 
             return PendingWindow(s_end=s_end, alpha=al_p, b=b_p, bwd=_bwd)
 
@@ -500,7 +543,9 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
     if use_rumble:
         N = states.N
         open_chime_st = states.idx(OPEN_CHIME)
+        close_chime_st = states.idx(CLOSE_CHIME)
         open_self_idx = base["open_self_idx"]
+        close_self_idx = base["close_self_idx"]
         door_states = list(emissions.DOOR_STATES)
         jump_states = states.V > along.MAX_DV * states.DT
         P_R = emissions.P_REANCHOR
@@ -516,9 +561,9 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
         plain_buf = np.empty(N)
         door_only = not has_speed_base
 
-        def _step_rumble(t: int, al_t: np.ndarray, r_trk, seen_door: bool, left_first_door: bool, q_jump: float,
+        def _step_rumble(t: int, al_t: np.ndarray, r_trk, seen_door: bool, left_first_door: bool, q_jump: tuple[float, float],
                          lb_next_base: np.ndarray, b_next_in: np.ndarray):
-            h_t = bool(heard[t])
+            h_t = int(heard[t])
             ar_f = None
             ar_obs = None
             r_off = np.nan
@@ -540,20 +585,28 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
             d_ar = Aq_csc.data if ar_f is None else Aq_csc.data * ar_f
             plain_buf.fill(0.0)
             _sparsetools.csr_matvec(N, N, Aq_csc.indptr, Aq_csc.indices, d_ar, al_t, plain_buf)
+            n_t = (1 if h_t & REANCHOR_OPEN else 0) + (1 if h_t & REANCHOR_CLOSE else 0)
             if h_t:
-                plain_buf[:] *= 1.0 - P_R
-                plain_buf[open_chime_st] += P_R * float(al_t.sum())
+                plain_buf[:] *= 1.0 - n_t * P_R
+                mass = P_R * float(al_t.sum())
+                if h_t & REANCHOR_OPEN:
+                    plain_buf[open_chime_st] += mass
+                if h_t & REANCHOR_CLOSE:
+                    plain_buf[close_chime_st] += mass
             a_n = plain_buf * b_next
             c_n = float(a_n.sum())
             al_n = a_n / c_n
-            # Track posterior mass in OPEN_CHIME whose visit originated from a P_REANCHOR jump
-            q_stay = q_jump * float(d_ar[open_self_idx]) * (1.0 - P_R if h_t else 1.0)
-            q_new = P_R * float(al_t[jump_states].sum()) if h_t else 0.0
-            q_jump = (q_stay + q_new) * float(b_next[open_chime_st]) / c_n
-            if q_jump > 0.5:
+            # Track posterior mass in OPEN_CHIME / CLOSE_CHIME whose visit originated from a P_REANCHOR jump
+            qo, qc = q_jump
+            scale = 1.0 - n_t * P_R
+            jmass = P_R * float(al_t[jump_states].sum()) if h_t else 0.0
+            qo = (qo * float(d_ar[open_self_idx]) * scale + (jmass if h_t & REANCHOR_OPEN else 0.0)) * float(b_next[open_chime_st]) / c_n
+            qc = (qc * float(d_ar[close_self_idx]) * scale + (jmass if h_t & REANCHOR_CLOSE else 0.0)) * float(b_next[close_chime_st]) / c_n
+            if qo + qc > 0.5:
                 if not left_first_door:
                     r_trk.forget(1.0)
-                q_jump = 0.0
+                qo = qc = 0.0
+            q_jump = (qo, qc)
             p_door = float(al_n[door_states].sum())
             if not seen_door and p_door > 0.8:
                 seen_door = True
@@ -569,7 +622,7 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
         alpha[0] = a / c[0]
         seen_door = (not gate_chime) or (float(alpha[0, door_states].sum()) > 0.8)
         left_first_door = False
-        q_jump = 0.0
+        q_jump = (0.0, 0.0)
         if seen_door:
             r_tracker.update(rumble_x[0], alpha[0], door_only=door_only,
                              handled=bool(phone[0] == phone_state.HANDLED))
@@ -600,7 +653,7 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
                 if sd0:
                     r0.update(rumble_x[0], al0, door_only=door_only,
                               handled=bool(phone[0] == phone_state.HANDLED))
-                return r0, sd0, False, 0.0
+                return r0, sd0, False, (0.0, 0.0)
 
             def _init_snap_rumble(s_end):
                 r_s, sd, lfd, qj = snaps[s_end]
@@ -617,15 +670,22 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
         N = states.N
         Aq_csc = base["Aq_csc"]
         open_chime_st = states.idx(OPEN_CHIME)
+        close_chime_st = states.idx(CLOSE_CHIME)
         P_R = emissions.P_REANCHOR
         plain_buf = np.empty(N)
 
         def _step_plain(st, al_cur, state, lb_n, b_n):
             plain_buf.fill(0.0)
             _sparsetools.csr_matvec(N, N, Aq_csc.indptr, Aq_csc.indices, Aq_csc.data, al_cur, plain_buf)
-            if heard[st]:
-                plain_buf[:] *= 1.0 - P_R
-                plain_buf[open_chime_st] += P_R * float(al_cur.sum())
+            h_t = int(heard[st])
+            if h_t:
+                n_t = (1 if h_t & REANCHOR_OPEN else 0) + (1 if h_t & REANCHOR_CLOSE else 0)
+                plain_buf[:] *= 1.0 - n_t * P_R
+                mass = P_R * float(al_cur.sum())
+                if h_t & REANCHOR_OPEN:
+                    plain_buf[open_chime_st] += mass
+                if h_t & REANCHOR_CLOSE:
+                    plain_buf[close_chime_st] += mass
             a_n = plain_buf * b_n
             return a_n / a_n.sum(), None, b_n, None
 
@@ -651,10 +711,12 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
     Aq_indptr, Aq_indices, Aq_data = Aq_csc.indptr, Aq_csc.indices, Aq_csc.data
     re_to_u = base["re_to_u"]
     open_self_idx = base["open_self_idx"]
+    close_self_idx = base["close_self_idx"]
     N, N_ST, N_V = states.N, states.N_STOPPED, states.N_V
     V = states.V
     V2 = V * V
     open_chime_st = states.idx(OPEN_CHIME)
+    close_chime_st = states.idx(CLOSE_CHIME)
     d0, d1, d2 = emissions.DOOR_STATES
     jump_states = V > along.MAX_DV * states.DT
     _fast_i0 = int(np.searchsorted(states.V_MOVING, along.FAST_V))
@@ -701,10 +763,11 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
     settled_ar_u: list[np.ndarray | None] = [None] * max(T - 1, 0)
 
     def _step_one(t: int, al_t: np.ndarray, cal: along.Live | None, r_cur, seen_door: bool,
-                  left_first_door: bool, q_jump: float, lb_n_base: np.ndarray, b_n_in: np.ndarray,
+                  left_first_door: bool, q_jump: tuple[float, float], lb_n_base: np.ndarray, b_n_in: np.ndarray,
                   ar_hint_key: tuple[float, float] | None = None,
                   ar_hint_u: np.ndarray | None = None):
-        h_t = heard_list[t]
+        h_t = int(heard_list[t])
+        n_t = (1 if h_t & REANCHOR_OPEN else 0) + (1 if h_t & REANCHOR_CLOSE else 0)
         af_u = ar_obs = None
         r_off = math.nan
         lb_n, b_n = lb_n_base, b_n_in
@@ -740,7 +803,7 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
                 C3_a[t], turn_t, turn_list[t],
                 p_cur, phone_list[t - 1] if t > 0 else p_cur,
                 dq[t - 1] if t > 0 else None, open_ch_list[t], close_ch_list[t],
-                seen_door, v_t, p_mov, all_dv=h_t,
+                seen_door, v_t, p_mov, all_dv=bool(h_t),
             )
             locked = cal.locked
             cur_is_stop = cal.is_stop
@@ -761,8 +824,12 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
             plain_buf.fill(0.0)
             _sparsetools.csr_matvec(N, N, Aq_indptr, Aq_indices, d_base, al_t, plain_buf)
             if h_t:
-                plain_buf[:] *= 1.0 - P_R
-                plain_buf[open_chime_st] += P_R * float(al_t.sum())
+                plain_buf[:] *= 1.0 - n_t * P_R
+                mass = P_R * float(al_t.sum())
+                if h_t & REANCHOR_OPEN:
+                    plain_buf[open_chime_st] += mass
+                if h_t & REANCHOR_CLOSE:
+                    plain_buf[close_chime_st] += mass
             a_na = plain_buf * b_n
             s_na = float(a_na.sum())
             if s_na > 0.0:
@@ -778,32 +845,35 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
         plain_buf.fill(0.0)
         _sparsetools.csr_matvec(N, N, Aq_indptr, Aq_indices, d_full, al_t, plain_buf)
         if h_t:
-            plain_buf[:] *= 1.0 - P_R
-            if f_all is not None:
-                plain_buf[open_chime_st] += P_R * float(al_t @ f_all[re_to_u])
-            else:
-                plain_buf[open_chime_st] += P_R * float(al_t.sum())
+            plain_buf[:] *= 1.0 - n_t * P_R
+            mass = P_R * (float(al_t @ f_all[re_to_u]) if f_all is not None else float(al_t.sum()))
+            if h_t & REANCHOR_OPEN:
+                plain_buf[open_chime_st] += mass
+            if h_t & REANCHOR_CLOSE:
+                plain_buf[close_chime_st] += mass
 
         a_n = plain_buf * b_n
         c_n = float(a_n.sum())
         al_n = a_n / c_n
 
-        # Exact posterior mass in OPEN_CHIME whose current visit originated from a P_REANCHOR jump
-        # (handles multi-second re-anchors where P_REANCHOR seeds OPEN_CHIME on frame 1 and
-        # OPEN_CHIME -> OPEN_CHIME amplifies it to ~1 over frames 2-3).
-        q_stay = q_jump * float(d_full[open_self_idx]) * (1.0 - P_R if h_t else 1.0)
+        # Exact posterior mass in OPEN_CHIME / CLOSE_CHIME whose current visit originated from a
+        # P_REANCHOR jump (handles multi-second re-anchors).
+        qo, qc = q_jump
+        scale = 1.0 - n_t * P_R
         if h_t:
-            q_new = P_R * (float(al_t[jump_states] @ f_all[re_to_u][jump_states])
+            jmass = P_R * (float(al_t[jump_states] @ f_all[re_to_u][jump_states])
                            if f_all is not None else float(al_t[jump_states].sum()))
         else:
-            q_new = 0.0
-        q_jump = (q_stay + q_new) * float(b_n[open_chime_st]) / c_n
-        if q_jump > 0.5:
+            jmass = 0.0
+        qo = (qo * float(d_full[open_self_idx]) * scale + (jmass if h_t & REANCHOR_OPEN else 0.0)) * float(b_n[open_chime_st]) / c_n
+        qc = (qc * float(d_full[close_self_idx]) * scale + (jmass if h_t & REANCHOR_CLOSE else 0.0)) * float(b_n[close_chime_st]) / c_n
+        if qo + qc > 0.5:
             if cal is not None and cal.n_chime_stops <= 1:
                 cal.reset_for_boarding()
             if r_cur is not None and not left_first_door:
                 r_cur.forget(1.0)
-            q_jump = 0.0
+            qo = qc = 0.0
+        q_jump = (qo, qc)
 
         if al_no_acc is not None:
             cal.update_cruise(al_t, al_no_acc, b_n, turn_t, _FAST_MASK, V, N_ST, V2)
@@ -827,7 +897,7 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
     alpha[0] = a0 / c[0]
     seen_door = (not gate_chime) or ((float(alpha[0, d0]) + float(alpha[0, d1]) + float(alpha[0, d2])) > 0.8)
     left_first_door = False
-    q_jump = 0.0
+    q_jump = (0.0, 0.0)
     if r_trk is not None and seen_door:
         r_trk.update(rumble_list[0], alpha[0], handled=(phone_list[0] == phone_state.HANDLED))
 
@@ -849,7 +919,8 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
             r_before = None if r_trk is None else r_trk.copy()
             sd_before, lfd_before, qj_before = seen_door, left_first_door, q_jump
             # Run pre-emission transition once and share it with k=0 of _run_pending_std(t + WHEEL_LAG)
-            h_t = heard_list[t]
+            h_t = int(heard_list[t])
+            n_t = (1 if h_t & REANCHOR_OPEN else 0) + (1 if h_t & REANCHOR_CLOSE else 0)
             af_u = ar_obs = None
             r_off = math.nan
             lb_n_base, b_n_in = log_b_base[t + 1], b[t + 1]
@@ -885,7 +956,7 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
                     C3_a[t], turn_t, turn_list[t],
                     p_cur, phone_list[t - 1] if t > 0 else p_cur,
                     dq[t - 1] if t > 0 else None, open_ch_list[t], close_ch_list[t],
-                    seen_door, v_t, p_mov, all_dv=h_t,
+                    seen_door, v_t, p_mov, all_dv=bool(h_t),
                 )
                 locked = cal.locked
                 cur_stp = cal.is_stop
@@ -906,8 +977,12 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
                 plain_buf.fill(0.0)
                 _sparsetools.csr_matvec(N, N, Aq_indptr, Aq_indices, d_base, al_t, plain_buf)
                 if h_t:
-                    plain_buf[:] *= 1.0 - P_R
-                    plain_buf[open_chime_st] += P_R * float(al_t.sum())
+                    plain_buf[:] *= 1.0 - n_t * P_R
+                    mass = P_R * float(al_t.sum())
+                    if h_t & REANCHOR_OPEN:
+                        plain_buf[open_chime_st] += mass
+                    if h_t & REANCHOR_CLOSE:
+                        plain_buf[close_chime_st] += mass
                 pred_na = plain_buf.copy()
                 a_na = pred_na * b_n
                 s_na = float(a_na.sum())
@@ -922,31 +997,39 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
             plain_buf.fill(0.0)
             _sparsetools.csr_matvec(N, N, Aq_indptr, Aq_indices, d_full, al_t, plain_buf)
             if h_t:
-                plain_buf[:] *= 1.0 - P_R
-                if f_all is not None:
-                    plain_buf[open_chime_st] += P_R * float(al_t @ f_all[re_to_u])
-                else:
-                    plain_buf[open_chime_st] += P_R * float(al_t.sum())
+                plain_buf[:] *= 1.0 - n_t * P_R
+                mass = P_R * (float(al_t @ f_all[re_to_u]) if f_all is not None else float(al_t.sum()))
+                if h_t & REANCHOR_OPEN:
+                    plain_buf[open_chime_st] += mass
+                if h_t & REANCHOR_CLOSE:
+                    plain_buf[close_chime_st] += mass
             pred_full = plain_buf.copy()
-            d_open_self = float(d_full[open_self_idx]) * (1.0 - P_R if h_t else 1.0)
+            scale = 1.0 - n_t * P_R
+            d_open_self = float(d_full[open_self_idx]) * scale
+            d_close_self = float(d_full[close_self_idx]) * scale
             if h_t:
-                q_new_t = P_R * (float(al_t[jump_states] @ f_all[re_to_u][jump_states])
-                                 if f_all is not None else float(al_t[jump_states].sum()))
+                jmass = P_R * (float(al_t[jump_states] @ f_all[re_to_u][jump_states])
+                               if f_all is not None else float(al_t[jump_states].sum()))
+                qo_new = jmass if h_t & REANCHOR_OPEN else 0.0
+                qc_new = jmass if h_t & REANCHOR_CLOSE else 0.0
             else:
-                q_new_t = 0.0
+                qo_new = qc_new = 0.0
             k0_cache[t] = (pred_full, pred_na, cal_mid, r_before, sd_before, lfd_before, qj_before,
-                           d_open_self, q_new_t, f_all, af_u, r_emit_ll, yc, cur_stp)
+                           d_open_self, d_close_self, qo_new, qc_new, f_all, af_u, r_emit_ll, yc, cur_stp)
 
             a_n = pred_full * b_n
             c_n = float(a_n.sum())
             al_n = a_n / c_n
-            q_jump = (qj_before * d_open_self + q_new_t) * float(b_n[open_chime_st]) / c_n
-            if q_jump > 0.5:
+            qo_b, qc_b = qj_before
+            qo = (qo_b * d_open_self + qo_new) * float(b_n[open_chime_st]) / c_n
+            qc = (qc_b * d_close_self + qc_new) * float(b_n[close_chime_st]) / c_n
+            if qo + qc > 0.5:
                 if cal is not None and cal.n_chime_stops <= 1:
                     cal.reset_for_boarding()
                 if r_trk is not None and not left_first_door:
                     r_trk.forget(1.0)
-                q_jump = 0.0
+                qo = qc = 0.0
+            q_jump = (qo, qc)
             if al_no_acc is not None:
                 cal.update_cruise(al_t, al_no_acc, b_n, turn_t, _FAST_MASK, V, N_ST, V2)
             p_door = float(al_n[d0]) + float(al_n[d1]) + float(al_n[d2])
@@ -1016,7 +1099,7 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
             r0 = emissions.RumbleLive(q_rmb) if use_rumble else None
             sd_p = (not gate_chime) or ((float(al_cur[d0]) + float(al_cur[d1]) + float(al_cur[d2])) > 0.8)
             lfd_p = False
-            qj_p = 0.0
+            qj_p = (0.0, 0.0)
             if r0 is not None and sd_p:
                 r0.update(rumble_list[0], al_cur, handled=(phone_list[0] == phone_state.HANDLED))
             cal_c = None
@@ -1026,7 +1109,7 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
         else:
             # Fast k=0: reuse pre-emission transition cached by the settled pass at s_end
             (pred_full, pred_na, cal_mid, r_before, sd_p, lfd_p, qj_p,
-             d_open_self, q_new_t, f_all0, af_u0, r_emit_ll, yc0, cur_stp0) = k0_cache[s_end]
+             d_open_self, d_close_self, qo_new, qc_new, f_all0, af_u0, r_emit_ll, yc0, cur_stp0) = k0_cache[s_end]
             cal_c = None if cal_mid is None else cal_mid.copy()
             r0 = None if r_before is None else r_before.copy()
             if r_emit_ll is not None:
@@ -1037,13 +1120,16 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
             a_n0 = pred_full * b_out0
             c_n0 = float(a_n0.sum())
             al_cur = a_n0 / c_n0
-            qj_p = (qj_p * d_open_self + q_new_t) * float(b_out0[open_chime_st]) / c_n0
-            if qj_p > 0.5:
+            qo_p, qc_p = qj_p
+            qo_p = (qo_p * d_open_self + qo_new) * float(b_out0[open_chime_st]) / c_n0
+            qc_p = (qc_p * d_close_self + qc_new) * float(b_out0[close_chime_st]) / c_n0
+            if qo_p + qc_p > 0.5:
                 if cal_c is not None and cal_c.n_chime_stops <= 1:
                     cal_c.reset_for_boarding()
                 if r0 is not None and not lfd_p:
                     r0.forget(1.0)
-                qj_p = 0.0
+                qo_p = qc_p = 0.0
+            qj_p = (qo_p, qc_p)
             if pred_na is not None:
                 a_na0 = pred_na * b_out0
                 s_na0 = float(a_na0.sum())
@@ -1094,7 +1180,7 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
 
         def _bwd(y, k):
             st = t_start + k - 1
-            return _bwd_one_fast(base, bool(heard_smooth[st]), f_p[k], ar_u_p[k], ar_bwd_inv, y, d_buf, t_buf)
+            return _bwd_one_fast(base, int(heard_smooth[st]), f_p[k], ar_u_p[k], ar_bwd_inv, y, d_buf, t_buf)
 
         pw = PendingWindow(s_end=s_end, alpha=al_p, b=b_p, bwd=_bwd,
                            u_frame=uf_p, yaw_cross=yc_p, step_start=step_start)
@@ -1240,11 +1326,14 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
             buf.fill(0.0)
             _sparsetools.csr_matvec(N, N, Aq_indptr, Aq_indices, d_st, al_out[st], buf)
             if hs_list[st]:
-                buf *= 1.0 - P_R
-                if ok_step_list[st]:
-                    buf[open_chime_st] += P_R * float(al_out[st] @ fac_p[st][re_to_u])
-                else:
-                    buf[open_chime_st] += P_R * float(al_out[st].sum())
+                h_s = int(hs_list[st])
+                n_s = (1 if h_s & REANCHOR_OPEN else 0) + (1 if h_s & REANCHOR_CLOSE else 0)
+                buf *= 1.0 - n_s * P_R
+                mass = P_R * (float(al_out[st] @ fac_p[st][re_to_u]) if ok_step_list[st] else float(al_out[st].sum()))
+                if h_s & REANCHOR_OPEN:
+                    buf[open_chime_st] += mass
+                if h_s & REANCHOR_CLOSE:
+                    buf[close_chime_st] += mass
             an = buf * b_all_p[st + 1]
             al_out[st + 1] = an / float(an.sum())
 
