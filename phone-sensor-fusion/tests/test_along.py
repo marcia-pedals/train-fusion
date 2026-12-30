@@ -337,8 +337,8 @@ def test_live_rotates_heading_through_resting_curve():
 
 def test_live_all_dv_false_matches_full_grid():
     rng = np.random.default_rng(10)
-    grid = np.r_[np.arange(-10.0, -1.5, 0.5), np.round(np.arange(-1.5, 1.51, 0.25), 2)]
-    real = np.abs(grid) <= along.MAX_DV
+    grid = np.r_[np.arange(-10.0, -2.5, 0.5), np.round(np.arange(-2.5, 1.51, 0.25), 2)]
+    real = (grid >= -along.MAX_BRAKE_DV) & (grid <= along.MAX_DV)
     acc = np.c_[rng.normal(0, 0.25, (41, 2)), -np.ones(41)]
     z3 = np.zeros((3, 3))
     a = along.Live(grid, acc[0], (0.05, 1.0))
@@ -602,3 +602,26 @@ def test_still_hold_mask_gates_and_smooth_along_removes_hold_drift():
                                         v_2, np.full(N, 0.2), np.zeros(N), still_hold=hold_2)
     assert np.abs(a_no[120:280]).mean() > 0.15
     assert np.abs(a_yes[120:280]).mean() < 0.02
+
+
+def test_live_scores_emergency_braking_asymmetric_range():
+    """Live.real_idx admits emergency braking down to -MAX_BRAKE_DV while keeping positive
+    steps capped at +MAX_DV, so a -2.0 m/s^2 brake peaks at dv = -2.0 instead of flat-lining."""
+    grid = np.round(np.arange(-3.0, 2.51, 0.25), 2)
+    g0 = np.array([0.0, 0.0, -1.0])
+    live = along.Live(grid, g0, (0.05, 1.0))
+    assert grid[live.real_idx].min() == -along.MAX_BRAKE_DV
+    assert grid[live.real_idx].max() == along.MAX_DV
+
+    # Lock heading along e1 and apply a -2.0 m/s^2 emergency brake
+    live.seen_first_stop = True
+    live.g_pinned = True
+    live.P = 0.03 ** 2
+    live.u_nem = np.array([1.0, 0.0])
+    live.s_score = 3.0
+    e1 = np.array([live._e1x, live._e1y, live._e1z])
+    acc_ebrake = g0 - (-2.0 / along.G) * e1
+    fac, _ = live.step(10, acc_ebrake, acc_ebrake, np.zeros((3, 3)), 0.01, 0.0, 0, 0,
+                       None, False, False, True, 20.0, 1.0, all_dv=False)
+    assert grid[int(np.argmax(fac))] == -2.0
+    assert fac[grid == -2.0][0] > 100.0 * fac[grid == 0.0][0]

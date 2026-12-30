@@ -32,7 +32,13 @@ CHIME_EDGES = [0.15, 0.7]  # measurement (fraction of the second) -> 3 categorie
 # outside a chime, and we'd rather believe that than the 1/N a count of one would claim
 CHIME_PSEUDO = 0.05
 LEVEL_V_KNOTS = np.array([0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0])  # m/s
-DYN_MAX_STEP = 6  # speed change per frame in units of DV: +-1.5 m/s^2
+DYN_MAX_STEP = 6  # normal speed change per frame in units of DV: +-1.5 m/s^2
+# Emergency-braking tail on p_step[BRAKING]: normal service braking rarely exceeds -1.25 m/s^2,
+# so without a small asymmetric tail down to -2.50 m/s^2 an emergency brake hits the flat
+# ACCEL_OUTLIER floor and the filter coasts through at line speed.
+DYN_EBRAKE_MAX_STEP = 10   # -2.50 m/s^2 (positive steps stay capped at +DYN_MAX_STEP)
+DYN_EBRAKE_TAIL_P0 = 3e-4  # probability floor at -DYN_MAX_STEP (-1.50 m/s^2)
+DYN_EBRAKE_TAIL_DECAY = 0.5  # geometric decay per DV step from -1.50 down to -2.50 m/s^2
 # regimes: the labelled speed change over 2 * REGIME_HALF + 1 s against +-A_COAST. Traction
 # never gives less than ~0.35 m/s^2 and braking rarely less than ~0.2; coasting (line speed,
 # drag) stays within ~0.1
@@ -382,16 +388,27 @@ def fit_dynamics(labels: list[FrameLabels]) -> dict:
     step labelled by regime_labels()."""
     grid = np.r_[0.0, states.V_MOVING]
     step_obs, switch_obs = dynamics_observations(labels)
+    M, M_out = DYN_MAX_STEP, DYN_EBRAKE_MAX_STEP
+    shift = M_out - M
     p_step, p_regime, h_step, h_regime, n = [], [], [], [], []
     for r in range(states.N_R):
         so, wo = step_obs[r], switch_obs[r]
         ps, hs = centred_steps(so, grid)
+        ps_pad = np.zeros((len(grid), 2 * M_out + 1))
+        ps_pad[:, shift:shift + 2 * M + 1] = ps
+        if r == states.BRAKING:
+            for k, step in enumerate(range(-M, -M_out - 1, -1)):
+                ps_pad[1:, M_out + step] = np.maximum(
+                    ps_pad[1:, M_out + step],
+                    DYN_EBRAKE_TAIL_P0 * (DYN_EBRAKE_TAIL_DECAY ** k),
+                )
+            ps_pad /= ps_pad.sum(axis=1, keepdims=True)
         pr, hr = _switch_table(wo[:, 0], wo[:, 1].astype(int), grid)
-        p_step.append(ps.round(7).tolist()); p_regime.append(pr.round(7).tolist())
+        p_step.append(ps_pad.round(7).tolist()); p_regime.append(pr.round(7).tolist())
         h_step.append(hs.tolist()); h_regime.append(hr.tolist())
         n.append({"steps": len(so), "switches": int((wo[:, 1] != r).sum()), "of": len(wo)})
     launches = np.array([np.sum((so[:, 0] == 0) & (so[:, 1] > 0)) for so in step_obs]) + 0.5
-    return {"max_step": DYN_MAX_STEP, "a_coast": A_COAST, "p_step": p_step, "p_regime": p_regime,
+    return {"max_step": M_out, "a_coast": A_COAST, "p_step": p_step, "p_regime": p_regime,
             "p_launch": (launches / launches.sum()).round(5).tolist(),
             "bandwidth": {"step": h_step, "regime": h_regime}, "n": n}
 
