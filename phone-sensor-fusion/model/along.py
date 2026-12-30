@@ -58,8 +58,10 @@ ZERO_WALK_PER_RAD = 0.05
 ZERO_SD_PER_RAD_S = 1.0
 ZERO_START_SD = 2.0  # m/s^2: initial gravity uncertainty before a calm stop pins it
 
-# Speed changes beyond this (m/s^2) are re-anchor jumps, not train acceleration.
+# Normal speed changes stay within +-MAX_DV (m/s^2); emergency braking reaches -MAX_BRAKE_DV.
+# Larger speed changes are re-anchor jumps, not train acceleration.
 MAX_DV = 1.5
+MAX_BRAKE_DV = 2.5
 
 # Turning threshold (rad/s) below which the phone is resting or calmly held (not handled).
 CALM_TURNING = 0.25
@@ -271,7 +273,7 @@ class Live:
 
     def __init__(self, dv: np.ndarray, first_acc: np.ndarray, outlier: tuple[float, float]):
         self.dv = np.asarray(dv, float)
-        self.real_idx = np.flatnonzero(np.abs(self.dv) <= MAX_DV)
+        self.real_idx = np.flatnonzero((self.dv >= -MAX_BRAKE_DV) & (self.dv <= MAX_DV))
         self._dv_real = self.dv[self.real_idx]
         self._dv2 = self.dv * self.dv
         self._dv_real2 = self._dv_real * self._dv_real

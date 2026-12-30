@@ -932,3 +932,31 @@ def test_sway_emission_uses_resting_and_held_curves_and_skips_handled():
     assert np.all(lb[4:] == 0.0)
     # Missing sway_cov_live emits zero
     assert np.all(emissions.log_emissions(p, {}, phone, use=("sway",)) == 0.0)
+
+
+def test_fit_dynamics_adds_asymmetric_ebrake_tail():
+    """fit_dynamics extends p_step to +-DYN_EBRAKE_MAX_STEP with a decaying floor only on
+    negative braking steps (-DYN_MAX_STEP .. -DYN_EBRAKE_MAX_STEP) at moving speeds."""
+    from labels.frames import FrameLabels
+    from model import fit
+    # Minimal synthetic speed profile with accel, cruise, and braking segments
+    v = np.r_[np.zeros(5), np.linspace(0, 20, 30), np.full(30, 20.0), np.linspace(20, 0, 30), np.zeros(5)]
+    lab = FrameLabels(
+        v=v, confident=np.ones(len(v), bool), mode=np.where(v > 0, 0, 1),
+        on_train=np.ones(len(v), int), phone=np.zeros(len(v), int),
+        leg=np.full(len(v), ""), source=np.full(len(v), "accel"),
+    )
+    d = fit.fit_dynamics([lab])
+    M, M_out = fit.DYN_MAX_STEP, fit.DYN_EBRAKE_MAX_STEP
+    assert d["max_step"] == M_out
+    ps = np.asarray(d["p_step"])
+    assert ps.shape == (states.N_R, states.N_V + 1, 2 * M_out + 1)
+    assert np.allclose(ps.sum(axis=2), 1.0, atol=1e-5)
+    # Braking moving speeds have strictly positive decaying tail from -M down to -M_out
+    tail = ps[states.BRAKING, 1:, :M_out - M + 1]  # steps -M_out .. -M
+    assert (tail > 0).all()
+    assert (np.diff(tail, axis=1) >= -1e-7).all()  # non-decreasing from -M_out up to -M
+    # Positive steps > +M stay exact 0 for all regimes, and negative steps < -M stay 0 for coasting/accel
+    assert np.all(ps[:, :, M_out + M + 1:] == 0.0)
+    assert np.all(ps[states.COASTING, :, :M_out - M] == 0.0)
+    assert np.all(ps[states.ACCEL, :, :M_out - M] == 0.0)
