@@ -40,6 +40,8 @@ import math
 
 import numpy as np
 
+from features import frames as feat_frames
+
 G = 9.80665
 
 # sd (m/s^2) of a second's reading about the train's acceleration: ACCEL_SD with the phone
@@ -63,6 +65,14 @@ MAX_DV = 1.5
 CALM_TURNING = 0.25
 # Door-chime presence threshold for a 2-second confirmed chime cluster.
 CHIME_STRONG = 0.4
+
+# Non-circular mid-leg hold anchor for `smooth_along`: anchors gravity/drift only on long
+# calm non-chime stands corroborated by low high-pass 0.5-1.5 Hz carbody sway (blind to DC tilt).
+HOLD_ANCHOR_SD = 0.08          # m/s^2: softer than a door-chime stop (0.03)
+HOLD_ANCHOR_MIN_S = 15         # s: minimum contiguous qualifying stand
+HOLD_ANCHOR_TRIM_S = 5         # s: trim both ends so braking/launch transitions stay free
+HOLD_SWAY_MAX_DB_REST = -34.0  # dB of (m/s^2)^2 for resting phone (still ~-51, 1.5 m/s ~-32)
+HOLD_SWAY_MAX_DB_HELD = -28.0  # dB of (m/s^2)^2 for held phone (still ~-29, moving ~-25..-16)
 # Speed threshold (m/s) for the peak-confirmed fast-cruise gravity check (`update_cruise`).
 FAST_V = 12.0
 
@@ -925,10 +935,37 @@ def fill_heading_3d(u3: np.ndarray, phone: np.ndarray, dq: np.ndarray) -> np.nda
     return out
 
 
+def still_hold_mask(is_stop: np.ndarray, p_stopped: np.ndarray, v: np.ndarray, v_sd: np.ndarray,
+                    sway_cov: np.ndarray, phone: np.ndarray, turning_1s: np.ndarray,
+                    ok: np.ndarray | None = None) -> np.ndarray:
+    """[L] bool mask of long calm non-chime stands (`p_stopped > 0.9`, `v < 0.25`, low
+    high-pass sway) that are safe to anchor gravity/drift on in `smooth_along`.
+
+    Requiring low 0.5-1.5 Hz high-pass sway (independent of DC gravity), calm turning,
+    non-handled phone, and continuous duration >= `HOLD_ANCHOR_MIN_S` trimmed by
+    `HOLD_ANCHOR_TRIM_S` on both ends prevents circular anchoring during sustained
+    acceleration (even if a missed door-close chime traps the filter in `OPEN`).
+    """
+    L = len(is_stop)
+    ok_l = np.ones(L, bool) if ok is None else ok
+    sw = feat_frames.sway_db(sway_cov[:L])
+    sway_ok = sw <= np.where(phone[:L] == 0, HOLD_SWAY_MAX_DB_REST, HOLD_SWAY_MAX_DB_HELD)
+    cand = ((~is_stop) & (p_stopped > 0.9) & (v < 0.25) & (v_sd < 0.5)
+            & sway_ok & (phone[:L] != 2) & (turning_1s < CALM_TURNING) & ok_l)
+    out = np.zeros(L, bool)
+    if cand.any():
+        edges = np.flatnonzero(np.diff(np.r_[False, cand, False].astype(int)))
+        for a, b in zip(edges[::2], edges[1::2]):
+            if (b - a) >= HOLD_ANCHOR_MIN_S:
+                out[a + HOLD_ANCHOR_TRIM_S:b - HOLD_ANCHOR_TRIM_S] = True
+    return out
+
+
 def smooth_along(acc: np.ndarray, turning_1s: np.ndarray, turning: np.ndarray,
                  turn: np.ndarray, is_stop: np.ndarray, u3: np.ndarray,
                  v: np.ndarray, v_sd: np.ndarray, p_mov: np.ndarray,
                  ok: np.ndarray | None = None, *,
+                 still_hold: np.ndarray | None = None,
                  sign_threshold: float = 0.0
                  ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """One-pass gravity + residual-drift + lateral-zero smoother shared by causal stop-time
@@ -943,17 +980,21 @@ def smooth_along(acc: np.ndarray, turning_1s: np.ndarray, turning: np.ndarray,
       u3          [M, 3] filled unit heading vectors in gyro frame
       v, v_sd, p_mov [L] speed mean, speed sd, and P(v >= 3 m/s)
       ok          optional [L] bool live_ok mask (default all True)
+      still_hold  optional [L] bool verified non-chime hold mask (`still_hold_mask()`)
 
     Returns `(a_smooth [M], sd_smooth [M], u3_signed [M, 3], lat_a [M])`.
     """
     L = len(acc)
     M = len(u3)
     ok_l = np.ones(L, bool) if ok is None else ok
+    hold_l = np.zeros(L, bool) if still_hold is None else np.asarray(still_hold, bool)
     calm_stp = is_stop & (turning_1s < CALM_TURNING) & ok_l
     if calm_stp.sum() < 2:
         r_g = np.where(is_stop & ok_l, (0.07 / G) ** 2 + (ZERO_SD_PER_RAD_S * turning_1s / G) ** 2, 1e6)
     else:
         r_g = np.where(calm_stp, (0.03 / G) ** 2 + (0.2 * turning_1s / G) ** 2, 1e6)
+    if hold_l.any():
+        r_g = np.where(hold_l, np.minimum(r_g, (HOLD_ANCHOR_SD / G) ** 2 + (0.2 * turning_1s / G) ** 2), r_g)
     turn_l = turn if len(turn) == L else np.r_[turn, 0.0]
     q_g = (ZERO_WALK / G) ** 2 + (ZERO_WALK_PER_RAD * turn_l / G) ** 2
     g_sm = np.stack([smooth_walk(acc[:, k], r_g, q_g) for k in range(3)], axis=1)
@@ -964,14 +1005,14 @@ def smooth_along(acc: np.ndarray, turning_1s: np.ndarray, turning: np.ndarray,
         dv = np.r_[np.diff(v), 0.0]
         p_mov_cur, p_mov_nxt = p_mov, np.r_[p_mov[1:], 0.0]
         sd_cur, sd_nxt = v_sd, np.r_[v_sd[1:], 99.0]
-        stp_step, calm_step, ok_step = is_stop, calm_stp, ok_l
+        stp_step, calm_step, hold_step, ok_step = is_stop, calm_stp, hold_l, ok_l
     else:
         acc_mid = (acc[:-1] + acc[1:]) * 0.5
         g_step = g_sm[:-1]
         dv = np.diff(v)
         p_mov_cur, p_mov_nxt = p_mov[:-1], p_mov[1:]
         sd_cur, sd_nxt = v_sd[:-1], v_sd[1:]
-        stp_step, calm_step, ok_step = is_stop[:-1], calm_stp[:-1], ok_l[:-1]
+        stp_step, calm_step, hold_step, ok_step = is_stop[:-1], calm_stp[:-1], hold_l[:-1], ok_l[:-1]
 
     u3_out = u3.copy()
     a_raw = -((acc_mid - g_step) * G * u3_out).sum(axis=1)
@@ -985,9 +1026,10 @@ def smooth_along(acc: np.ndarray, turning_1s: np.ndarray, turning: np.ndarray,
                & (np.abs(dv) <= MAX_DV) & (~stp_step) & (turning < CALM_TURNING) & ok_step)
     if M == L:
         fast_ok[-1] = False
-    y_res = np.where(calm_step, 0.0, np.where(fast_ok, a_raw - dv, 0.0))
+    y_res = np.where(calm_step | hold_step, 0.0, np.where(fast_ok, a_raw - dv, 0.0))
     r_res = np.where(calm_step, 0.03 ** 2,
-                     np.where(fast_ok, 0.25 ** 2 + (ZERO_SD_PER_RAD_S * turning) ** 2, 1e6))
+                     np.where(hold_step, HOLD_ANCHOR_SD ** 2,
+                              np.where(fast_ok, 0.25 ** 2 + (ZERO_SD_PER_RAD_S * turning) ** 2, 1e6)))
     q_res = ZERO_WALK ** 2 + (ZERO_WALK_PER_RAD * turn) ** 2
     b_res = smooth_walk(y_res, r_res, q_res)
     a_sm = a_raw - b_res
@@ -996,6 +1038,6 @@ def smooth_along(acc: np.ndarray, turning_1s: np.ndarray, turning: np.ndarray,
     up_v = g_step / np.maximum(np.linalg.norm(g_step, axis=1, keepdims=True), 1e-9)
     c3 = np.cross(up_v, u3_out)
     lat_raw = ((acc_mid - g_step) * G * c3).sum(axis=1)
-    r_lat = np.where(calm_step, 0.03 ** 2, 0.25 ** 2 + (ZERO_SD_PER_RAD_S * turning) ** 2)
+    r_lat = np.where(calm_step | hold_step, 0.03 ** 2, 0.25 ** 2 + (ZERO_SD_PER_RAD_S * turning) ** 2)
     lat_a = lat_raw - smooth_walk(lat_raw, r_lat, q_res)
     return a_sm, sd_sm, u3_out, lat_a

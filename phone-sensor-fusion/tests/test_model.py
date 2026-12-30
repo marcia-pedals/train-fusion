@@ -892,3 +892,43 @@ def test_assign_folds_groups_overlapping_rides_and_stratifies(monkeypatch):
     # LOO fallback
     assert pipeline.assign_folds(ids, labels, 0) == [[r] for r in ids]
     assert pipeline.assign_folds(ids, labels, 20) == [[r] for r in ids]
+
+
+def test_sway_emission_uses_resting_and_held_curves_and_skips_handled():
+    """sway_db emits separate resting/held speed-level likelihoods, zero when handled,
+    and zero when sway_cov_live is absent."""
+    from features import frames as feat_frames
+
+    T = 6
+    # Frames: 0,1 resting (still vs moving); 2,3 held (still vs moving); 4,5 handled
+    phone = np.array([0, 0, 1, 1, 2, 2], dtype=int)
+    db = np.array([-51.0, -18.0, -30.0, -16.0, -51.0, -16.0])
+    tr = 10.0 ** (db / 10.0)
+    cov = np.zeros((T, 3, 3), dtype=np.float32)
+    cov[:, 0, 0] = cov[:, 1, 1] = cov[:, 2, 2] = tr / 3.0
+    assert np.allclose(feat_frames.sway_db(cov), db, atol=1e-4)
+
+    knots = [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0]
+    p = {
+        "level": {
+            "rumble": None,
+            "vib": None,
+            "sway": {"knots": knots, "mean": [-51.0, -31.0, -29.0, -24.0, -20.0, -18.0, -17.5, -17.5, -17.5],
+                     "sd": 5.0, "weight": 0.12},
+            "sway_held": {"knots": knots, "mean": [-30.0, -25.0, -24.0, -21.0, -18.0, -16.5, -16.0, -16.0, -16.0],
+                          "sd": 5.0, "weight": 0.24},
+        }
+    }
+    lb = emissions.log_emissions(p, {"sway_cov_live": cov}, phone, use=("sway",))
+    # Resting still (-51 dB) prefers standing over fast moving; resting moving (-18 dB) prefers fast moving
+    fast = states.V >= 20.0
+    still = states.V == 0.0
+    assert lb[0, still].mean() > lb[0, fast].mean() + 0.5
+    assert lb[1, fast].mean() > lb[1, still].mean() + 0.5
+    # Held still (-30 dB) prefers standing over fast moving; held moving (-16 dB) prefers fast moving
+    assert lb[2, still].mean() > lb[2, fast].mean() + 0.5
+    assert lb[3, fast].mean() > lb[3, still].mean() + 0.5
+    # Handled frames get zero sway log-likelihood
+    assert np.all(lb[4:] == 0.0)
+    # Missing sway_cov_live emits zero
+    assert np.all(emissions.log_emissions(p, {}, phone, use=("sway",)) == 0.0)

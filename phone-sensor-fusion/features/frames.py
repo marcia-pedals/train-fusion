@@ -334,6 +334,13 @@ def sway_cov(a_frame: np.ndarray, T: int) -> np.ndarray:
     return (np.einsum("tki,tkj->tij", a_s, a_s) / IMU_FS).astype(np.float32)
 
 
+def sway_db(cov: np.ndarray) -> np.ndarray:
+    """[T] total 0.5-1.5 Hz acceleration power in dB of (m/s^2)^2 from `sway_cov_*`."""
+    c = np.asarray(cov, dtype=np.float64)
+    tr = np.maximum(c[:, 0, 0] + c[:, 1, 1] + c[:, 2, 2], 1e-12)
+    return (10.0 * np.log10(tr)).astype(np.float32)
+
+
 def _gyro_frame_all(a: np.ndarray, rate: np.ndarray, T: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     n = min(len(a), len(rate))
     q = integrate_gyro(rate[:n], IMU_FS)
