@@ -45,7 +45,7 @@ export type GroupKey = keyof typeof GROUPS;
 /** Track sets to switch to in one click: the tracks they show (null: all). */
 export const PRESETS: {name: string; on: string[] | null}[] = [
   {name: "All", on: null},
-  {name: "Speed", on: ["labels", "comb-tone", "comb-wheel", "rumble", "rumble-ar", "rumble-offset", "vib", "speed-smooth"]},
+  {name: "Speed", on: ["labels", "comb-tone", "comb-wheel", "rumble", "rumble-ar", "rumble-offset", "vib", "sway", "speed-smooth"]},
   {name: "Stops", on: ["audio", "labels", "mode-label", "mode-filt", "mode-smooth", "mode-path"]},
 ];
 
@@ -408,6 +408,9 @@ export function useTracks(ride: Ride, tiles: RideTiles,
         ? [rumbleOffsetTrack(meta.levels.rumble.offset_live, meta.levels.rumble.offset)] : []),
       ...(meta.levels.vib ? [levelTrack("vib", "Vibration 2–10 Hz", "Vib", meta.levels.vib.x,
         (i) => (s.phone[i] === 0 ? meta.levels.vib!.curve : null))] : []),
+      ...(meta.levels.sway ? [levelTrack("sway", "Sway 0.5–1.5 Hz", "Sway", meta.levels.sway.x,
+        (i) => (s.phone[i] === 0 ? meta.levels.sway!.curve
+          : s.phone[i] === 1 ? (meta.levels.sway!.curve_held ?? null) : null))] : []),
       {key: "speed-filt", name: "Speed belief, filtered", short: "Filt", group: "belief", height: 120,
         value: (i) => <Interval mean={s.v_filt[i]} lo={s.v_filt_lo[i]} hi={s.v_filt_hi[i]} />,
         draw: (ctx, w, h, view) => { drawTiles(ctx, w, h, view, tiles.speedFilt, beliefBins); beliefAxis(ctx, w, h); }},

@@ -103,7 +103,7 @@ def variants(ablate: bool) -> dict[str, tuple]:
         for m in emissions.ALL:
             if m != "chime":
                 out[f"without {m}"] = tuple(x for x in emissions.ALL if x != m)
-        for m in ("tone", "accel", "wheel", "rumble", "vib"):
+        for m in ("tone", "accel", "wheel", "rumble", "vib", "sway"):
             out[f"chime + {m} only"] = ("chime", m)
         out["chime only"] = ("chime",)
     return out

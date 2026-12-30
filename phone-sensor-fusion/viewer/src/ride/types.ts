@@ -50,6 +50,7 @@ export interface RideMeta {
   levels: {
     rumble: {x: (number | null)[]; curve: LevelCurve | null; offset?: number | null; offset_live?: (number | null)[]};
     vib?: {x: (number | null)[]; curve: LevelCurve | null};
+    sway?: {x: (number | null)[]; curve: LevelCurve | null; curve_held?: LevelCurve | null};
   };
   phone_states: string[];  // resting, held, handled
   mode_names: string[];

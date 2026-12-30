@@ -425,7 +425,7 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
     ar_phi = float(q_rmb.get("ar_phi", 0.0)) if use_rumble else 0.0
     use_ar_rumble = use_rumble and ar_phi > 0.0
     base_use = tuple(m for m in use if m != "rumble")
-    has_speed_base = any(m in base_use for m in ("tone", "wheel", "vib"))
+    has_speed_base = any(m in base_use for m in ("tone", "wheel", "vib", "sway"))
     log_b_base = emissions.log_emissions(p, f, phone, base_use, parts=parts)
     base = _prep_transitions(p)
     dv_u = base["dv_u"]
@@ -1239,6 +1239,7 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
         v_p = np.empty(L_all)
         sd_p = np.empty(L_all)
         pmov_p = np.empty(L_all)
+        pstop_p = np.empty(L_all)
         if has_wheel and pw_tail is not None:
             n_set = max(0, pw_tail.s_end + 1)
             if n_set > 0:
@@ -1246,20 +1247,27 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
                 v_p[:n_set] = al_s @ V
                 sd_p[:n_set] = np.sqrt(np.maximum(al_s @ V2 - v_p[:n_set] ** 2, 0.0))
                 pmov_p[:n_set] = al_s[:, _MOV_MASK].sum(axis=1)
+                pstop_p[:n_set] = al_s[:, :states.N_STOPPED].sum(axis=1)
             al_t_p = pw_tail.alpha
             v_p[n_set:] = al_t_p @ V
             sd_p[n_set:] = np.sqrt(np.maximum(al_t_p @ V2 - v_p[n_set:] ** 2, 0.0))
             pmov_p[n_set:] = al_t_p[:, _MOV_MASK].sum(axis=1)
+            pstop_p[n_set:] = al_t_p[:, :states.N_STOPPED].sum(axis=1)
         else:
             al_s = alpha[:L_all]
             v_p[:] = al_s @ V
             sd_p[:] = np.sqrt(np.maximum(al_s @ V2 - v_p ** 2, 0.0))
             pmov_p[:] = al_s[:, _MOV_MASK].sum(axis=1)
+            pstop_p[:] = al_s[:, :states.N_STOPPED].sum(axis=1)
 
         ok_p = ok[:L_all]
+        still_p = (along.still_hold_mask(
+            stp_p, pstop_p, v_p, sd_p, C3_a[:L_all], phone[:L_all], turning_1s[:L_all], ok=ok_p,
+        ) if "sway_cov_live" in f else None)
         a_sm_p, sd_sm_p, u3_signed, lat_a_p = along.smooth_along(
             acc[:L_all], turning_1s[:L_all], turning[:t1], turn[:t1], stp_p, u3_fill,
             v_p, sd_p, pmov_p, ok=ok_p,
+            still_hold=still_p,
             sign_threshold=0.0 if not has_signed else -2.0,
         )
         fac_p = emissions.accel_factor(a_sm_p[:, None], sd_sm_p[:, None], dv_u[None, :])
@@ -1417,9 +1425,13 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
         u3_off = along.fill_heading_3d(u3_off, phone, dq_off)
         sd_f = np.sqrt(np.maximum(alpha @ V2 - v_f ** 2, 0.0))
         p_mov_s = alpha[:, _MOV_MASK].sum(axis=1)
+        still_off = (along.still_hold_mask(
+            is_stop_off, alpha[:, :states.N_STOPPED].sum(axis=1), v_f, sd_f, C3_a_off, phone, turning_1s,
+        ) if "sway_cov_frame" in f else None)
         a_smooth, sd_smooth, u3_off, lat_a = along.smooth_along(
             acc_off, turning_1s, turning, turn_off, is_stop_off, u3_off,
             v_f, sd_f, p_mov_s,
+            still_hold=still_off,
             sign_threshold=0.0,
         )
         used_smooth = np.ones(T, bool)

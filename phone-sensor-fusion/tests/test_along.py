@@ -535,3 +535,70 @@ def test_yaw_rate_uses_bias_corrected_frame_and_preserves_short_curve_stretch():
     # Causal: also masks out live_ok=False frames [0..9] + EDGE_S
     assert np.isnan(y_live[:10 + motion.EDGE_S]).all()
     assert np.allclose(y_live[10 + motion.EDGE_S:45 - motion.EDGE_S], w_true, atol=1e-4)
+
+
+def _iso_cov(db_vals: np.ndarray) -> np.ndarray:
+    """Isotropic [T, 3, 3] sway covariance with trace = 10^(db/10)."""
+    tr = 10.0 ** (np.asarray(db_vals, dtype=float) / 10.0)
+    c = np.zeros((len(tr), 3, 3), dtype=np.float32)
+    c[:, 0, 0] = c[:, 1, 1] = c[:, 2, 2] = tr / 3.0
+    return c
+
+
+def test_still_hold_mask_gates_and_smooth_along_removes_hold_drift():
+    """still_hold_mask accepts only long calm stopped stands corroborated by low high-pass
+    sway (trimming both edges) and rejects moving, high-sway, short, or handled spans;
+    passing it to smooth_along removes gravity drift across a long mid-leg hold."""
+    T = 120
+    is_stop = np.zeros(T, bool)
+    is_stop[:10] = True
+    p_stopped = np.zeros(T)
+    v = np.full(T, 15.0)
+    v_sd = np.full(T, 0.2)
+    phone = np.zeros(T, int)
+    turning = np.full(T, 0.01)
+    sway_db = np.full(T, -18.0)
+
+    # [20..50): valid 30 s resting stopped hold -> trimmed to [25..45)
+    p_stopped[20:50] = 0.99
+    v[20:50] = 0.0
+    sway_db[20:50] = -48.0
+    # [55..65): too short (10 s < HOLD_ANCHOR_MIN_S) -> rejected
+    p_stopped[55:65] = 0.99
+    v[55:65] = 0.0
+    sway_db[55:65] = -48.0
+    # [70..90): high sway (-20 dB, moving carbody) despite p_stopped & v=0 -> rejected
+    p_stopped[70:90] = 0.99
+    v[70:90] = 0.0
+    sway_db[70:90] = -20.0
+    # [95..115): low p_stopped despite low sway & v=0 -> rejected
+    v[95:115] = 0.0
+    sway_db[95:115] = -48.0
+
+    mask = along.still_hold_mask(is_stop, p_stopped, v, v_sd, _iso_cov(sway_db), phone, turning)
+    expected = np.zeros(T, bool)
+    expected[25:45] = True
+    assert np.array_equal(mask, expected)
+
+    # Handled phone (phone=2) is also rejected even if quiet
+    phone_h = phone.copy()
+    phone_h[20:50] = 2
+    assert not along.still_hold_mask(is_stop, p_stopped, v, v_sd, _iso_cov(sway_db), phone_h, turning).any()
+
+    # smooth_along with still_hold removes a large mid-leg gravity drift during the hold
+    N = 400
+    is_stop_2 = (np.arange(N) < 10) | (np.arange(N) >= 390)
+    u3 = np.tile([1.0, 0.0, 0.0], (N, 1))
+    # Step/bump of +0.04 g (~+0.39 m/s^2) centered on a 200 s mid-leg hold [100..300)
+    drift_x = 0.04 * np.exp(-0.5 * ((np.arange(N) - 200.0) / 60.0) ** 2)
+    acc = np.column_stack([drift_x, np.zeros(N), -np.ones(N)])
+    turn_2 = np.full(N, 0.005)
+    v_2 = np.where((np.arange(N) >= 100) & (np.arange(N) < 300), 0.0, 0.0)
+    hold_2 = (np.arange(N) >= 105) & (np.arange(N) < 295)
+
+    a_no, _, _, _ = along.smooth_along(acc, turn_2, turn_2, np.zeros(N), is_stop_2, u3,
+                                       v_2, np.full(N, 0.2), np.zeros(N))
+    a_yes, _, _, _ = along.smooth_along(acc, turn_2, turn_2, np.zeros(N), is_stop_2, u3,
+                                        v_2, np.full(N, 0.2), np.zeros(N), still_hold=hold_2)
+    assert np.abs(a_no[120:280]).mean() > 0.15
+    assert np.abs(a_yes[120:280]).mean() < 0.02

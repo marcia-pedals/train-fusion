@@ -22,7 +22,7 @@ from labels.frames import CLOSE_CHIME, MOVING, OPEN, OPEN_CHIME, POST, PRE
 from model import states
 from model.fit import CHIME_EDGES
 
-ALL = ("chime", "tone", "wheel", "rumble", "vib", "accel")
+ALL = ("chime", "tone", "wheel", "rumble", "vib", "sway", "accel")
 P_RESUME = 0.01  # per s: pulling away again without the doors having opened (signal stop)
 P_REOPEN = 0.002  # per s: doors re-opening after they closed
 ACCEL_OUTLIER = (0.05, 1.0)  # share and sd (m/s^2) of readings that aren't the train (a nudge)
@@ -287,6 +287,7 @@ def log_emissions(p: dict, f: dict, phone: np.ndarray, use=ALL, parts: dict | No
     T = len(phone)
     lb = np.zeros((T, states.N))
     resting = phone == phone_state.RESTING
+    held = phone == phone_state.HELD
     if "tone" in use:
         tl = tone_ll(p, f)
         if parts is not None:
@@ -303,6 +304,16 @@ def log_emissions(p: dict, f: dict, phone: np.ndarray, use=ALL, parts: dict | No
         q = p["level"].get("vib")
         if q:
             lb[resting] += _level_ll(q, f["vib_db"][resting])
+    if "sway" in use and "sway_cov_live" in f:
+        sw = frames.sway_db(f["sway_cov_live"][:T])
+        if resting.any():
+            q = p["level"].get("sway")
+            if q:
+                lb[resting] += _level_ll(q, sw[resting])
+        if held.any():
+            q = p["level"].get("sway_held")
+            if q:
+                lb[held] += _level_ll(q, sw[held])
     if "chime" in use:
         for name, mode in (("open", OPEN_CHIME), ("close", CLOSE_CHIME)):
             cat = np.digitize(f[f"{name}_chime"], CHIME_EDGES)

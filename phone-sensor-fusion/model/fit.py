@@ -6,7 +6,8 @@ the training recordings. Output: one JSON-able dict (written to params/all.json,
   tone, wheel  features/comb.py's tables, for the audio and the accelerometer line spectra
                (wheel: one pooled table over resting and held frames)
   chime        P(chime measurement category | that chime's mode / any other mode)
-  level        rumble_db and vib_db (2..10 Hz, resting phone only) as Gaussians whose mean
+  level        rumble_db, vib_db (2..10 Hz, resting phone only), and sway_db (0.5..1.5 Hz
+               in the gyro frame, resting and held phones separately) as Gaussians whose mean
                depends on speed, with a weight < 1 that discounts the frame-to-frame
                correlation of their residuals (rumble: per-ride offset, stopped modes, AR(1))
   dynamics     per regime (braking, coasting, accelerating) and per speed:
@@ -22,7 +23,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from features import comb, phone_state
+from features import comb, frames as feat_frames, phone_state
 from labels.frames import CLOSE_CHIME, OPEN, OPEN_CHIME, POST, PRE, UNKNOWN, FrameLabels
 from model import states
 
@@ -481,12 +482,17 @@ def fit(frames: list[dict], labels: list[FrameLabels], precomputed_comb: dict | 
                           precomputed=None if precomputed_comb is None else precomputed_comb["wheel"])
     p["chime"] = {"open": fit_chime([f["open_chime"] for f in frames], labels, OPEN_CHIME),
                   "close": fit_chime([f["close_chime"] for f in frames], labels, CLOSE_CHIME)}
+    sway = [feat_frames.sway_db(f["sway_cov_live"]) if "sway_cov_live" in f
+            else np.full(len(l.v), np.nan, np.float32) for f, l in zip(frames, labels)]
     p["level"] = {
         "rumble": fit_level([f["rumble_db"] for f in frames], labels,
                             [np.ones(len(l.v), bool) for l in labels],
                             per_ride_offset=True, stopped_modes=True, ar1=True),
         # vibration (2..10 Hz) only for a resting phone: in a hand it measures the hand
         "vib": fit_level([f["vib_db"] for f in frames], labels, rest),
+        # carbody sway (0.5..1.5 Hz in gyro frame): resting and held phones separately
+        "sway": fit_level(sway, labels, rest),
+        "sway_held": fit_level(sway, labels, held),
     }
     p["dynamics"] = fit_dynamics(labels)
     p["dwell"] = fit_dwell(labels)

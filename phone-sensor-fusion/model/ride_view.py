@@ -200,10 +200,17 @@ def _levels(p: dict, f: dict, rumble_offset: float | None = None,
         rumble_out["offset"] = round(float(rumble_offset), 2)
     if rumble_offset_live is not None:
         rumble_out["offset_live"] = _r(rumble_offset_live, 2)
-    return {
+    out = {
         "rumble": rumble_out,
         "vib": {"x": _r(f["vib_db"], 2), "curve": curve(lv.get("vib"))},
     }
+    if "sway_cov_live" in f:
+        out["sway"] = {
+            "x": _r(frames.sway_db(f["sway_cov_live"]), 2),
+            "curve": curve(lv.get("sway")),
+            "curve_held": curve(lv.get("sway_held")),
+        }
+    return out
 
 
 def _interval(post: np.ndarray, p: float = 0.95) -> tuple[np.ndarray, np.ndarray]:
