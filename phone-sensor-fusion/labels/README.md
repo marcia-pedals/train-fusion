@@ -96,7 +96,7 @@ Each second gets the best source available (`speed.csv`, column `source`):
 |---|---|---|
 | `dwell` | at a platform | 0, from wheel-stop (else the opening chime) to wheel-start (else the end of the closing chime) |
 | `hold` | non-station hold (`holds.csv`) | 0, from `t_start` to `t_end` |
-| `accel` | legs through which the phone lay still | integral of the along-track acceleration between wheel-start and wheel-stop |
+| `accel` | legs through which the phone lay still | integral of the along-track acceleration between wheel-start and wheel-stop (split at any mid-leg holds in `holds.csv`, drift-zeroed per moving sub-leg) |
 | `tone` | the other legs | the traced motor tone ÷ a constant |
 | `smooth` | non-`accel` legs (or broken `accel` legs) repaired with `review_speed.py` | the existing model's smoothed speed belief, scaled to the leg's map distance |
 

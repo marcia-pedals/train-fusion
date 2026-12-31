@@ -169,6 +169,37 @@ def test_refine_hold_bounds_recovers_calm_edges():
     assert abs(ne - 75.0) < 0.35 and te_turn < 0.35
 
 
+def test_accel_leg_splits_at_mid_leg_hold_without_grade_drift_clipping():
+    """A mid-leg hold on a grade dip must zero velocity on the hold without clipping
+    adjacent braking/acceleration to 0 or injecting a parabolic arch."""
+    from labels.build_speed import accel_leg
+
+    fs = 100.0
+    t = np.arange(0.0, 200.0, 1.0 / fs)
+    # Dep at 20 s, short 3 s hold at 90..93 s, arr at 180 s
+    # Sub-leg 1 (20..90): +0.5 for 20 s -> 10 m/s, coast 30 s, -0.5 for 20 s -> 0 m/s
+    # Hold (90..93): 0 m/s
+    # Sub-leg 2 (93..180): +0.5 for 20 s -> 10 m/s, coast 47 s, -0.5 for 20 s -> 0 m/s
+    a_true = np.zeros_like(t)
+    a_true[(t >= 20.0) & (t < 40.0)] = +0.5
+    a_true[(t >= 70.0) & (t < 90.0)] = -0.5
+    a_true[(t >= 93.0) & (t < 113.0)] = +0.5
+    a_true[(t >= 160.0) & (t < 180.0)] = -0.5
+    # Local -0.10 m/s^2 downhill grade around the hold (65..115 s) while platforms are level
+    grade = np.where((t >= 65.0) & (t <= 115.0), -0.10, 0.0)
+    a_phone = np.column_stack([(a_true + grade) / 9.80665, np.zeros_like(t), np.ones_like(t)])
+    rec = SimpleNamespace(accel=(t, a_phone))
+
+    tt, v = accel_leg(rec, (0.0, 200.0), 20.0, 180.0, holds=[Hold(90.0, 93.0, "A > B")])
+    assert v.min() > -0.15
+    # Exact 0 inside hold
+    in_hold = (tt > 90.0) & (tt < 93.0)
+    assert np.all(v[in_hold] == 0.0)
+    # Active braking right before hold (87 s: ~1.5 m/s) and acceleration right after (96 s: ~1.5 m/s)
+    assert 1.0 < float(np.interp(87.0, tt, v)) < 2.2
+    assert 1.0 < float(np.interp(96.0, tt, v)) < 2.2
+
+
 def test_review_speed_classifies_and_applies_fixes_preserving_dwell_hold_and_good_accel(tmp_path):
     import csv
     from labels.frames import FrameLabels, MOVING
