@@ -785,6 +785,8 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
     b = b_base.copy()
     r_trk = emissions.RumbleLive(q_rmb) if use_rumble else None
     rumble_offset_live = np.full(T, np.nan) if use_rumble else None
+    rumble_post_delta = np.full(T, np.nan) if use_rumble else None
+    rumble_post_var = np.full(T, np.nan) if use_rumble else None
     ar_y_live = np.full(max(T - 1, 0), np.nan) if use_ar_rumble else None
     ar_sd_live = np.full(max(T - 1, 0), float(q_rmb["ar_sd"])) if use_ar_rumble else None
     settled_ar_key: list[tuple[float, float] | None] = [None] * max(T - 1, 0)
@@ -947,6 +949,9 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
     q_jump = (0.0, 0.0)
     if r_trk is not None and seen_door:
         r_trk.update(rumble_list[0], alpha[0], handled=(phone_list[0] == phone_state.HANDLED))
+        if r_trk.delta is not None:
+            rumble_post_delta[0] = r_trk.delta
+            rumble_post_var[0] = r_trk._offset_var()
 
     D = len(dv_u)
     live = along.LiveTrace(np.ones((T, D)), np.zeros((T, 2)), np.zeros(T, bool),
@@ -1104,6 +1109,9 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
         if use_rumble:
             if math.isfinite(r_off):
                 rumble_offset_live[t + 1] = r_off
+            if r_trk is not None and r_trk.delta is not None:
+                rumble_post_delta[t + 1] = r_trk.delta
+                rumble_post_var[t + 1] = r_trk._offset_var()
             if ar_obs is not None:
                 ar_y_live[t], ar_sd_live[t] = ar_obs
                 settled_ar_key[t] = ar_obs
@@ -1242,7 +1250,7 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
 
         pw = PendingWindow(s_end=s_end, alpha=al_p, b=b_p, bwd=_bwd,
                            u_frame=uf_p, yaw_cross=yc_p, step_start=step_start)
-        return pw, ar_u_p, stp_p, unem_p
+        return pw, ar_u_p, stp_p, unem_p, r0
 
     alpha_now = None
     if has_wheel:
@@ -1250,14 +1258,14 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
         for t in range(T):
             alpha_now[t] = _run_pending_std(t, need_meta=False)
 
-    last_reproj: list = [None]  # [(prev_t1, prev_s_end_w, prev_fac_p, prev_ok_step, prev_al_out)]
+    last_reproj: list = [None]  # [(prev_t1, prev_s_end_w, prev_fac_p, prev_ok_step, prev_al_out, prev_r_key)]
 
     def _run_pending_reproj(t1: int) -> PendingWindow | None:
         """Strictly-causal prefix re-projection over [0..t1], called at detected stops."""
         if has_wheel:
-            pw_tail, ar_u_tail, stp_tail, unem_tail = _run_pending_std(t1)
+            pw_tail, ar_u_tail, stp_tail, unem_tail, r_tail = _run_pending_std(t1)
         else:
-            pw_tail = ar_u_tail = stp_tail = unem_tail = None
+            pw_tail = ar_u_tail = stp_tail = unem_tail = r_tail = None
         if t1 < _REPROJ_MIN_T:
             return pw_tail
 
@@ -1335,7 +1343,44 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
 
         b_all_p = np.empty((L_all, N))
         ar_u_all: list[np.ndarray | None] = [None] * L_all
-        if has_wheel and pw_tail is not None:
+        # Refresh prefix rumble + tone-gate emissions with the latest causal rumble offset
+        # known at t1 (respecting WHEEL_LAG), fixing stale early offsets after a quiet boarding.
+        r_off_p: float | None = None
+        r_var_p: float = 0.0
+        if use_rumble:
+            if has_wheel and r_tail is not None and r_tail.delta is not None:
+                r_off_p = float(r_tail.delta)
+                r_var_p = float(r_tail._offset_var())
+            elif (not has_wheel) and math.isfinite(float(rumble_post_delta[t1])):
+                r_off_p = float(rumble_post_delta[t1])
+                r_var_p = float(rumble_post_var[t1])
+
+        if r_off_p is not None:
+            n_set = max(0, pw_tail.s_end + 1) if (has_wheel and pw_tail is not None) else L_all
+            lb_p = np.empty((L_all, N))
+            if n_set > 0:
+                lb_p[:n_set] = log_b_base[:n_set]
+            if n_set < L_all:
+                lb_p[n_set:] = log_b_prompt[n_set:L_all]
+            rx_p = rumble_x[:L_all]
+            if tone_full is not None:
+                w_g = emissions.tone_rumble_gate(rx_p, r_off_p)
+                if (w_g < 1.0).any():
+                    lb_p[:, N_ST:] += (w_g - 1.0)[:, None] * tone_full[:L_all]
+            if use_ar_rumble:
+                sd_rmb_p = math.sqrt(r_trk._sd2 + r_var_p)
+                lb_p[:1] += emissions.rumble_ll(q_rmb, rx_p[:1], r_off_p, sd=sd_rmb_p)
+                ar_sd_p = math.sqrt(r_trk._ar_sd2 + r_trk._one_minus_phi2 * r_var_p)
+                ar_y_p = (rx_p[1:] - r_off_p) - r_trk.ar_phi * (rx_p[:-1] - r_off_p)
+                for st in range(t1):
+                    yv = float(ar_y_p[st])
+                    if math.isfinite(yv):
+                        ar_u_all[st + 1] = emissions.ar1_rumble_factor(yv, ar_u_dmu, ar_sd_p, ar_w)
+            else:
+                sd_rmb_p = math.sqrt(r_trk._sd2 + r_var_p)
+                lb_p += emissions.rumble_ll(q_rmb, rx_p, r_off_p, sd=sd_rmb_p)
+            b_all_p[:] = np.exp(lb_p - lb_p.max(axis=1, keepdims=True))
+        elif has_wheel and pw_tail is not None:
             n_set = max(0, pw_tail.s_end + 1)
             if n_set > 0:
                 b_all_p[:n_set] = b[:n_set]
@@ -1354,12 +1399,13 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
                     ar_u_all[st + 1] = settled_ar_u[st]
 
         # Incremental prefix reuse when called in increasing stop order: settled frames whose
-        # re-projected accel factors are unchanged produce identical forward messages.
+        # re-projected accel factors and rumble offset are unchanged produce identical forward messages.
+        r_key = (r_off_p, r_var_p)
         start_st = 0
         prev = last_reproj[0]
         al_out = np.empty((L_all, N))
-        if prev is not None and t1 > prev[0]:
-            prev_t1, prev_s_end_w, prev_fac_p, prev_ok_step, prev_al_out = prev
+        if prev is not None and t1 > prev[0] and prev[5] == r_key:
+            prev_t1, prev_s_end_w, prev_fac_p, prev_ok_step, prev_al_out, _ = prev
             m_chk = min(prev_s_end_w, s_end_w, prev_t1, t1)
             if m_chk > 0:
                 same = (ok_step[:m_chk] == prev_ok_step[:m_chk]) & (
@@ -1403,7 +1449,7 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
             an = buf * b_all_p[st + 1]
             al_out[st + 1] = an / float(an.sum())
 
-        last_reproj[0] = (t1, s_end_w, fac_p, ok_step, al_out)
+        last_reproj[0] = (t1, s_end_w, fac_p, ok_step, al_out, r_key)
 
         v_out_p = al_out[:-1] @ V
         yc_out = np.full(t1, np.nan)

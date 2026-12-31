@@ -164,12 +164,12 @@ def _make_basis(up: np.ndarray, ref: np.ndarray | None = None) -> tuple[np.ndarr
     return np.array([ux, uy, uz]), np.array([e1x, e1y, e1z]), np.array([e2x, e2y, e2z])
 
 
-def smooth_walk(y: np.ndarray, r: np.ndarray, q: np.ndarray) -> np.ndarray:
-    """[T] a random walk b (steps of variance q[t]) given y[t] = b[t] + noise of variance
-    r[t]: its posterior mean given all of y (Kalman filter, then Rauch-Tung-Striebel)."""
+def _smooth_walk_var(y: np.ndarray, r: np.ndarray, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """([T] posterior mean, [T] posterior variance) of a random walk b (steps of variance
+    q[t]) given y[t] = b[t] + noise of variance r[t] (Kalman filter + RTS smoother)."""
     T = len(y)
     if T == 0:
-        return np.empty(0)
+        return np.empty(0), np.empty(0)
     m, p, m_pred, p_pred = np.zeros(T), np.zeros(T), np.zeros(T), np.zeros(T)
     mean, var = 0.0, 1.0
     for t in range(T):
@@ -178,9 +178,18 @@ def smooth_walk(y: np.ndarray, r: np.ndarray, q: np.ndarray) -> np.ndarray:
         mean, var = mean + k * (y[t] - mean), (1 - k) * var
         m[t], p[t] = mean, var
         var += q[t]
+    ps = p.copy()
     for t in range(T - 2, -1, -1):
-        m[t] += p[t] / p_pred[t + 1] * (m[t + 1] - m_pred[t + 1])
-    return m
+        c = p[t] / p_pred[t + 1] if p_pred[t + 1] > 0.0 else 0.0
+        m[t] += c * (m[t + 1] - m_pred[t + 1])
+        ps[t] = p[t] + c * c * (ps[t + 1] - p_pred[t + 1])
+    return m, np.maximum(ps, 0.0)
+
+
+def smooth_walk(y: np.ndarray, r: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """[T] a random walk b (steps of variance q[t]) given y[t] = b[t] + noise of variance
+    r[t]: its posterior mean given all of y (Kalman filter, then Rauch-Tung-Striebel)."""
+    return _smooth_walk_var(y, r, q)[0]
 
 
 def turned(frame_q: np.ndarray) -> np.ndarray:
@@ -1004,8 +1013,11 @@ def smooth_along(acc: np.ndarray, turning_1s: np.ndarray, turning: np.ndarray,
         r_g = np.where(calm_stp, (0.03 / G) ** 2 + (0.2 * turning_1s / G) ** 2, 1e6)
     if hold_l.any():
         r_g = np.where(hold_l, np.minimum(r_g, (HOLD_ANCHOR_SD / G) ** 2 + (0.2 * turning_1s / G) ** 2), r_g)
-    turn_l = turn if len(turn) == L else np.r_[turn, 0.0]
-    q_g = (ZERO_WALK / G) ** 2 + (ZERO_WALK_PER_RAD * turn_l / G) ** 2
+    # Uniform q_g interpolates steady linear gyro drift smoothly between calm stop anchors
+    # (putting turn spikes here dumps the whole leg's linear drift into a single phone flip
+    # because g_sm has no mid-leg observations); actual turn-induced gravity steps are
+    # detected and absorbed by b_res below, which does have mid-leg fast_ok observations.
+    q_g = np.full(L, (ZERO_WALK / G) ** 2)
     g_sm = np.stack([smooth_walk(acc[:, k], r_g, q_g) for k in range(3)], axis=1)
 
     if M == L:
@@ -1040,9 +1052,9 @@ def smooth_along(acc: np.ndarray, turning_1s: np.ndarray, turning: np.ndarray,
                      np.where(hold_step, HOLD_ANCHOR_SD ** 2,
                               np.where(fast_ok, 0.25 ** 2 + (ZERO_SD_PER_RAD_S * turning) ** 2, 1e6)))
     q_res = ZERO_WALK ** 2 + (ZERO_WALK_PER_RAD * turn) ** 2
-    b_res = smooth_walk(y_res, r_res, q_res)
+    b_res, p_res = _smooth_walk_var(y_res, r_res, q_res)
     a_sm = a_raw - b_res
-    sd_sm = np.hypot(ACCEL_SD, ACCEL_SD_PER_RAD_S * turning)
+    sd_sm = np.sqrt(ACCEL_SD ** 2 + (ACCEL_SD_PER_RAD_S * turning) ** 2 + p_res)
 
     up_v = g_step / np.maximum(np.linalg.norm(g_step, axis=1, keepdims=True), 1e-9)
     c3 = np.cross(up_v, u3_out)
