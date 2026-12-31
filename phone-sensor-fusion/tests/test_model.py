@@ -1126,3 +1126,81 @@ def test_wheel_and_tone_power_gates():
         res = infer.infer(p2, f2, use=use)
         assert res.v_filt[46:58].max() < 0.5, use
         assert res.v[46:58].max() < 0.5, use
+
+
+def test_causal_reprojection_refreshes_prefix_rumble_offset():
+    """When RumbleLive's causal offset shifts after a quiet boarding, pending_at(t1)
+    refreshes earlier prefix rumble emissions using the offset known at t1."""
+    from model import along, infer
+
+    rng = np.random.default_rng(31)
+    T = 140
+    f_tone = np.arange(0.0, 600.0, 2.0)
+    f_acc = np.arange(0.0, 50.0, 0.25)
+    tone_table = [[round(-2.0 + 0.5 * z, 3) for z in range(len(comb.Z_EDGES) + 1)]
+                  for _ in range(len(comb.V_EDGES) + 1)]
+    p = {
+        "dynamics": _dynamics(),
+        "dwell": {"1": 2.0, "2": 6.0, "3": 20.0, "4": 8.0, "5": 5.0},
+        "chime": {
+            "open": {"in": [0.05, 0.25, 0.70], "out": [0.99, 0.008, 0.002]},
+            "close": {"in": [0.05, 0.25, 0.70], "out": [0.99, 0.008, 0.002]},
+        },
+        "tone": {"ratios": [10.0], "llr": [tone_table]},
+        "wheel": None,
+        "level": {
+            "rumble": {
+                "knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
+                "mean": [0.0, -2.5, 0.0, 2.0, 4.5, 6.5, 7.5, 8.5, 8.5],
+                "stopped_mean": [-5.0, -3.0, 0.0, -1.0],
+                "sd": 2.0, "weight": 0.12, "ar_phi": 0.7, "ar_sd": 1.5, "ar_weight": 0.35,
+            },
+            "vib": None,
+        },
+    }
+    dv = np.r_[np.zeros(20), np.full(20, 0.8), np.zeros(50), np.full(20, -0.8), np.zeros(30)]
+    v = np.cumsum(dv)
+    u3 = np.array([1.0, 0.0, 0.0])
+    acc = np.tile([0.0, 0.0, -1.0], (T, 1)) - (dv[:, None] / along.G) * u3[None, :]
+    acc += rng.normal(0.0, 0.002, acc.shape)
+    open_ch = np.zeros(T, np.float32)
+    close_ch = np.zeros(T, np.float32)
+    open_ch[2:6] = 0.9
+    close_ch[14:18] = 0.9
+    open_ch[112:118] = 0.9
+    # Strong tone only during late cruise [60..90] so RumbleLive learns the true -45 dB offset
+    # by stop 1 (t1=118), after an artificially quiet boarding (-55 dB) at stop 0.
+    ts = np.zeros((T, len(f_tone)), np.float32)
+    ts[60:90, int(round(10.0 * 16.0 / 2.0))] = 20.0
+    rmb = np.full(T, -45.0, np.float32)
+    rmb[:20] = -55.0               # artificially quiet boarding
+    rmb[20:40] = -42.0             # departure: looks loud (+13 dB) vs -55, moderate (+3 dB) vs -45
+    rmb[40:90] = -45.0 + 5.0       # cruise at 16 m/s (mu ~ 5 dB) -> pulls offset toward -45 dB
+    rmb[90:110] = -42.0
+    rmb[110:] = -45.0
+    q_id = np.tile([0.0, 0.0, 0.0, 1.0], (T, 1)).astype(np.float32)
+    f = {
+        "open_chime": open_ch, "close_chime": close_ch,
+        "tone_spec": ts, "tone_f": f_tone,
+        "accel_spec": np.zeros((T, len(f_acc)), np.float32), "accel_f": f_acc,
+        "_steady_tone_spec": ts.copy(), "_steady_accel_spec": np.zeros((T, len(f_acc)), np.float32),
+        "rumble_db": rmb, "vib_db": np.full(T, -50.0, np.float32),
+        "gyro_rms": np.full(T, -2.0, np.float32),
+        "acc_frame": acc.astype(np.float32), "frame_q": q_id,
+        "acc_live": acc.astype(np.float32), "live_q": q_id,
+        "live_ok": np.ones(T, bool),
+    }
+    res = infer.infer(p, f, use=("chime", "tone", "rumble", "accel"))
+    # Offset shifted upward between early departure and stop 1
+    assert res.rumble_offset_live[118] > res.rumble_offset_live[25] + 4.0
+    pend = res.pending_at(118)
+    assert pend is not None and pend.s_end == -1
+    # Refreshed frame-0 emission in pend.b uses the updated stop-1 offset (~-45 dB),
+    # differing from the initial stale emission in res.msgs.b[0] (which had no offset yet).
+    assert not np.allclose(pend.b[0], res.msgs.b[0], atol=1e-3)
+    # Causal: mutating rumble_db after t1=118 leaves pend bit-identical
+    f_mut = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in f.items()}
+    f_mut["rumble_db"][119:] = -10.0
+    pend_mut = infer.infer(p, f_mut, use=("chime", "tone", "rumble", "accel")).pending_at(118)
+    assert np.allclose(pend.alpha, pend_mut.alpha, atol=1e-12)
+    assert np.allclose(pend.b, pend_mut.b, atol=1e-12)

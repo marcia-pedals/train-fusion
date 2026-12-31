@@ -644,3 +644,36 @@ def test_unlocked_ring_caps_braking():
                             None, False, False, True, 20.0, 1.0, all_dv=False)
     assert not live.locked
     assert fac_ring[grid == -1.5][0] == fac_ring[grid == -2.0][0] == fac_ring[grid == -2.5][0]
+
+
+def test_smooth_along_linear_drift_with_phone_flip_and_posterior_sd():
+    """A mid-leg phone flip with no actual gravity jump must not dump linear gyro drift
+    into a fake step in g_sm, while real turn-induced steps are still absorbed by b_res
+    and sd_sm widens with b_res's posterior uncertainty."""
+    N = 320
+    t = np.arange(N, dtype=float)
+    is_stop = (t < 10) | (t >= 310)
+    u3 = np.tile([1.0, 0.0, 0.0], (N, 1))
+    turning = np.full(N, 0.02)
+    turn = np.zeros(N)
+    turn[60] = 2.0  # 115-degree phone flip early in the leg
+    v = np.where(is_stop, 0.0, 10.0)
+    v_sd = np.full(N, 0.5)
+    p_mov = np.where(is_stop, 0.0, 1.0)
+
+    # Case 1: purely linear 0.5 m/s^2 gravity drift across the leg, NO actual step at t=60
+    drift_x = (0.5 / along.G) * (t / (N - 1))
+    acc_lin = np.column_stack([drift_x, np.zeros(N), -np.ones(N)])
+    a_lin, sd_lin, _, _ = along.smooth_along(acc_lin, turning, turning, turn, is_stop, u3, v, v_sd, p_mov)
+    assert np.abs(a_lin[65:200]).mean() < 0.02
+    assert sd_lin[61] > sd_lin[5] + 0.005
+
+    # When speed is uncertain (no fast_ok mid-leg anchors), p_res widens sd_sm substantially across the turn
+    _, sd_unc, _, _ = along.smooth_along(acc_lin, turning, turning, turn, is_stop, u3, v, np.full(N, 5.0), p_mov)
+    assert sd_unc[61] > sd_unc[5] + 0.02
+
+    # Case 2: real +0.3 m/s^2 step at the phone flip is still removed by b_res
+    step_x = np.where(t >= 60, 0.3 / along.G, 0.0)
+    acc_step = np.column_stack([step_x, np.zeros(N), -np.ones(N)])
+    a_step, _, _, _ = along.smooth_along(acc_step, turning, turning, turn, is_stop, u3, v, v_sd, p_mov)
+    assert np.abs(a_step[100:250]).mean() < 0.04
