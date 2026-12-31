@@ -33,18 +33,45 @@ TONE_K, TONE_K_TOL = 26.4, 0.04  # Hz per m/s on every leg where the tone is cle
 MIN_SEEN = 0.20  # share of a leg's seconds in which the traced ridge is actually visible
 
 
-def accel_leg(rec, still, dep, arr):
-    """(t, v) at 100 Hz from the accelerometer over one leg; v(dep) = v(arr) = 0."""
+def accel_leg(rec, still, dep, arr, holds=()):
+    """(t, v) at 100 Hz from the accelerometer over one leg; v(dep) = v(arr) = 0, and
+    v = 0 across any mid-leg holds (each moving sub-leg is drift-zeroed independently so
+    track grade or baseline drift cannot clip or bias speeds around a hold)."""
     t, a, _, _ = long_accel(rec, still[0], still[1], fc=2.0)
-    pre = np.median(a[(t > dep - MARGIN_S) & (t < dep - 1)])
-    post = np.median(a[(t > arr + 1) & (t < arr + MARGIN_S)])
+    pre = float(np.median(a[(t > dep - MARGIN_S) & (t < dep - 1)]))
+    post = float(np.median(a[(t > arr + 1) & (t < arr + MARGIN_S)]))
     m = (t >= dep) & (t <= arr)
     tt = t[m]
+    dt = float(np.median(np.diff(tt)))
     frac = (tt - dep) / (arr - dep)
-    v = np.cumsum((a[m] - (pre + (post - pre) * frac)) * G) * np.median(np.diff(tt))
-    if v[len(v) // 2] < 0:  # the principal axis has no preferred sign
-        v = -v
-    return tt, v - v[-1] * frac
+    a_corr = (a[m] - (pre + (post - pre) * frac)) * G
+
+    hs = sorted((h for h in holds if dep < h.t_start < h.t_end < arr), key=lambda h: h.t_start)
+    segs = []
+    cur = dep
+    for h in hs:
+        if h.t_start > cur:
+            segs.append((cur, h.t_start))
+        cur = max(cur, h.t_end)
+    if arr > cur:
+        segs.append((cur, arr))
+
+    v_segs = []
+    for s0, s1 in segs:
+        ms = (tt >= s0) & (tt <= s1)
+        ts = tt[ms]
+        if len(ts) < 2:
+            continue
+        f_s = (ts - s0) / (s1 - s0)
+        vs = np.cumsum(a_corr[ms]) * dt
+        v_segs.append((ms, vs - vs[-1] * f_s))
+
+    # the principal axis has no preferred sign: pick the sign with positive total distance
+    sign = -1.0 if sum(float(vs.sum()) for _, vs in v_segs) < 0 else 1.0
+    v = np.zeros(len(tt), dtype=float)
+    for ms, vs in v_segs:
+        v[ms] = sign * vs
+    return tt, v
 
 
 def main(only=()):
@@ -52,6 +79,7 @@ def main(only=()):
         if only and rec.id not in only:
             continue
         stops = load.stops(rec.id)
+        holds = load.holds(rec.id)
         resting = [(a, b) for a, b, st in load.phone(rec.id) if st == "resting"]
         trace = load.table(rec.id, "tone_trace.csv")
         sec = np.arange(0.5, rec.duration, 1.0)
@@ -84,8 +112,9 @@ def main(only=()):
                           if a <= p.t_depart - MARGIN_S and q.t_arrive + MARGIN_S <= b), None)
             msg = f"{leg:36s} {dist:5.0f} m  tone k={k_leg:5.2f} seen {seen.mean():.0%}"
             if still:
-                ta, va = accel_leg(rec, still, p.t_depart, q.t_arrive)
-                scale = dist / (np.sum(va) * np.median(np.diff(ta)))
+                leg_holds = [h for h in holds if p.t_depart < h.t_start < h.t_end < q.t_arrive]
+                ta, va = accel_leg(rec, still, p.t_depart, q.t_arrive, leg_holds)
+                scale = dist / (np.sum(va.clip(0)) * np.median(np.diff(ta)))
                 v_acc = np.interp(sec[m], ta, va * scale, left=0, right=0)
                 v[m], src[m], conf[m] = v_acc.clip(0), "accel", 1
                 d = (v_tone - v_acc)[seen]
@@ -101,7 +130,7 @@ def main(only=()):
             print(msg)
 
         # Non-station holds (holds.csv): standing with v = 0 mid-leg
-        for h in load.holds(rec.id):
+        for h in holds:
             m = (sec - 0.5 >= h.t_start) & (sec + 0.5 <= h.t_end)
             v[m], src[m], conf[m] = 0.0, "hold", 1
 

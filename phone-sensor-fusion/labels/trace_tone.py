@@ -95,6 +95,20 @@ def leg_window(p, q):
     return a, b
 
 
+def leg_segments(a, b, holds=()):
+    """Split a leg's moving window (a, b) into sub-segments around any holds inside it."""
+    hs = sorted((h for h in holds if a < h.t_start < h.t_end < b), key=lambda h: h.t_start)
+    segs = []
+    cur = a
+    for h in hs:
+        if h.t_start > cur:
+            segs.append((cur, h.t_start))
+        cur = max(cur, h.t_end)
+    if b > cur:
+        segs.append((cur, b))
+    return segs
+
+
 def trace(E, ramp_bins):
     """Best path through E[frame, bin] from bin 0 to bin 0. State = (bin, slope), and the
     slope may change by at most MAX_JERK per frame, at a cost: the path is smooth in its
@@ -148,6 +162,7 @@ def main(only=()):
         if only and rec.id not in only:
             continue
         stops = load.stops(rec.id)
+        holds = load.holds(rec.id)
         t0, x = rec.audio()
         f, t, prom = prominence(np.asarray(x))
         t = t + t0
@@ -161,8 +176,8 @@ def main(only=()):
         E_all -= NO_TONE
         moving = np.zeros(len(t), bool)
         for p, q in zip(stops[:-1], stops[1:]):
-            a, b = leg_window(p, q)
-            moving |= (t >= a) & (t <= b)
+            for sa, sb in leg_segments(*leg_window(p, q), holds):
+                moving |= (t >= sa) & (t <= sb)
         line = steady_lines(fund, moving)
         line[f[:nb] < F_BLIND] = False
         E_all[line] = -NO_TONE
@@ -170,14 +185,21 @@ def main(only=()):
         E_all[0] = 0.0
         lines = [f[i] for i in np.flatnonzero(line[1:] & ~line[:-1]) + 1]
         rows = []
+        ramp_bins = int(F_RAMP / DF)
         for n in range(len(stops) - 1):
             a, b = leg_window(stops[n], stops[n + 1])
             m = (t >= a) & (t <= b)
-            path = trace(E_all[:, m].T.copy(), int(F_RAMP / DF))
+            idx_leg = np.flatnonzero(m)
+            t_leg = t[idx_leg]
+            path = np.zeros(len(idx_leg), dtype=int)
+            for sa, sb in leg_segments(a, b, holds):
+                ms = (t_leg >= sa) & (t_leg <= sb)
+                if ms.sum() >= 2:
+                    path[ms] = trace(E_all[:, idx_leg[ms]].T.copy(), ramp_bins)
             fp = f[path]
-            pr = fund[path, np.where(m)[0]]
+            pr = np.where(path > 0, fund[path, idx_leg], 0.0)
             leg = f"{stops[n].station} > {stops[n + 1].station}"
-            rows += [(tt, ff, pp, leg) for tt, ff, pp in zip(t[m], fp, pr)]
+            rows += [(tt, ff, pp, leg) for tt, ff, pp in zip(t_leg, fp, pr)]
             fig, ax = plt.subplots(2, 1, figsize=(22, 11), sharex=True, sharey=True)
             for x_ in ax:
                 x_.pcolormesh(t[m], f[: 2 * nb], prom[: 2 * nb, m], shading="auto", cmap="magma", vmin=0, vmax=15)

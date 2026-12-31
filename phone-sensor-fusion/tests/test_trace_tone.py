@@ -2,8 +2,8 @@
 
 import numpy as np
 
-from labels.load import Stop
-from labels.trace_tone import DF, leg_window, steady_lines
+from labels.load import Hold, Stop
+from labels.trace_tone import DF, leg_segments, leg_window, steady_lines
 
 nan = np.nan
 
@@ -39,3 +39,9 @@ def test_without_wheel_times_the_leg_runs_from_chime_to_chime():
     p = Stop("A", nan, 0.0, 6.0, 20.0, 28.0, nan)
     q = Stop("B", nan, 152.0, 158.0, 170.0, 178.0, nan)
     assert leg_window(p, q) == (28.0, 152.0)
+
+
+def test_leg_segments_splits_at_mid_leg_holds():
+    holds = [Hold(5.0, 10.0), Hold(60.0, 75.0), Hold(120.0, 125.0), Hold(200.0, 220.0)]
+    assert leg_segments(20.0, 160.0, holds) == [(20.0, 60.0), (75.0, 120.0), (125.0, 160.0)]
+    assert leg_segments(20.0, 160.0, []) == [(20.0, 160.0)]
