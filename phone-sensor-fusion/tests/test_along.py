@@ -339,6 +339,7 @@ def test_live_all_dv_false_matches_full_grid():
     rng = np.random.default_rng(10)
     grid = np.r_[np.arange(-10.0, -2.5, 0.5), np.round(np.arange(-2.5, 1.51, 0.25), 2)]
     real = (grid >= -along.MAX_BRAKE_DV) & (grid <= along.MAX_DV)
+    ring = (grid >= -along.RING_MAX_BRAKE_DV) & (grid <= along.MAX_DV)
     acc = np.c_[rng.normal(0, 0.25, (41, 2)), -np.ones(41)]
     z3 = np.zeros((3, 3))
     a = along.Live(grid, acc[0], (0.05, 1.0))
@@ -353,7 +354,8 @@ def test_live_all_dv_false_matches_full_grid():
                        None, False, False, True, 15.0, 1.0, all_dv=True)
         fb, _ = b.step(t, (acc[t] + acc[t + 1]) * 0.5, acc[t], z3, 0.2, 0.05, 1, 1,
                        None, False, False, True, 15.0, 1.0, all_dv=False)
-        assert np.allclose(fa[real] / fa[real].max(), fb[real] / fb[real].max(), atol=1e-12)
+        m = real if a.locked else ring
+        assert np.allclose(fa[m] / fa[m].max(), fb[m] / fb[m].max(), atol=1e-12)
         assert np.allclose(a.g_hat, b.g_hat, atol=1e-12) and a.P == b.P
 
 
@@ -625,3 +627,20 @@ def test_live_scores_emergency_braking_asymmetric_range():
                        None, False, False, True, 20.0, 1.0, all_dv=False)
     assert grid[int(np.argmax(fac))] == -2.0
     assert fac[grid == -2.0][0] > 100.0 * fac[grid == 0.0][0]
+
+
+def test_unlocked_ring_caps_braking():
+    """Before lock, the 2-D ring caps braking at -RING_MAX_BRAKE_DV so a large
+    uncalibrated tilt never peaks in the EBRAKE range."""
+    grid = np.round(np.arange(-3.0, 2.51, 0.25), 2)
+    g0 = np.array([0.0, 0.0, -1.0])
+    live = along.Live(grid, g0, (0.05, 1.0))
+    assert grid[live.ring_idx].min() == -along.RING_MAX_BRAKE_DV
+    assert grid[live.ring_idx].max() == along.MAX_DV
+
+    # Unlocked phone with 2.2 m/s^2 uncalibrated tilt: ebrake steps stay at outlier floor
+    acc_tilt = g0 + np.array([2.2 / along.G, 0.0, 0.0])
+    fac_ring, _ = live.step(10, acc_tilt, acc_tilt, np.zeros((3, 3)), 0.01, 0.0, 1, 1,
+                            None, False, False, True, 20.0, 1.0, all_dv=False)
+    assert not live.locked
+    assert fac_ring[grid == -1.5][0] == fac_ring[grid == -2.0][0] == fac_ring[grid == -2.5][0]

@@ -6,9 +6,11 @@
           stopped (doors closed) -> door-open chime -> doors open -> door-close chime
           -> stopped (doors closed) -> moving
           (the 6-mode labels' PRE and POST both map to the single doors-closed state)
-  regime  when moving: braking, coasting, or accelerating: how the speed changed over the
-          last second. It is what gives the dynamics a memory: a train that is braking
-          keeps braking, and doesn't switch to accelerating from one second to the next
+  regime  when moving: braking, coasting, accelerating, or emergency braking: how the
+          speed changed over the last second. It is what gives the dynamics a memory: a
+          train that is braking keeps braking, doesn't switch to accelerating from one
+          second to the next, and during an emergency brake stays at hard deceleration
+          rather than dismissing each second as an accelerometer outlier
   speed   0 when not moving; otherwise on a grid of DV m/s up to V_MAX
 
 There is no "not on the train" mode (it is labelled, presence.csv, but not
@@ -31,8 +33,8 @@ N_V = int(V_MAX / DV)
 STOPPED = [PRE, OPEN_CHIME, OPEN, CLOSE_CHIME]  # 0: doors closed (PRE+POST), 1..3: chimes & open
 N_STOPPED = len(STOPPED)
 
-BRAKING, COASTING, ACCEL = range(3)
-REGIMES = ("braking", "coasting", "accelerating")
+BRAKING, COASTING, ACCEL, EBRAKE = range(4)
+REGIMES = ("braking", "coasting", "accelerating", "ebrake")
 N_R = len(REGIMES)
 N = N_STOPPED + N_R * N_V
 
