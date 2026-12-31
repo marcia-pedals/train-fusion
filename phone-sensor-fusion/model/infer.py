@@ -448,12 +448,22 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
     def _rumble_inputs(off: float | None):
         if off is None:
             return log_b_base, None
+        tone_adj = None
+        if "tone" in parts:
+            w_g = emissions.tone_rumble_gate(rumble_x, off)
+            if (w_g < 1.0).any():
+                tone_adj = (w_g - 1.0)[:, None] * parts["tone"]
         if use_ar_rumble:
             lb = log_b_base.copy()
             lb[:1] += emissions.rumble_ll(q_rmb, rumble_x[:1], off)
+            if tone_adj is not None:
+                lb[:, states.N_STOPPED:] += states.over_regimes(tone_adj)
             ar_y = (rumble_x[1:] - off) - ar_phi * (rumble_x[:-1] - off)
             return lb, (ar_dmu, ar_y, float(q_rmb["ar_sd"]), ar_w)
-        return log_b_base + emissions.rumble_ll(q_rmb, rumble_x, off), None
+        lb = log_b_base + emissions.rumble_ll(q_rmb, rumble_x, off)
+        if tone_adj is not None:
+            lb[:, states.N_STOPPED:] += states.over_regimes(tone_adj)
+        return lb, None
 
     has_wheel = "wheel" in use and "wheel" in parts
     b_base = np.exp(log_b_base - log_b_base.max(axis=1, keepdims=True))
@@ -560,6 +570,17 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
         alpha, c = np.zeros_like(msgs.alpha), np.zeros(T)
         plain_buf = np.empty(N)
         door_only = not has_speed_base
+        tone_full = states.over_regimes(parts["tone"]) if "tone" in parts else None
+
+        def _tone_gate_vec_no_acc(t_idx: int, r_off_val: float):
+            if tone_full is None:
+                return None
+            w_t = emissions.tone_rumble_gate(float(rumble_x[t_idx]), r_off_val)
+            if w_t >= 1.0:
+                return None
+            v_adj = np.zeros(N)
+            v_adj[states.N_STOPPED:] = (w_t - 1.0) * tone_full[t_idx]
+            return v_adj
 
         def _step_rumble(t: int, al_t: np.ndarray, r_trk, seen_door: bool, left_first_door: bool, q_jump: tuple[float, float],
                          lb_next_base: np.ndarray, b_next_in: np.ndarray):
@@ -571,16 +592,23 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
             b_next = b_next_in
             if seen_door and r_trk.delta is not None:
                 r_off = r_trk.delta
+                tg = _tone_gate_vec_no_acc(t + 1, r_off)
                 if use_ar_rumble:
                     obs = r_trk.ar_obs(rumble_x[t], rumble_x[t + 1])
                     if obs is not None:
                         ar_obs = obs
                         ar_f = emissions.ar1_rumble_factor(
                             obs[0], ar_u_dmu, obs[1], r_trk.ar_weight)[ar_inv]
+                    if tg is not None:
+                        lb_next = lb_next_base + tg
+                        b_next = np.exp(lb_next - lb_next.max())
                 else:
                     r_ll = r_trk.emit(rumble_x[t + 1])
                     if isinstance(r_ll, np.ndarray):
-                        lb_next = lb_next_base + r_ll
+                        lb_next = lb_next_base + r_ll + (tg if tg is not None else 0.0)
+                        b_next = np.exp(lb_next - lb_next.max())
+                    elif tg is not None:
+                        lb_next = lb_next_base + tg
                         b_next = np.exp(lb_next - lb_next.max())
             d_ar = Aq_csc.data if ar_f is None else Aq_csc.data * ar_f
             plain_buf.fill(0.0)
@@ -637,6 +665,8 @@ def infer(p: dict, f: dict, use=emissions.ALL) -> Result:
                 rumble_offset_live[t + 1] = r_off
             if ar_obs is not None:
                 ar_y_live[t], ar_sd_live[t] = ar_obs
+                if tone_full is not None:
+                    log_b_live[t + 1], b[t + 1] = lb_n, b_n
             elif not use_ar_rumble:
                 log_b_live[t + 1], b[t + 1] = lb_n, b_n
             if has_wheel:
@@ -762,6 +792,18 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
     settled_ar_key: list[tuple[float, float] | None] = [None] * max(T - 1, 0)
     settled_ar_u: list[np.ndarray | None] = [None] * max(T - 1, 0)
 
+    tone_full = states.over_regimes(parts["tone"]) if (use_rumble and "tone" in parts) else None
+
+    def _tone_gate_vec(t_idx: int, r_off_val: float):
+        if tone_full is None:
+            return None
+        w_t = emissions.tone_rumble_gate(rumble_list[t_idx], r_off_val)
+        if w_t >= 1.0:
+            return None
+        v_adj = np.zeros(N)
+        v_adj[N_ST:] = (w_t - 1.0) * tone_full[t_idx]
+        return v_adj
+
     def _step_one(t: int, al_t: np.ndarray, cal: along.Live | None, r_cur, seen_door: bool,
                   left_first_door: bool, q_jump: tuple[float, float], lb_n_base: np.ndarray, b_n_in: np.ndarray,
                   ar_hint_key: tuple[float, float] | None = None,
@@ -773,6 +815,7 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
         lb_n, b_n = lb_n_base, b_n_in
         if r_cur is not None and seen_door and r_cur.delta is not None:
             r_off = r_cur.delta
+            tg = _tone_gate_vec(t + 1, r_off)
             if use_ar_rumble:
                 obs = r_cur.ar_obs(rumble_list[t], rumble_list[t + 1])
                 if obs is not None:
@@ -781,10 +824,16 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
                         af_u = ar_hint_u
                     else:
                         af_u = emissions.ar1_rumble_factor(obs[0], ar_u_dmu, obs[1], r_cur.ar_weight)
+                if tg is not None:
+                    lb_n = lb_n_base + tg
+                    b_n = np.exp(lb_n - lb_n.max())
             else:
                 r_ll = r_cur.emit(rumble_list[t + 1])
                 if isinstance(r_ll, np.ndarray):
-                    lb_n = lb_n_base + r_ll
+                    lb_n = lb_n_base + r_ll + (tg if tg is not None else 0.0)
+                    b_n = np.exp(lb_n - lb_n.max())
+                elif tg is not None:
+                    lb_n = lb_n_base + tg
                     b_n = np.exp(lb_n - lb_n.max())
 
         f_all = None
@@ -928,16 +977,25 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
             r_emit_ll = None
             if r_trk is not None and seen_door and r_trk.delta is not None:
                 r_off = r_trk.delta
+                tg = _tone_gate_vec(t + 1, r_off)
                 if use_ar_rumble:
                     obs = r_trk.ar_obs(rumble_list[t], rumble_list[t + 1])
                     if obs is not None:
                         ar_obs = obs
                         af_u = emissions.ar1_rumble_factor(obs[0], ar_u_dmu, obs[1], r_trk.ar_weight)
+                    if tg is not None:
+                        r_emit_ll = tg
+                        lb_n = lb_n_base + tg
+                        b_n = np.exp(lb_n - lb_n.max())
                 else:
                     r_ll = r_trk.emit(rumble_list[t + 1])
                     if isinstance(r_ll, np.ndarray):
-                        r_emit_ll = r_ll
-                        lb_n = lb_n_base + r_ll
+                        r_emit_ll = r_ll + (tg if tg is not None else 0.0)
+                        lb_n = lb_n_base + r_emit_ll
+                        b_n = np.exp(lb_n - lb_n.max())
+                    elif tg is not None:
+                        r_emit_ll = tg
+                        lb_n = lb_n_base + tg
                         b_n = np.exp(lb_n - lb_n.max())
             al_t = alpha[t]
             f_all = None
@@ -1052,6 +1110,8 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
                 ar_y_live[t], ar_sd_live[t] = ar_obs
                 settled_ar_key[t] = ar_obs
                 settled_ar_u[t] = af_u
+                if tone_full is not None:
+                    log_b_live[t + 1], b[t + 1] = lb_n, b_n
             elif not use_ar_rumble:
                 log_b_live[t + 1], b[t + 1] = lb_n, b_n
         if cal is not None:
