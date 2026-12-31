@@ -2,9 +2,10 @@
 
     state = (mode, regime, speed)
 
-  mode    moving, or one of five ways of standing at a platform, visited in order:
-          stopped (doors not yet open) -> door-open chime -> doors open
-          -> door-close chime -> stopped (doors closed) -> moving
+  mode    moving, or one of four ways of standing at a platform, in a cycle:
+          stopped (doors closed) -> door-open chime -> doors open -> door-close chime
+          -> stopped (doors closed) -> moving
+          (the 6-mode labels' PRE and POST both map to the single doors-closed state)
   regime  when moving: braking, coasting, or accelerating: how the speed changed over the
           last second. It is what gives the dynamics a memory: a train that is braking
           keeps braking, and doesn't switch to accelerating from one second to the next
@@ -27,7 +28,7 @@ DT = 1.0  # s per frame
 DV = 0.25  # m/s
 V_MAX = 38.0  # m/s; the line limit is 79 mph = 35.3 m/s
 N_V = int(V_MAX / DV)
-STOPPED = [PRE, OPEN_CHIME, OPEN, CLOSE_CHIME, POST]  # modes 1..5 -> state index mode - 1
+STOPPED = [PRE, OPEN_CHIME, OPEN, CLOSE_CHIME]  # 0: doors closed (PRE+POST), 1..3: chimes & open
 N_STOPPED = len(STOPPED)
 
 BRAKING, COASTING, ACCEL = range(3)
@@ -63,7 +64,9 @@ def regime_probs(post: np.ndarray) -> np.ndarray:
 
 
 def idx(mode: int) -> int:
-    """State index of a stopped mode."""
+    """State index of a stopped mode (PRE and POST share the single doors-closed state 0)."""
+    if mode == POST:
+        return 0
     assert mode in STOPPED
     return mode - 1
 

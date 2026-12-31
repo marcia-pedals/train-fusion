@@ -18,13 +18,12 @@ import math
 import numpy as np
 
 from features import comb, frames, phone_state
-from labels.frames import CLOSE_CHIME, MOVING, OPEN, OPEN_CHIME, POST, PRE
+from labels.frames import CLOSE_CHIME, MOVING, OPEN, OPEN_CHIME, PRE
 from model import states
 from model.fit import CHIME_EDGES
 
 ALL = ("chime", "tone", "wheel", "rumble", "vib", "sway", "accel")
-P_RESUME = 0.01  # per s: pulling away again without the doors having opened (signal stop)
-P_REOPEN = 0.002  # per s: doors re-opening after they closed
+P_DOOR_OPEN = 0.002  # per s: doors opening from a closed-door stand
 ACCEL_OUTLIER = (0.05, 1.0)  # share and sd (m/s^2) of readings that aren't the train (a nudge)
 LEVEL_OUTLIER, LEVEL_FLOOR = 0.1, 0.1  # share of such levels; their density relative to the peak
 # Per-recording rumble gain offset (dB): different phones and mic modes differ by ~10 dB, and
@@ -57,7 +56,7 @@ N_ST = states.N_STOPPED
 
 
 def _level_speed_mu(q: dict) -> np.ndarray:
-    """[N_ST + N_V] expected level (dB) for the 5 stopped modes then each moving speed."""
+    """[N_ST + N_V] expected level (dB) for the 4 stopped states then each moving speed."""
     knots, mean = np.asarray(q["knots"]), np.asarray(q["mean"])
     st = np.asarray(q["stopped_mean"], float) if "stopped_mean" in q else np.full(N_ST, mean[0], float)
     return np.r_[st, np.interp(states.V_MOVING, knots[1:], mean[1:])]
@@ -386,14 +385,16 @@ def transition(p: dict, reanchor: bool = True) -> np.ndarray:
             launch[states.moving(r, np.arange(M))] = pr * up / up.sum()
     launch /= launch.sum()
     dwell = {m: 1.0 / max(v, 1.01) for m, v in ((int(k), v) for k, v in p["dwell"].items())}
-    order = [PRE, OPEN_CHIME, OPEN, CLOSE_CHIME, POST]
-    for a, b in zip(order[:-1], order[1:]):
-        A[states.idx(a), states.idx(b)] = dwell[a]
-    A[states.idx(PRE)] += P_RESUME * launch
-    A[states.idx(POST)] += dwell[POST] * launch
-    A[states.idx(POST), states.idx(OPEN_CHIME)] = P_REOPEN
-    for m in order:
-        A[states.idx(m), states.idx(m)] = 1.0 - A[states.idx(m)].sum()
+    closed, open_ch, open_, close_ch = (states.idx(m) for m in (PRE, OPEN_CHIME, OPEN, CLOSE_CHIME))
+    # 4-state stop cycle: CLOSED -> OPEN_CHIME -> OPEN -> CLOSE_CHIME -> CLOSED, with
+    # stopping and pulling away at the single doors-closed state
+    A[closed, open_ch] = P_DOOR_OPEN
+    A[closed] += dwell[PRE] * launch
+    A[open_ch, open_] = dwell[OPEN_CHIME]
+    A[open_, close_ch] = dwell[OPEN]
+    A[close_ch, closed] = dwell[CLOSE_CHIME]
+    for i in range(states.N_STOPPED):
+        A[i, i] = 1.0 - A[i].sum()
     if reanchor:
         A *= 1 - P_REANCHOR
         A[:, states.idx(OPEN_CHIME)] += P_REANCHOR
