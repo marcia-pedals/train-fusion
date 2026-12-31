@@ -54,13 +54,14 @@ DYN_PRIOR = 10.0  # pseudo-seconds of the regime's distribution over all speeds
 CLAMP_N = 20  # seconds: a step table's centre isn't extended past the speeds with fewer than this beyond them
 DWELL_PRIOR_S = {OPEN_CHIME: 6.0, CLOSE_CHIME: 8.0}
 DWELL_PRIOR_WEIGHT = 2.0
-# Mean dwell of the three waits (stopped before the doors open, doors open, stopped after
-# they close), set rather than fitted: a train can be held at a platform for many minutes,
-# and the labels have too few such holds to learn it. With the fitted means (2-21 s) every
-# second of a long hold cost evidence, and a stand that the sensors can't tell from slow
-# motion (phone in a hand) read as moving. At 1200 s a second's wait costs ~0.001 nats, and
-# leaving the wait costs log(1200) ~ 7 nats once, which a door chime or a departure pays easily.
+# Mean dwell of the two waits (doors closed, doors open), set rather than fitted: a train
+# can be held for many minutes, and the labels have too few such holds to learn it. With
+# the fitted means (2-21 s) every second of a long hold cost evidence, and a stand that the
+# sensors can't tell from slow motion (phone in a hand) read as moving. Doors-open stays at
+# 1200 s (~0.001 nats/s, ~7 nats to leave without a chime); doors-closed (PRE+POST merged)
+# uses 300 s (~0.003 nats/s, ~5.7 nats to pull away) to avoid unnecessary departure lag.
 LONG_WAIT_S = 1200.0
+CLOSED_WAIT_S = 300.0
 MIN_LEVEL_FRAMES = 15
 # Winsorize level residuals at +-3 sd before computing sample autocorrelation: mean, sd and
 # ar_sd already use medians/MAD (matching emissions.LEVEL_OUTLIER), whereas unclipped sums of
@@ -125,17 +126,18 @@ def fit_level(xs: list[np.ndarray], labels: list[FrameLabels], masks: list[np.nd
     """x ~ N(mean(v), sd): mean piecewise linear over LEVEL_V_KNOTS (knot 0 = standing).
     With `per_ride_offset=True`, each recording has its own scalar offset (for gain-dependent
     measurements like audio rumble), and `mean` is anchored at 0 for standing (OPEN when
-    `stopped_modes=True`, else v = 0). With `stopped_modes=True`, each of the 5 stopped modes
-    (PRE, OPEN_CHIME, OPEN, CLOSE_CHIME, POST) gets its own mean (`stopped_mean`). With
-    `ar1=True`, also fits AR(1) residual parameters (`ar_phi`, `ar_sd`, `ar_weight`) where
+    `stopped_modes=True`, else v = 0). With `stopped_modes=True`, each of the 4 stopped states
+    (doors closed [PRE+POST], OPEN_CHIME, OPEN, CLOSE_CHIME) gets its own mean (`stopped_mean`).
+    With `ar1=True`, also fits AR(1) residual parameters (`ar_phi`, `ar_sd`, `ar_weight`) where
     `ar_weight` preserves the long-run steady-state precision 1 / (tau * sd^2)."""
     knots = LEVEL_V_KNOTS
     n_st = states.N_STOPPED
     open_idx = states.idx(OPEN)
     if stopped_modes:
+        st_idx = lambda m: np.where(m == POST, 0, np.clip(m - 1, 0, n_st - 1))
         oks = [m & l.confident & np.isfinite(l.v) & np.isfinite(x)
-               & ((l.v > 0) | ((l.mode >= 1) & (l.mode <= n_st))) for x, m, l in zip(xs, masks, labels)]
-        ks = [np.where(l.v == 0, np.clip(l.mode - 1, 0, n_st - 1),
+               & ((l.v > 0) | ((l.mode >= 1) & (l.mode <= POST))) for x, m, l in zip(xs, masks, labels)]
+        ks = [np.where(l.v == 0, st_idx(l.mode),
                        n_st + np.digitize(l.v, (knots[1:-1] + knots[2:]) / 2)) for l in labels]
         n_cats = n_st + len(knots) - 1
         anchor_idx = open_idx
@@ -189,7 +191,7 @@ def fit_level(xs: list[np.ndarray], labels: list[FrameLabels], masks: list[np.nd
         mv_means = means[n_st:]
         st_means = means[:n_st]
         mu_all = np.concatenate([
-            np.where(l.v == 0, st_means[np.clip(l.mode - 1, 0, n_st - 1)],
+            np.where(l.v == 0, st_means[st_idx(l.mode)],
                      np.interp(np.nan_to_num(l.v), knots[1:], mv_means))
             for l in labels
         ])
@@ -440,8 +442,8 @@ def dynamics_observations(labels: list[FrameLabels]):
 
 
 def fit_dwell(labels: list[FrameLabels]) -> dict:
-    """Mean seconds in each stopped mode: the chimes' from complete visits, the waits LONG_WAIT_S."""
-    out = {str(mode): LONG_WAIT_S for mode in (PRE, OPEN, POST)}
+    """Mean seconds in each stopped state: chimes from complete visits, waits fixed."""
+    out = {str(PRE): CLOSED_WAIT_S, str(OPEN): LONG_WAIT_S}
     for mode in DWELL_PRIOR_S:
         durs = []
         for l in labels:

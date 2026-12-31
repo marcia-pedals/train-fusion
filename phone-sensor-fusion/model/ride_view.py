@@ -45,7 +45,7 @@ from common import paths
 from common.recording import Recording
 from features import frames, phone_state, spectrogram
 from labels import load
-from labels.frames import CLOSE_CHIME, MOVING, OPEN_CHIME, UNKNOWN, FrameLabels, MODE_NAMES
+from labels.frames import CLOSE_CHIME, MOVING, OPEN, OPEN_CHIME, POST, PRE, UNKNOWN, FrameLabels, MODE_NAMES
 from maps import track as trackmod
 from model import emissions, fit, states, stations
 from model.infer import Result
@@ -187,7 +187,9 @@ def _levels(p: dict, f: dict, rumble_offset: float | None = None,
     rumble_curve = curve(rq)
     if rumble_curve:
         if "stopped_mean" in rq:
-            rumble_curve["stopped_mean"] = list(rq["stopped_mean"])
+            st = rq["stopped_mean"]
+            # Viewer indexes stopped_mean by label mode 1..5 (PRE..POST); map merged POST -> CLOSED
+            rumble_curve["stopped_mean"] = [st[states.idx(m)] for m in (PRE, OPEN_CHIME, OPEN, CLOSE_CHIME, POST)]
         for k in ("ar_phi", "ar_sd", "ar_weight"):
             if k in rq:
                 rumble_curve[k] = rq[k]

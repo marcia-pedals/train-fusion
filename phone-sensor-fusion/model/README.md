@@ -4,30 +4,32 @@ Two small HMMs, one on top of the other.
 
 ## Layer 1: mode, regime and speed, once per second (`states.py`, `emissions.py`, `infer.py`)
 
-Hidden state = (mode, regime, speed), 461 states:
+Hidden state = (mode, regime, speed), 460 states:
 
 - **moving** at one of 152 speeds, 0.25 … 38 m/s, in one of three **regimes**: braking,
   coasting, or accelerating (how the speed changed over the last second);
-- or standing, in one of five modes visited in order: **stopped, doors not yet open →
-  door-open chime → doors open → door-close chime → stopped, doors closed** → moving.
+- or standing, in one of four modes visited in a cycle: **stopped, doors closed →
+  door-open chime → doors open → door-close chime → stopped, doors closed** → moving
+  (merging the 6-mode labels' `PRE` and `POST`).
 
 Transitions (per second):
 
 - moving: the next second's regime is drawn from P(regime | regime, speed), then the speed
   changes by a step drawn from P(step | that regime, speed); a step that reaches 0 means
-  stopping. Both are tables per speed, learned from the speed labels (below);
-- standing: leave each mode with probability 1 / (its mean duration); from
-  "stopped, doors closed" pull away accelerating, with a positive step. The chimes' durations are learned; the three
-  waits (before the doors open, doors open, after they close) are set to a mean of 1200 s
-  (`fit.LONG_WAIT_S`). A train can be held for many minutes, and with the learned means
-  (2-21 s) every second of a long hold counted against standing: one that the sensors can't
-  tell from slow motion (phone in a hand) read as moving. At 1200 s a waiting second costs
-  ~0.001 nats, and ending the wait ~7 nats once, which a chime or a departure pays easily;
-- rare escapes: pull away again without the doors having opened (1 %/s), doors re-open
-  (0.2 %/s), and from *any* state straight into the door-open chime (10⁻⁶/s). The last one
-  is what lets a chime override a wrong belief (in hindsight smoothing and `smooth_upto`,
-  restricted to the first door-open chime cluster at boarding so later stops cannot bypass
-  braking and poison the accelerometer zero fit).
+  stopping into "stopped, doors closed". Both are tables per speed, learned from the speed
+  labels (below);
+- standing: leave each chime mode with probability 1 / (its learned mean duration); from
+  "stopped, doors closed" pull away accelerating with a positive step (1 / 300 s,
+  `fit.CLOSED_WAIT_S`) or enter the door-open chime (`P_DOOR_OPEN = 0.002`/s); leave
+  "doors open" at 1 / 1200 s (`fit.LONG_WAIT_S`). A train can be held for many minutes,
+  and with the learned wait means (2–21 s) every second of a long hold counted against
+  standing: one that the sensors can't tell from slow motion (phone in a hand) read as
+  moving. Fixed long waits keep a waiting second nearly free (~0.001–0.003 nats) while
+  letting a door chime or a departure end the wait cleanly;
+- re-anchoring: from *any* state straight into a heard door chime (`P_REANCHOR = 10⁻⁶`/s,
+  open or close). This lets a door chime override a wrong belief (in hindsight smoothing
+  and `smooth_upto`, restricted to the first door-chime cluster at boarding so later stops
+  cannot bypass braking and poison the accelerometer zero fit).
 
 There is no "not on the train" state. Whether the rider is aboard is labelled
 (`presence.csv`) but not modelled: the recordings hold under a minute of

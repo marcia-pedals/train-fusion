@@ -89,18 +89,19 @@ def _dynamics(M=2):
 
 
 def test_transition_matrix_is_a_stop_cycle():
-    p = {"dynamics": _dynamics(), "dwell": {"1": 2.0, "2": 6.0, "3": 20.0, "4": 8.0, "5": 5.0}}
+    p = {"dynamics": _dynamics(), "dwell": {"1": 5.0, "2": 6.0, "3": 20.0, "4": 8.0}}
     A = emissions.transition(p)
     assert A.shape == (states.N, states.N) and np.allclose(A.sum(axis=1), 1)
-    PRE, CHIME, OPEN, CLOSE, POST = range(5)
-    assert A[PRE, CHIME] > 0.4 and A[CHIME, OPEN] > 0.1 and A[OPEN, CLOSE] > 0.04
+    CLOSED, CHIME, OPEN, CLOSE = range(4)
+    assert A[CLOSED, CHIME] >= emissions.P_DOOR_OPEN * 0.99 and A[CHIME, OPEN] > 0.1
+    assert A[OPEN, CLOSE] > 0.04 and A[CLOSE, CLOSED] > 0.1
     assert A[OPEN, states.N_STOPPED:].sum() == 0  # doors open: can't pull away
     # pulling away is accelerating, as p_launch says
-    out = A[POST, states.N_STOPPED:].sum()
-    acc = A[POST, states.moving(states.ACCEL, np.arange(states.N_V))].sum()
+    out = A[CLOSED, states.N_STOPPED:].sum()
+    acc = A[CLOSED, states.moving(states.ACCEL, np.arange(states.N_V))].sum()
     assert out > 0.1 and np.isclose(acc, out)
-    assert A[states.moving(states.BRAKING, 0), PRE] > 0.2  # slowest braking state can stop
-    assert A[states.moving(states.ACCEL, 0), PRE] < 0.03  # accelerating can't, unless it switches
+    assert A[states.moving(states.BRAKING, 0), CLOSED] > 0.2  # slowest braking state can stop
+    assert A[states.moving(states.ACCEL, 0), CLOSED] < 0.03  # accelerating can't, unless it switches
     assert A[states.moving(states.BRAKING, 40), :states.N_STOPPED].sum() < 1e-5  # at 10 m/s only via the chime re-anchor
     # braking at 10 m/s: mostly stays braking, and slows down
     row = A[states.moving(states.BRAKING, 40)]
@@ -289,7 +290,7 @@ def test_current_belief_and_pending_smoothing_match_wheel_delayed_filter():
             "rumble": {
                 "knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
                 "mean": [0.0, -1.0, 1.0, 3.0, 5.0, 7.0, 8.5, 9.5, 10.0],
-                "stopped_mean": [-3.0, -1.5, 0.0, -0.5, -3.5],
+                "stopped_mean": [-3.0, -1.5, 0.0, -0.5],
                 "sd": 2.5, "weight": 0.1, "ar_phi": 0.7, "ar_sd": 1.5, "ar_weight": 0.3,
             },
             "vib": None,
@@ -377,7 +378,7 @@ def test_causal_stop_reprojection_is_strictly_causal_and_wheel_lag_safe():
             "rumble": {
                 "knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
                 "mean": [0.0, -1.0, 1.0, 3.0, 5.0, 7.0, 8.5, 9.5, 10.0],
-                "stopped_mean": [-3.0, -1.5, 0.0, -0.5, -3.5],
+                "stopped_mean": [-3.0, -1.5, 0.0, -0.5],
                 "sd": 2.5, "weight": 0.1, "ar_phi": 0.7, "ar_sd": 1.5, "ar_weight": 0.3,
             },
             "vib": None,
@@ -581,7 +582,7 @@ def test_fit_level_stopped_modes_and_ar1():
     from model import fit
 
     rng = np.random.default_rng(13)
-    true_stopped = np.array([-4.5, -2.5, 0.0, -0.5, -5.0])  # PRE, OPEN_CHIME, OPEN, CLOSE_CHIME, POST
+    true_stopped = np.array([-4.75, -2.5, 0.0, -0.5])  # CLOSED (PRE+POST), OPEN_CHIME, OPEN, CLOSE_CHIME
     true_mv = np.array([-2.5, 0.0, 2.5, 5.5, 8.0, 8.5, 9.5, 9.5])
     phi_true = 0.75
     xs, labels, masks = [], [], []
@@ -590,7 +591,7 @@ def test_fit_level_stopped_modes_and_ar1():
                       np.full(20, CLOSE_CHIME), np.full(30, POST), np.full(240, MOVING)]
         v = np.r_[np.zeros(160), np.linspace(1.0, 35.0, 240)]
         T = len(v)
-        mu = np.where(v == 0, true_stopped[np.clip(modes - 1, 0, 4)],
+        mu = np.where(v == 0, true_stopped[np.where(modes == POST, 0, np.clip(modes - 1, 0, 3))],
                       np.interp(v, fit.LEVEL_V_KNOTS[1:], true_mv))
         # Generate AR(1) background + small white noise
         e = np.zeros(T)
@@ -732,7 +733,7 @@ def test_seen_door_ignores_false_chime_and_multistep_reanchor_forgets_rumble():
             "rumble": {
                 "knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
                 "mean": [0.0, -1.0, 1.0, 3.0, 5.0, 7.0, 8.5, 9.5, 10.0],
-                "stopped_mean": [-3.0, -1.5, 0.0, -0.5, -3.5],
+                "stopped_mean": [-3.0, -1.5, 0.0, -0.5],
                 "sd": 2.0, "weight": 0.1, "ar_phi": 0.7, "ar_sd": 1.5, "ar_weight": 0.3,
             },
             "vib": None,
@@ -1018,7 +1019,7 @@ def test_wheel_and_tone_power_gates():
             "rumble": {
                 "knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
                 "mean": [0.0, -2.5, 0.0, 2.0, 4.5, 6.5, 7.5, 8.5, 8.5],
-                "stopped_mean": [-5.0, -3.0, 0.0, -1.0, -5.0],
+                "stopped_mean": [-5.0, -3.0, 0.0, -1.0],
                 "sd": 2.5, "weight": 0.07, "ar_phi": 0.7, "ar_sd": 1.5, "ar_weight": 0.35,
             },
             "vib": None,
