@@ -316,7 +316,7 @@ export function useTracks(ride: Ride, tiles: RideTiles,
     const modeSmoothTiles = makeStackTiles(s.mode_smooth, MODE_COLORS, 44);
     // standing, then the regimes in model/states.py's order, coloured as on the dynamics page
     const regimeShort = ["standing", ...(meta.regime_names ?? [])];
-    const regimeColors = [cssVar("--line-strong"), cssVar("--reg-0"), cssVar("--reg-1"), cssVar("--reg-2")];
+    const regimeColors = [cssVar("--line-strong"), cssVar("--reg-0"), cssVar("--reg-1"), cssVar("--reg-2"), cssVar("--reg-3")];
     const regimeLegend = <span className="legend-row">{regimeShort.map((name, k) => <Key key={name} color={regimeColors[k]} square>{name}</Key>)}</span>;
     const regimeStack = (key: string, name: string, short: string, ps: number[][]): Track => {
       const stackTiles = makeStackTiles(ps, regimeColors, 44);

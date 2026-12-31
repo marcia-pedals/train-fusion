@@ -750,9 +750,7 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
     d0, d1, d2 = emissions.DOOR_STATES
     jump_states = V > along.MAX_DV * states.DT
     _fast_i0 = int(np.searchsorted(states.V_MOVING, along.FAST_V))
-    fs0, fe0 = N_ST + _fast_i0, N_ST + N_V
-    fs1, fe1 = N_ST + N_V + _fast_i0, N_ST + 2 * N_V
-    fs2, fe2 = N_ST + 2 * N_V + _fast_i0, N_ST + 3 * N_V
+    _fast_slices = tuple((N_ST + r * N_V + _fast_i0, N_ST + (r + 1) * N_V) for r in range(states.N_R))
     P_R = emissions.P_REANCHOR
     ar_bwd_inv = ar_inv[base["Aq_T_perm"]] if ar_inv is not None else None
     plain_buf = np.empty(N)
@@ -869,7 +867,7 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
         al_no_acc = None
         if (cal is not None and (not cur_is_stop) and turn_t < along.CALM_TURNING
                 and locked
-                and (float(al_t[fs0:fe0].sum()) + float(al_t[fs1:fe1].sum()) + float(al_t[fs2:fe2].sum())) >= 0.9):
+                and sum(float(al_t[a:b].sum()) for a, b in _fast_slices) >= 0.9):
             plain_buf.fill(0.0)
             _sparsetools.csr_matvec(N, N, Aq_indptr, Aq_indices, d_base, al_t, plain_buf)
             if h_t:
@@ -1031,7 +1029,7 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
             al_no_acc = None
             if (cal is not None and (not cur_stp) and turn_t < along.CALM_TURNING
                     and locked
-                    and (float(al_t[fs0:fe0].sum()) + float(al_t[fs1:fe1].sum()) + float(al_t[fs2:fe2].sum())) >= 0.9):
+                    and sum(float(al_t[a:b].sum()) for a, b in _fast_slices) >= 0.9):
                 plain_buf.fill(0.0)
                 _sparsetools.csr_matvec(N, N, Aq_indptr, Aq_indices, d_base, al_t, plain_buf)
                 if h_t:

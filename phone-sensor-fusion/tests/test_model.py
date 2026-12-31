@@ -78,14 +78,19 @@ def test_smooth_upto_is_smoothing_the_prefix():
 
 
 def _dynamics(M=2):
-    """Flat steps for every regime and speed; regimes kept 95 % of the time."""
+    """Flat steps for every regime and speed; normal regimes kept 95 % of the time, EBRAKE rare."""
     n = states.N_V + 1
     step = {states.BRAKING: [0.5, 0.3, 0.2, 0.0, 0.0], states.COASTING: [0.1, 0.2, 0.4, 0.2, 0.1],
-            states.ACCEL: [0.0, 0.0, 0.2, 0.3, 0.5]}
+            states.ACCEL: [0.0, 0.0, 0.2, 0.3, 0.5], states.EBRAKE: [0.7, 0.3, 0.0, 0.0, 0.0]}
     p_step = [[step[r]] * n for r in range(states.N_R)]
-    stay, move = 0.95, 0.05 / (states.N_R - 1)
-    p_regime = [[[stay if r2 == r else move for r2 in range(states.N_R)]] * n for r in range(states.N_R)]
-    return {"max_step": M, "p_step": p_step, "p_regime": p_regime, "p_launch": [0.0, 0.0, 1.0]}
+    p_regime = []
+    for r in range(states.N_R):
+        if r == states.EBRAKE:
+            row = [0.12, 0.03, 0.0, 0.85]
+        else:
+            row = [0.95 if r2 == r else (1e-4 if r2 == states.EBRAKE else (0.05 - 1e-4) / 2) for r2 in range(states.N_R)]
+        p_regime.append([row] * n)
+    return {"max_step": M, "p_step": p_step, "p_regime": p_regime, "p_launch": [0.0, 0.0, 1.0, 0.0]}
 
 
 def test_transition_matrix_is_a_stop_cycle():
@@ -937,9 +942,10 @@ def test_sway_emission_uses_resting_and_held_curves_and_skips_handled():
     assert np.all(emissions.log_emissions(p, {}, phone, use=("sway",)) == 0.0)
 
 
-def test_fit_dynamics_adds_asymmetric_ebrake_tail():
-    """fit_dynamics extends p_step to +-DYN_EBRAKE_MAX_STEP with a decaying floor only on
-    negative braking steps (-DYN_MAX_STEP .. -DYN_EBRAKE_MAX_STEP) at moving speeds."""
+def test_fit_dynamics_includes_ebrake_regime():
+    """fit_dynamics adds a 4th persistent EBRAKE regime covering -2.50..-1.00 m/s^2 with
+    rare entry, high persistence, and zero launch probability, while learned regimes stay
+    within +-DYN_MAX_STEP."""
     from labels.frames import FrameLabels
     from model import fit
     # Minimal synthetic speed profile with accel, cruise, and braking segments
@@ -953,16 +959,86 @@ def test_fit_dynamics_adds_asymmetric_ebrake_tail():
     M, M_out = fit.DYN_MAX_STEP, fit.DYN_EBRAKE_MAX_STEP
     assert d["max_step"] == M_out
     ps = np.asarray(d["p_step"])
+    pr = np.asarray(d["p_regime"])
     assert ps.shape == (states.N_R, states.N_V + 1, 2 * M_out + 1)
+    assert pr.shape == (states.N_R, states.N_V + 1, states.N_R)
     assert np.allclose(ps.sum(axis=2), 1.0, atol=1e-5)
-    # Braking moving speeds have strictly positive decaying tail from -M down to -M_out
-    tail = ps[states.BRAKING, 1:, :M_out - M + 1]  # steps -M_out .. -M
-    assert (tail > 0).all()
-    assert (np.diff(tail, axis=1) >= -1e-7).all()  # non-decreasing from -M_out up to -M
-    # Positive steps > +M stay exact 0 for all regimes, and negative steps < -M stay 0 for coasting/accel
+    assert np.allclose(pr.sum(axis=2), 1.0, atol=1e-5)
+    # Learned regimes stay within +-M; EBRAKE concentrates in -2.50..-1.00 m/s^2
+    assert np.all(ps[:fit.N_LEARNED_R, :, :M_out - M] == 0.0)
     assert np.all(ps[:, :, M_out + M + 1:] == 0.0)
-    assert np.all(ps[states.COASTING, :, :M_out - M] == 0.0)
-    assert np.all(ps[states.ACCEL, :, :M_out - M] == 0.0)
+    assert np.all(ps[states.EBRAKE, :, :M_out - 4] > 0.0)
+    assert np.all(ps[states.EBRAKE, :, M_out - 3:] == 0.0)
+    # Rare entry from normal regimes, persistent stay in EBRAKE, never launched from rest
+    assert np.allclose(pr[:fit.N_LEARNED_R, :, states.EBRAKE], fit.DYN_EBRAKE_ENTER, atol=1e-7)
+    assert np.allclose(pr[states.EBRAKE, :, states.EBRAKE], fit.DYN_EBRAKE_STAY, atol=1e-6)
+    assert d["p_launch"][states.EBRAKE] == 0.0
+
+
+def test_ebrake_regime_tracks_sustained_ebrake_and_rejects_single_nudge():
+    """Online forward filter tracks a sustained -1.8..-2.0 m/s^2 emergency brake to
+    standstill via states.EBRAKE, while ignoring a 1-second -2.0 m/s^2 bump during cruise."""
+    from labels.frames import FrameLabels
+    from model import fit, infer
+
+    # Fit realistic dynamics on synthetic accel / cruise / normal-braking rides
+    v_tr = np.r_[np.zeros(10), np.linspace(0, 26, 40), np.full(40, 26.0), np.linspace(26, 0, 50), np.zeros(10)]
+    lab = FrameLabels(
+        v=v_tr, confident=np.ones(len(v_tr), bool), mode=np.where(v_tr > 0, 0, 1),
+        on_train=np.ones(len(v_tr), int), phone=np.zeros(len(v_tr), int),
+        leg=np.full(len(v_tr), ""), source=np.full(len(v_tr), "accel"),
+    )
+    dyn = fit.fit_dynamics([lab] * 10)
+    p = {
+        "dynamics": dyn,
+        "dwell": {"1": 300.0, "2": 6.0, "3": 1200.0, "4": 8.0, "5": 300.0},
+        "chime": {
+            "open": {"in": [0.05, 0.25, 0.70], "out": [0.99, 0.008, 0.002]},
+            "close": {"in": [0.05, 0.25, 0.70], "out": [0.99, 0.008, 0.002]},
+        },
+        "tone": None, "wheel": None,
+        "level": {"rumble": None, "vib": None},
+    }
+    # Build a synthetic ride: door stop [0..10], depart at +0.8 m/s^2 to 24 m/s [10..40],
+    # cruise [40..70] with a 1-second -2.0 m/s^2 bump at t=55, then ebrake at -1.9 m/s^2 [70..83] to rest [83..100].
+    T = 100
+    a_true = np.zeros(T)
+    a_true[10:40] = 0.8
+    a_true[55] = -2.0  # 1-second bump during cruise (true speed stays 24 m/s)
+    a_true[70:82] = -1.9
+    a_true[82] = -1.2
+    acc = np.tile([0.0, 0.0, -1.0], (T, 1)).astype(np.float32)
+    # acc_mid[t] = (acc[t] + acc[t+1]) / 2 gives a_along = -(acc_mid - g) * G . u
+    # Set acc[t] = g - (a_true[t] / G) * e_x so step averages match a_true smoothly.
+    acc[:, 0] = -(a_true / 9.80665).astype(np.float32)
+    sway = np.zeros((T, 3, 3), np.float32)
+    sway[12:83, 1, 1] = 0.04 ** 2  # lateral sway along y -> travel axis along x
+    oc = np.zeros(T, np.float32); oc[1:5] = 0.9
+    cc = np.zeros(T, np.float32); cc[5:9] = 0.9
+    f_tone = np.arange(0.0, 200.0, 2.0)
+    f_acc = np.arange(0.0, 50.0, 0.25)
+    q_id = np.tile([0.0, 0.0, 0.0, 1.0], (T, 1)).astype(np.float32)
+    f = {
+        "open_chime": oc, "close_chime": cc,
+        "tone_spec": np.zeros((T, len(f_tone)), np.float32), "tone_f": f_tone,
+        "accel_spec": np.zeros((T, len(f_acc)), np.float32), "accel_f": f_acc,
+        "_steady_tone_spec": np.zeros((T, len(f_tone)), np.float32),
+        "_steady_accel_spec": np.zeros((T, len(f_acc)), np.float32),
+        "rumble_db": np.full(T, -45.0, np.float32),
+        "vib_db": np.full(T, -30.0, np.float32),
+        "gyro_rms": np.full(T, -2.0, np.float32),
+        "acc_frame": acc, "frame_q": q_id, "acc_live": acc, "live_q": q_id,
+        "live_ok": np.ones(T, bool),
+        "sway_cov_live": sway, "sway_cov_frame": sway,
+    }
+    res = infer.infer(p, f, use=("chime", "accel"))
+    p_eb = states.regime_probs(res.alpha)[:, states.EBRAKE]
+    # 1-second bump at t=55 is rejected as an outlier (does not drop speed or lock into EBRAKE)
+    assert res.v_filt[58] > 22.0
+    assert p_eb[56] < 0.5
+    # Sustained emergency brake [70..83] enters EBRAKE and tracks down to standstill
+    assert p_eb[74:81].min() > 0.9
+    assert res.v_filt[84] < 1.0
 
 
 def test_wheel_and_tone_power_gates():

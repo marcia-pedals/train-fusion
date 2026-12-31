@@ -4,10 +4,12 @@ Two small HMMs, one on top of the other.
 
 ## Layer 1: mode, regime and speed, once per second (`states.py`, `emissions.py`, `infer.py`)
 
-Hidden state = (mode, regime, speed), 460 states:
+Hidden state = (mode, regime, speed), 612 states:
 
-- **moving** at one of 152 speeds, 0.25 … 38 m/s, in one of three **regimes**: braking,
-  coasting, or accelerating (how the speed changed over the last second);
+- **moving** at one of 152 speeds, 0.25 … 38 m/s, in one of four **regimes**: braking,
+  coasting, accelerating, or emergency braking (`ebrake`, a rare persistent hard-braking
+  regime covering −2.50 … −1.00 m/s² so sustained emergency stops pay the rarity penalty
+  once instead of losing to the accelerometer outlier floor every second);
 - or standing, in one of four modes visited in a cycle: **stopped, doors closed →
   door-open chime → doors open → door-close chime → stopped, doors closed** → moving
   (merging the 6-mode labels' `PRE` and `POST`).

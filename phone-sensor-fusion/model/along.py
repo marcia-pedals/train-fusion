@@ -59,9 +59,12 @@ ZERO_SD_PER_RAD_S = 1.0
 ZERO_START_SD = 2.0  # m/s^2: initial gravity uncertainty before a calm stop pins it
 
 # Normal speed changes stay within +-MAX_DV (m/s^2); emergency braking reaches -MAX_BRAKE_DV.
-# Larger speed changes are re-anchor jumps, not train acceleration.
+# Larger speed changes are re-anchor jumps, not train acceleration. Before axis+sign lock,
+# the sign-symmetric 2-D ring caps braking at -RING_MAX_BRAKE_DV so uncalibrated tilt never
+# triggers the EBRAKE regime.
 MAX_DV = 1.5
 MAX_BRAKE_DV = 2.5
+RING_MAX_BRAKE_DV = 1.0
 
 # Turning threshold (rad/s) below which the phone is resting or calmly held (not handled).
 CALM_TURNING = 0.25
@@ -277,6 +280,9 @@ class Live:
         self._dv_real = self.dv[self.real_idx]
         self._dv2 = self.dv * self.dv
         self._dv_real2 = self._dv_real * self._dv_real
+        self.ring_idx = np.flatnonzero((self.dv >= -RING_MAX_BRAKE_DV) & (self.dv <= MAX_DV))
+        self._dv_ring = self.dv[self.ring_idx]
+        self._dv_ring2 = self._dv_ring * self._dv_ring
         self.eps = float(outlier[0])
         self.sd_out2 = float(outlier[1]) ** 2
 
@@ -394,6 +400,7 @@ class Live:
         c = object.__new__(Live)
         c.dv, c.real_idx = self.dv, self.real_idx
         c._dv_real, c._dv2, c._dv_real2 = self._dv_real, self._dv2, self._dv_real2
+        c.ring_idx, c._dv_ring, c._dv_ring2 = self.ring_idx, self._dv_ring, self._dv_ring2
         c.eps, c.sd_out2 = self.eps, self.sd_out2
         c._gx, c._gy, c._gz = self._gx, self._gy, self._gz
         c.g_pinned = self.g_pinned
@@ -838,8 +845,8 @@ class Live:
                 )
             else:
                 factor = _factor_2d_ring(
-                    h2m0, h2m1, var_l + p_iso, p_iso, self.dv, self.real_idx, all_dv,
-                    self.eps, self.sd_out2, self._dv_real, self._dv2, self._dv_real2,
+                    h2m0, h2m1, var_l + p_iso, p_iso, self.dv, self.ring_idx, all_dv,
+                    self.eps, self.sd_out2, self._dv_ring, self._dv2, self._dv_ring2,
                 )
         else:
             factor = None

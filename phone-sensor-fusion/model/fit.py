@@ -33,12 +33,20 @@ CHIME_EDGES = [0.15, 0.7]  # measurement (fraction of the second) -> 3 categorie
 CHIME_PSEUDO = 0.05
 LEVEL_V_KNOTS = np.array([0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0])  # m/s
 DYN_MAX_STEP = 6  # normal speed change per frame in units of DV: +-1.5 m/s^2
-# Emergency-braking tail on p_step[BRAKING]: normal service braking rarely exceeds -1.25 m/s^2,
-# so without a small asymmetric tail down to -2.50 m/s^2 an emergency brake hits the flat
-# ACCEL_OUTLIER floor and the filter coasts through at line speed.
-DYN_EBRAKE_MAX_STEP = 10   # -2.50 m/s^2 (positive steps stay capped at +DYN_MAX_STEP)
-DYN_EBRAKE_TAIL_P0 = 3e-4  # probability floor at -DYN_MAX_STEP (-1.50 m/s^2)
-DYN_EBRAKE_TAIL_DECAY = 0.5  # geometric decay per DV step from -1.50 down to -2.50 m/s^2
+# Emergency braking is modelled as a persistent 4th regime (states.EBRAKE) rather than an
+# independent per-second tail on BRAKING: entering EBRAKE is rare (so a 1 s hand nudge is
+# still rejected by ACCEL_OUTLIER), while staying in it is likely (so a multi-second
+# -1.5..-2.25 m/s^2 emergency stop pays the entry cost once instead of losing to the outlier
+# floor every second). The first N_LEARNED_R regimes (braking, coasting, accelerating) are
+# fitted from labels; EBRAKE is fixed because real emergency stops are too rare to smooth.
+N_LEARNED_R = 3
+DYN_EBRAKE_MAX_STEP = 10  # -2.50 m/s^2 (positive steps stay capped at +DYN_MAX_STEP)
+DYN_EBRAKE_ENTER = 1e-6   # per s: enter EBRAKE from any normal moving regime
+DYN_EBRAKE_STAY = 0.85    # per s: stay in EBRAKE (mean ~6.7 s, or until hitting speed 0)
+DYN_EBRAKE_EXIT = (0.12, 0.03, 0.0)  # per s: leave EBRAKE to (BRAKING, COASTING, ACCEL)
+DYN_EBRAKE_STEPS = {  # step in units of DV (-2.50 .. -1.00 m/s^2) -> relative weight
+    -10: 0.10, -9: 0.16, -8: 0.20, -7: 0.22, -6: 0.20, -5: 0.10, -4: 0.02,
+}
 # regimes: the labelled speed change over 2 * REGIME_HALF + 1 s against +-A_COAST. Traction
 # never gives less than ~0.35 m/s^2 and braking rarely less than ~0.2; coasting (line speed,
 # drag) stays within ~0.1
@@ -295,22 +303,22 @@ def kernel_weights(x: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.ndar
     return w_u[:, inv_idx], h
 
 
-def _switch_table(x: np.ndarray, y: np.ndarray, grid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _switch_table(x: np.ndarray, y: np.ndarray, grid: np.ndarray, n_r: int = N_LEARNED_R) -> tuple[np.ndarray, np.ndarray]:
     """P(next regime | speed) at every speed of `grid`, from observations (speed x, next
     regime y): kernel-weighted counts (kernel_weights()), plus a Dirichlet prior of
     DYN_PRIOR pseudo-seconds distributed like all the observations at any speed, which is
     what a speed the kernel can't collect enough for falls back on.
-    Returns ([len(grid), N_R] probabilities, [len(grid)] kernel sd)."""
-    pooled = np.bincount(y, minlength=states.N_R) + 0.5
+    Returns ([len(grid), n_r] probabilities, [len(grid)] kernel sd)."""
+    pooled = np.bincount(y, minlength=n_r) + 0.5
     pooled = pooled / pooled.sum()
     w_u, inv_idx, h, _, _ = _kernel_weights_unique(x, grid)
     if len(y):
         # Aggregate counts per (unique speed, next regime) before multiplying by w_u
         n_u = w_u.shape[1]
-        u_counts = np.bincount(inv_idx * states.N_R + y, minlength=n_u * states.N_R).reshape(n_u, states.N_R)
+        u_counts = np.bincount(inv_idx * n_r + y, minlength=n_u * n_r).reshape(n_u, n_r)
         counts = w_u @ u_counts
     else:
-        counts = np.zeros((len(grid), states.N_R))
+        counts = np.zeros((len(grid), n_r))
     return (counts + DYN_PRIOR * pooled) / (counts.sum(axis=1, keepdims=True) + DYN_PRIOR), h
 
 
@@ -393,49 +401,57 @@ def fit_dynamics(labels: list[FrameLabels]) -> dict:
     M, M_out = DYN_MAX_STEP, DYN_EBRAKE_MAX_STEP
     shift = M_out - M
     p_step, p_regime, h_step, h_regime, n = [], [], [], [], []
-    for r in range(states.N_R):
+    for r in range(N_LEARNED_R):
         so, wo = step_obs[r], switch_obs[r]
         ps, hs = centred_steps(so, grid)
         ps_pad = np.zeros((len(grid), 2 * M_out + 1))
         ps_pad[:, shift:shift + 2 * M + 1] = ps
-        if r == states.BRAKING:
-            for k, step in enumerate(range(-M, -M_out - 1, -1)):
-                ps_pad[1:, M_out + step] = np.maximum(
-                    ps_pad[1:, M_out + step],
-                    DYN_EBRAKE_TAIL_P0 * (DYN_EBRAKE_TAIL_DECAY ** k),
-                )
-            ps_pad /= ps_pad.sum(axis=1, keepdims=True)
-        pr, hr = _switch_table(wo[:, 0], wo[:, 1].astype(int), grid)
-        p_step.append(ps_pad.round(7).tolist()); p_regime.append(pr.round(7).tolist())
+        pr, hr = _switch_table(wo[:, 0], wo[:, 1].astype(int), grid, n_r=N_LEARNED_R)
+        pr_full = np.empty((len(grid), states.N_R))
+        pr_full[:, :N_LEARNED_R] = pr * (1.0 - DYN_EBRAKE_ENTER)
+        pr_full[:, states.EBRAKE] = DYN_EBRAKE_ENTER
+        p_step.append(ps_pad.round(7).tolist()); p_regime.append(pr_full.round(7).tolist())
         h_step.append(hs.tolist()); h_regime.append(hr.tolist())
         n.append({"steps": len(so), "switches": int((wo[:, 1] != r).sum()), "of": len(wo)})
+    # 4th regime: persistent emergency braking
+    eb_step = np.zeros(2 * M_out + 1)
+    for step, w in DYN_EBRAKE_STEPS.items():
+        eb_step[M_out + step] = w
+    eb_step /= eb_step.sum()
+    eb_reg = np.array([*DYN_EBRAKE_EXIT, DYN_EBRAKE_STAY], float)
+    eb_reg /= eb_reg.sum()
+    p_step.append(np.tile(eb_step, (len(grid), 1)).round(7).tolist())
+    p_regime.append(np.tile(eb_reg, (len(grid), 1)).round(7).tolist())
+    h_step.append([0.0] * len(grid)); h_regime.append([0.0] * len(grid))
+    n.append({"steps": 0, "switches": 0, "of": 0})
     launches = np.array([np.sum((so[:, 0] == 0) & (so[:, 1] > 0)) for so in step_obs]) + 0.5
+    p_launch = (launches / launches.sum()).round(5).tolist() + [0.0]
     return {"max_step": M_out, "a_coast": A_COAST, "p_step": p_step, "p_regime": p_regime,
-            "p_launch": (launches / launches.sum()).round(5).tolist(),
+            "p_launch": p_launch,
             "bandwidth": {"step": h_step, "regime": h_regime}, "n": n}
 
 
 def dynamics_observations(labels: list[FrameLabels]):
-    """What fit_dynamics() counts, per regime, with regime_labels():
+    """What fit_dynamics() counts, per learned regime, with regime_labels():
       steps     [n, 3]: speed, speed change over the next second in steps of DV (clipped to
                 +-DYN_MAX_STEP), and the same unrounded, in m/s per second
       switches  [n, 2]: speed, the regime of the next second
     From consecutive, confidently labelled frames of which at least one is moving."""
     M = DYN_MAX_STEP
-    step_obs = [[] for _ in range(states.N_R)]
-    switch_obs = [[] for _ in range(states.N_R)]
+    step_obs = [[] for _ in range(N_LEARNED_R)]
+    switch_obs = [[] for _ in range(N_LEARNED_R)]
     for l in labels:
         v, c = np.nan_to_num(l.v), l.confident & np.isfinite(l.v)
         g = regime_labels(l.v, l.confident)
         ok = c[:-1] & c[1:] & ((v[:-1] > 0) | (v[1:] > 0)) & (g[:-1] >= 0)
         dv = (v[1:] - v[:-1]) / states.DT
         step = np.clip(np.round(dv * states.DT / states.DV), -M, M)
-        for r in range(states.N_R):
+        for r in range(N_LEARNED_R):
             m = ok & (g[:-1] == r)
             step_obs[r].append(np.c_[v[:-1][m], step[m], dv[m]])
         # the regime the train was in at t (that of the step into t) and the one it takes next
         sw = c[1:-1] & (v[1:-1] > 0) & (g[:-2] >= 0) & (g[1:-1] >= 0)
-        for r in range(states.N_R):
+        for r in range(N_LEARNED_R):
             m = sw & (g[:-2] == r)
             switch_obs[r].append(np.c_[v[1:-1][m], g[1:-1][m]])
     return [np.concatenate(x) for x in step_obs], [np.concatenate(x) for x in switch_obs]

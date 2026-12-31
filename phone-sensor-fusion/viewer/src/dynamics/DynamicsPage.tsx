@@ -22,20 +22,20 @@ interface Dynamics {
   points: {v: number[]; a: number[]; regime: number[]};
 }
 
-/** Each regime's colour, in model/states.py's order (braking, coasting, accelerating). */
+/** Each regime's colour, in model/states.py's order (braking, coasting, accelerating, ebrake). */
 interface Style { color: string }
-const STYLES: Style[] = ["var(--reg-0)", "var(--reg-1)", "var(--reg-2)"].map((color) => ({color}));
+const STYLES: Style[] = ["var(--reg-0)", "var(--reg-1)", "var(--reg-2)", "var(--reg-3)"].map((color) => ({color}));
 
 function Swatch({s}: {s: Style}) {
   return <span className="sq" style={{background: s.color}} />;
 }
 const V_MAX = 38;
-const A_LIM = [-1.6, 1.6] as const;
+const A_LIM = [-2.6, 1.6] as const;
 const M = {l: 46, r: 158, t: 10, b: 30};  // plot margins; the right one holds the direct labels
 
 const BAND = 0.5;  // the central share of each step table the bands cover
 const HIST_BIN = 0.05;  // m/s² per bin in the hovered-speed acceleration histograms
-const HIST_HALF = 32;  // bins -32..+32 centred on multiples of HIST_BIN (-1.6..+1.6 m/s²)
+const HIST_HALF = 52;  // bins -52..+52 centred on multiples of HIST_BIN (-2.6..+2.6 m/s²)
 const HIST_N = 2 * HIST_HALF + 1;
 const HIST_SMOOTH = 1.0;  // Gaussian smoothing sd across adjacent bins (in bins)
 const HIST_KERNEL = (() => {
@@ -294,7 +294,7 @@ function AccelPlot({d, sum, width, cursor, onCursor}: {d: Dynamics; sum: ReturnT
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
     const x = lin(0, V_MAX, M.l, width - M.r), y = lin(A_LIM[0], A_LIM[1], height - M.b, M.t);
-    const cols = ["--reg-0", "--reg-1", "--reg-2"].map(cssVar);
+    const cols = ["--reg-0", "--reg-1", "--reg-2", "--reg-3"].map(cssVar);
     const {v, a, regime} = d.points;
     ctx.globalAlpha = 0.22;
     for (let r = 0; r < cols.length; r++) {
@@ -336,15 +336,18 @@ function AccelHistPlot({d, sum, residuals, width, cursor}: {
   d: Dynamics; sum: ReturnType<typeof summarise>; residuals: RegimeResiduals[]; width: number; cursor: number | null;
 }) {
   const height = 190;
-  const aLo = -(HIST_HALF + 0.5) * HIST_BIN, aHi = (HIST_HALF + 0.5) * HIST_BIN;
+  const aLo = A_LIM[0], aHi = A_LIM[1];
   const x = lin(aLo, aHi, M.l, width - M.r);
   const y = lin(0, 0.4, height - M.b, M.t);
-  const xTicks = ticks(-1.5, 1.5, 0.5);
+  const xTicks = ticks(-2.5, 1.5, 0.5);
   const yTicks = [0, 0.1, 0.2, 0.3, 0.4];
   const si = cursor != null ? nearestSpeedIdx(d.speeds, cursor) : null;
   const speed = si != null ? d.speeds[si] : null;
   const segs = si != null && speed != null
     ? d.regimes.map((_, r) => {
+      if (residuals[r].v.length === 0) {
+        return smoothHistogramPaths(d.p_step[r][si], d.max_step, d.dv, x, y);
+      }
       const hist = regimeHistogram(residuals[r], speed, d.bandwidth.step[r][si], sum[r][si].mean);
       return smoothHistogramPaths(hist, HIST_HALF, HIST_BIN, x, y);
     })
@@ -407,15 +410,16 @@ function SwitchPlot({d, r, width, cursor, onCursor}: {d: Dynamics; r: number; wi
 
 function BandwidthPlot({d, width, cursor, onCursor}: {d: Dynamics; width: number; cursor: number | null; onCursor: (v: number | null) => void}) {
   const height = 210;
+  const learned = d.regimes.map((name, r) => ({name, r})).filter(({r}) => (d.n[r]?.steps ?? 0) > 0);
   return (
     <Plot width={width} height={height} y={[0, 10.5]} yTicks={[0, 2, 4, 6, 8, 10]} yFmt={(t) => `${t}`}
           yLabel="kernel sd (m/s)" cursor={cursor} onCursor={onCursor}>
       {(f) => {
         const st = STYLES;
         return <>
-          {d.regimes.map((_, r) => <path key={r} className="mean" style={{stroke: st[r].color}}
-                                         d={pathOf(d.speeds.map(f.x), d.bandwidth.step[r].map(f.y))} />)}
-          <EndLabels f={f} items={d.regimes.map((name, r) => ({y: f.y(d.bandwidth.step[r][d.speeds.length - 1]), text: name, style: st[r]}))} />
+          {learned.map(({r}) => <path key={r} className="mean" style={{stroke: st[r].color}}
+                                      d={pathOf(d.speeds.map(f.x), d.bandwidth.step[r].map(f.y))} />)}
+          <EndLabels f={f} items={learned.map(({name, r}) => ({y: f.y(d.bandwidth.step[r][d.speeds.length - 1]), text: name, style: st[r]}))} />
         </>;
       }}
     </Plot>
@@ -435,7 +439,7 @@ function Dyn({runs}: {runs: RunMeta[]}) {
   const data = useLoad(() => loadJson<Dynamics>(`${runBase(run)}/dynamics.json`), [run]);
   const [cursor, setCursor] = useState<number | null>(null);
   const [ref, width] = useWidth<HTMLDivElement>();
-  const d = data.status === "ok" && data.value.regimes?.length === 3 ? data.value : null;
+  const d = data.status === "ok" && (data.value.regimes?.length ?? 0) >= 3 ? data.value : null;
   const sum = useMemo(() => d && summarise(d), [d]);
   const residuals = useMemo(() => (d && sum ? prepareResiduals(d, sum) : null), [d, sum]);
   const w = Math.max(600, width - 40);
