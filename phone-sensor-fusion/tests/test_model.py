@@ -781,6 +781,8 @@ def test_seen_door_ignores_false_chime_and_multistep_reanchor_forgets_rumble():
     oc2 = np.zeros(T2, np.float32)
     oc2[2:7] = 0.9
     oc2[65:73] = 0.9
+    cc2 = np.zeros(T2, np.float32)
+    cc2[7:10] = 0.9
     rmb2 = np.full(T2, -47.0, np.float32)
     rmb2[10:65] = -37.5  # consistent with true offset -47 dB at 30 m/s (mu=9.5)
     rmb2[65:73] = -30.0  # loud handling burst at Stop 1
@@ -790,7 +792,7 @@ def test_seen_door_ignores_false_chime_and_multistep_reanchor_forgets_rumble():
     gyro2[65:73] = 0.0  # HANDLED during Stop 1
     f2 = {
         "open_chime": oc2,
-        "close_chime": np.zeros(T2, np.float32),
+        "close_chime": cc2,
         "tone_spec": tone_spec_2,
         "tone_f": f_tone,
         "accel_spec": np.zeros((T2, len(f_acc)), np.float32),
@@ -960,3 +962,90 @@ def test_fit_dynamics_adds_asymmetric_ebrake_tail():
     assert np.all(ps[:, :, M_out + M + 1:] == 0.0)
     assert np.all(ps[states.COASTING, :, :M_out - M] == 0.0)
     assert np.all(ps[states.ACCEL, :, :M_out - M] == 0.0)
+
+
+def test_wheel_and_tone_power_gates():
+    """wheel_ll is smoothly gated by vib_db (resting) and sway_db (held), and tone_ll is
+    gated by relative rumble_db once RumbleLive / rumble_offset is known."""
+    from model import infer
+
+    # 1. wheel_ll power gate across resting (vib_db) and held (sway_db)
+    T = 6
+    f_acc = np.arange(0.0, 50.0, 0.25)
+    wheel_table = [[round(-2.0 + 0.5 * z, 3) for z in range(len(comb.Z_EDGES) + 1)]
+                   for _ in range(len(comb.V_EDGES) + 1)]
+    p_w = {"wheel": {"ratios": [0.5], "llr": [wheel_table]}}
+    spec = np.zeros((T, len(f_acc)), np.float32)
+    spec[:, int(round(10.0 / 0.25))] = 20.0  # strong line at 20 m/s
+    phone = np.array([0, 0, 0, 1, 1, 1], dtype=int)
+    vib = np.array([-65.0, -55.0, -45.0, -65.0, -65.0, -65.0], np.float32)
+    sw_db = np.array([-15.0, -15.0, -15.0, -45.0, -33.0, -20.0])
+    cov = np.zeros((T, 3, 3), np.float32)
+    cov[:, 0, 0] = cov[:, 1, 1] = cov[:, 2, 2] = (10.0 ** (sw_db / 10.0)) / 3.0
+    f_w = {"_steady_accel_spec": spec, "accel_f": f_acc, "vib_db": vib, "sway_cov_live": cov}
+    wl = emissions.wheel_ll(p_w, f_w, phone)
+    # Resting: -65 dB -> 0, -55 dB -> 0.5x full, -45 dB -> 1.0x full
+    assert np.all(wl[0] == 0.0)
+    assert wl[2].max() > 1.0
+    assert np.allclose(wl[1], 0.5 * wl[2], atol=1e-6)
+    # Held: -45 dB sway -> 0, -33 dB -> 0.5x full, -20 dB -> 1.0x full (same raw spectrum)
+    assert np.all(wl[3] == 0.0)
+    assert np.allclose(wl[4], 0.5 * wl[5], atol=1e-6)
+    assert np.allclose(wl[5], wl[2], atol=1e-6)
+
+    # 2. tone_rumble_gate helper
+    assert emissions.tone_rumble_gate(-55.0, -50.0) == 0.0
+    assert np.isclose(emissions.tone_rumble_gate(-48.5, -50.0), 0.5)
+    assert emissions.tone_rumble_gate(-44.0, -50.0) == 1.0
+    assert emissions.tone_rumble_gate(float("nan"), -50.0) == 1.0
+
+    # 3. End-to-end infer: after locking RumbleLive on a door cycle at -50 dB, a quiet
+    # closed-door stand (-55 dB, -5 dB rel. OPEN) suppresses a planted 30 m/s tone line.
+    T2 = 60
+    f_tone = np.arange(0.0, 600.0, 2.0)
+    tone_table = [[round(-2.0 + 0.5 * z, 3) for z in range(len(comb.Z_EDGES) + 1)]
+                  for _ in range(len(comb.V_EDGES) + 1)]
+    p2 = {
+        "dynamics": _dynamics(),
+        "dwell": {"1": 1200.0, "2": 6.0, "3": 1200.0, "4": 8.0, "5": 1200.0},
+        "chime": {
+            "open": {"in": [0.05, 0.25, 0.70], "out": [0.99, 0.008, 0.002]},
+            "close": {"in": [0.05, 0.25, 0.70], "out": [0.99, 0.008, 0.002]},
+        },
+        "tone": {"ratios": [10.0], "llr": [tone_table]},
+        "wheel": None,
+        "level": {
+            "rumble": {
+                "knots": [0.0, 1.5, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
+                "mean": [0.0, -2.5, 0.0, 2.0, 4.5, 6.5, 7.5, 8.5, 8.5],
+                "stopped_mean": [-5.0, -3.0, 0.0, -1.0, -5.0],
+                "sd": 2.5, "weight": 0.07, "ar_phi": 0.7, "ar_sd": 1.5, "ar_weight": 0.35,
+            },
+            "vib": None,
+        },
+    }
+    open_ch = np.zeros(T2, np.float32)
+    close_ch = np.zeros(T2, np.float32)
+    open_ch[2:9] = 0.9
+    close_ch[36:44] = 0.9
+    rmb = np.full(T2, -55.0, np.float32)  # quiet closed-door stand (-5 dB rel. OPEN)
+    rmb[9:36] = -50.0                     # doors open (0 dB rel. OPEN)
+    # Plant a strong bogus 300 Hz (= 30 m/s) tone during the quiet stand [46..58]
+    ts = np.zeros((T2, len(f_tone)), np.float32)
+    ts[46:58, int(round(300.0 / 2.0))] = 20.0
+    q_id = np.tile([0.0, 0.0, 0.0, 1.0], (T2, 1)).astype(np.float32)
+    acc = np.tile([0.0, 0.0, -1.0], (T2, 1)).astype(np.float32)
+    f2 = {
+        "open_chime": open_ch, "close_chime": close_ch,
+        "tone_spec": ts, "tone_f": f_tone,
+        "accel_spec": np.zeros((T2, len(f_acc)), np.float32), "accel_f": f_acc,
+        "_steady_tone_spec": ts.copy(), "_steady_accel_spec": np.zeros((T2, len(f_acc)), np.float32),
+        "rumble_db": rmb, "vib_db": np.full(T2, -66.0, np.float32),
+        "gyro_rms": np.full(T2, -2.0, np.float32),
+        "acc_frame": acc, "frame_q": q_id, "acc_live": acc, "live_q": q_id,
+        "live_ok": np.ones(T2, bool),
+    }
+    for use in (("chime", "tone", "rumble", "accel"), ("chime", "tone", "rumble")):
+        res = infer.infer(p2, f2, use=use)
+        assert res.v_filt[46:58].max() < 0.5, use
+        assert res.v[46:58].max() < 0.5, use

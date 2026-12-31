@@ -36,6 +36,12 @@ RUMBLE_LIVE_INIT_N = 5  # causal: confident frames before the offset locks on
 RUMBLE_LIVE_MAX_W = 120  # causal: rolling median window (s) so mid-ride shifts adapt
 RUMBLE_LIVE_MAX_SD = 1.5  # causal: max posterior sd of mu(v) (dB) to update the offset
 RUMBLE_LIVE_CRUISE_V = 12.0  # causal: min speed (m/s) for non-door frames to update offset (skips PRE/POST)
+# Smooth 0..1 power gates for line-spectrum emissions: when the relevant sensor band is at
+# the quiet standing floor, line_prominence exposes steady HVAC/compressor hums as sharp
+# false speed peaks before steady_removed's 30 s window catches up.
+WHEEL_VIB_GATE_DB = (-60.0, -50.0)   # resting 2-10 Hz vib_db ramp (dB)
+WHEEL_SWAY_GATE_DB = (-38.0, -28.0)  # held 0.5-1.5 Hz sway_db ramp (dB of (m/s^2)^2)
+TONE_RUMBLE_GATE_DB = (-1.0, 4.0)    # audio rumble_db - rumble_offset ramp (dB rel. OPEN)
 # per s: from any state straight into a heard door chime (open or close). The model has no
 # idea of "not on the train", and what it hears on a platform can look like a moving train
 # (steady platform tones sit where the motor tone is at 36 m/s), from which no braking curve
@@ -270,15 +276,44 @@ def tone_ll(p: dict, f: dict) -> np.ndarray:
     return _relative(comb.apply(p["tone"], spec, f["tone_f"], states.V_MOVING, frames.TONE_POOL_BINS))
 
 
+def _ramp(x, lo: float, hi: float):
+    """Linear 0..1 ramp over `[lo, hi]`."""
+    return np.clip((np.asarray(x, float) - lo) / (hi - lo), 0.0, 1.0)
+
+
+def tone_rumble_gate(rumble_db, offset: float):
+    """Smooth 0..1 gate for `tone_ll` from audio rumble relative to the ride's OPEN offset."""
+    lo, hi = TONE_RUMBLE_GATE_DB
+    if np.ndim(rumble_db) == 0:
+        x = float(rumble_db)
+        if not math.isfinite(x):
+            return 1.0
+        w = (x - offset - lo) / (hi - lo)
+        return 0.0 if w <= 0.0 else (1.0 if w >= 1.0 else w)
+    x = np.asarray(rumble_db, float)
+    w = _ramp(x - offset, lo, hi)
+    return np.where(np.isfinite(x), w, 1.0)
+
+
 def wheel_ll(p: dict, f: dict, phone_state_now: np.ndarray) -> np.ndarray:
     """[T, N_V] log-likelihood of each speed from the accelerometer's wheel-rotation
-    lines; zero while the phone is being handled."""
-    out = np.zeros((len(phone_state_now), states.N_V))
+    lines; zero while the phone is being handled, and smoothly gated to zero at the
+    quiet standing floor (resting: 2-10 Hz `vib_db`; held: 0.5-1.5 Hz `sway_db`)."""
+    T = len(phone_state_now)
+    out = np.zeros((T, states.N_V))
     tables = p["wheel"]
     m = phone_state_now != phone_state.HANDLED
     if tables and m.any():
         spec = comb.steady_removed(f, "accel_spec")  # over the whole recording, before picking frames
         out[m] = _relative(comb.apply(tables, spec[m], f["accel_f"], states.V_MOVING, frames.ACC_POOL_BINS))
+        w = np.ones(T, dtype=float)
+        rest = phone_state_now == phone_state.RESTING
+        held = phone_state_now == phone_state.HELD
+        if rest.any() and "vib_db" in f:
+            w[rest] = _ramp(f["vib_db"][:T][rest], *WHEEL_VIB_GATE_DB)
+        if held.any() and "sway_cov_live" in f:
+            w[held] = _ramp(frames.sway_db(f["sway_cov_live"][:T])[held], *WHEEL_SWAY_GATE_DB)
+        out *= w[:, None]
     return out
 
 
