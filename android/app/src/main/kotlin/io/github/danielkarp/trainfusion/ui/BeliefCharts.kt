@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.DoorFront
 import androidx.compose.material.icons.filled.DoorSliding
 import androidx.compose.material.icons.filled.Expand
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -35,8 +36,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -199,10 +204,12 @@ fun StateSpeedChart(belief: Belief, units: Units) {
 }
 
 private const val TRAIN_CARS = 7
+private val EMU_DIAGRAM_HEIGHT = 20.dp
 
 /**
  * P(position along the train) from the 1 Hz particle filter: a heatmap row along
- * the 7-car consist from its north end to its south end, with car boundaries on the axis below.
+ * the 7-car consist from its north end to its south end, with a simplified diagram of the
+ * Caltrain EMU cars underneath (North cab "N", five intermediate cars, South cab "S").
  * Until the first stop starts the filter, what it will start from: anywhere along the train alike.
  */
 @Composable
@@ -210,31 +217,114 @@ fun TrainPositionChart(belief: Belief) {
     val hist = belief.trainPositionP.takeIf { it.isNotEmpty() } ?: DoubleArray(TRAIN_CARS) { 1.0 / TRAIN_CARS }
     val colors = heatmapColors()
     val secondary = Palette.secondary
-    val axisColor = secondary.copy(alpha = secondary.alpha * 0.4f)
+    val labelColor = LocalContentColor.current.copy(alpha = 0.72f)
+    val measurer = rememberTextMeasurer()
 
     Card {
-        Column(Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = "Position along train belief" }) {
+        Column(
+            Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = "Position along train belief" },
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             Canvas(Modifier.fillMaxWidth().height(HEATMAP_HEIGHT).clip(RoundedCornerShape(5.dp))) {
                 // Relative to uniform: full blue at 7x (all of it within one car)
                 drawRect(colors.brush(hist.map { (it * hist.size / TRAIN_CARS).coerceIn(0.0, 1.0).pow(0.6) }))
             }
-            Box(Modifier.fillMaxWidth()) {
-                Canvas(Modifier.fillMaxWidth().height(6.dp)) {
-                    val yBase = 1.5.dp.toPx()
-                    val yTick = 5.dp.toPx()
-                    drawLine(axisColor, Offset(0f, yBase), Offset(size.width, yBase), 1.dp.toPx())
-                    for (c in 0..TRAIN_CARS) {
-                        val x = (size.width * c / TRAIN_CARS).coerceIn(0.5.dp.toPx(), size.width - 0.5.dp.toPx())
-                        drawLine(axisColor, Offset(x, yBase), Offset(x, yTick), 1.dp.toPx())
-                    }
-                }
-                Row(Modifier.fillMaxWidth().padding(top = 7.dp)) {
-                    Text("North", fontSize = 11.sp, color = secondary)
-                    Spacer(Modifier.weight(1f))
-                    Text("South", fontSize = 11.sp, color = secondary)
-                }
+            Canvas(Modifier.fillMaxWidth().height(EMU_DIAGRAM_HEIGHT)) {
+                drawEMU(secondary, labelColor, measurer)
             }
         }
+    }
+}
+
+private fun DrawScope.drawEMU(secondary: Color, labelColor: Color, measurer: TextMeasurer) {
+    val w = size.width
+    val h = size.height
+    val slot = w / TRAIN_CARS
+    val gap = 2.4.dp.toPx()
+    val wheelR = 1.8.dp.toPx()
+    val yRail = h - 0.5.dp.toPx()
+    val wheelY = yRail - wheelR
+    val yTop = 1.0.dp.toPx()
+    val yBot = yRail - 2 * wheelR
+    val bodyH = max(yBot - yTop, 4f)
+    val wheelDx = 2.6.dp.toPx()
+    val cornerR = 1.4.dp.toPx()
+    val inset = 0.5.dp.toPx()
+
+    val fillColor = secondary.copy(alpha = secondary.alpha * 0.20f)
+    val strokeColor = secondary.copy(alpha = secondary.alpha * 0.90f)
+    val couplerColor = secondary.copy(alpha = secondary.alpha * 0.55f)
+    val railColor = secondary.copy(alpha = secondary.alpha * 0.45f)
+    val stroke = Stroke(width = 1.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val textStyle = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold, color = labelColor)
+
+    // Rail line
+    drawLine(railColor, Offset(0f, yRail), Offset(w, yRail), 0.9.dp.toPx(), cap = StrokeCap.Round)
+
+    // Gangways / couplers between adjacent cars
+    val couplerPad = 0.3.dp.toPx()
+    for (c in 1 until TRAIN_CARS) {
+        val cx = c * slot
+        drawRect(couplerColor, Offset(cx - gap / 2 - couplerPad, yTop + 0.24f * bodyH), Size(gap + 2 * couplerPad, 0.52f * bodyH))
+    }
+
+    for (c in 0 until TRAIN_CARS) {
+        val x0 = c * slot + if (c == 0) inset else gap / 2
+        val x1 = (c + 1) * slot - if (c == TRAIN_CARS - 1) inset else gap / 2
+        val cw = max(x1 - x0, 2f)
+
+        // Two bogie wheel pairs per car
+        val bogies = when (c) {
+            0 -> floatArrayOf(0.28f, 0.76f)
+            TRAIN_CARS - 1 -> floatArrayOf(0.24f, 0.72f)
+            else -> floatArrayOf(0.23f, 0.77f)
+        }
+        for (bf in bogies) {
+            val bx = x0 + bf * cw
+            drawCircle(strokeColor, wheelR, Offset(bx - wheelDx, wheelY))
+            drawCircle(strokeColor, wheelR, Offset(bx + wheelDx, wheelY))
+        }
+
+        if (c == 0 || c == TRAIN_CARS - 1) {
+            val noseLeft = c == 0
+            val cab = cabPath(x0, x1, yTop, yBot, cornerR, noseLeft)
+            drawPath(cab, fillColor)
+            drawPath(cab, strokeColor, style = stroke)
+
+            val tx = x0 + (if (noseLeft) 0.57f else 0.43f) * cw
+            label(measurer, if (noseLeft) "N" else "S", textStyle, Offset(tx, (yTop + yBot) / 2f), Alignment.Center)
+        } else {
+            val cr = CornerRadius(cornerR)
+            drawRoundRect(fillColor, Offset(x0, yTop), Size(cw, bodyH), cr)
+            drawRoundRect(strokeColor, Offset(x0, yTop), Size(cw, bodyH), cr, style = stroke)
+        }
+    }
+}
+
+private fun cabPath(x0: Float, x1: Float, yTop: Float, yBot: Float, r: Float, noseLeft: Boolean): Path {
+    val w = x1 - x0
+    val h = yBot - yTop
+    return Path().apply {
+        if (noseLeft) {
+            moveTo(x1 - r, yTop)
+            lineTo(x0 + 0.30f * w, yTop)
+            cubicTo(x0 + 0.15f * w, yTop, x0 + 0.03f * w, yTop + 0.38f * h, x0, yBot - 0.22f * h)
+            cubicTo(x0, yBot - 0.06f * h, x0 + 0.02f * w, yBot, x0 + 0.07f * w, yBot)
+            lineTo(x1 - r, yBot)
+            cubicTo(x1 - 0.45f * r, yBot, x1, yBot - 0.45f * r, x1, yBot - r)
+            lineTo(x1, yTop + r)
+            cubicTo(x1, yTop + 0.45f * r, x1 - 0.45f * r, yTop, x1 - r, yTop)
+        } else {
+            moveTo(x0 + r, yTop)
+            lineTo(x1 - 0.30f * w, yTop)
+            cubicTo(x1 - 0.15f * w, yTop, x1 - 0.03f * w, yTop + 0.38f * h, x1, yBot - 0.22f * h)
+            cubicTo(x1, yBot - 0.06f * h, x1 - 0.02f * w, yBot, x1 - 0.07f * w, yBot)
+            lineTo(x0 + r, yBot)
+            cubicTo(x0 + 0.45f * r, yBot, x0, yBot - 0.45f * r, x0, yBot - r)
+            lineTo(x0, yTop + r)
+            cubicTo(x0, yTop + 0.45f * r, x0 + 0.45f * r, yTop, x0 + r, yTop)
+        }
+        close()
     }
 }
 

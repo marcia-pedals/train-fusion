@@ -165,13 +165,15 @@ struct StateSpeedChart: View {
 }
 
 /// P(position along the train) from the 1 Hz particle filter: a heatmap row along
-/// the 7-car consist from its north end to its south end, with car boundaries on the axis below.
+/// the 7-car consist from its north end to its south end, with a simplified diagram of the
+/// Caltrain EMU cars underneath (North cab "N", five intermediate cars, South cab "S").
 /// Until the first stop starts the filter, what it will start from: anywhere along the train alike.
 struct TrainPositionChart: View {
     let belief: Belief
     @Environment(\.self) private var env
 
     private static let rowHeight: CGFloat = 24
+    private static let diagramHeight: CGFloat = 20
     private static let cars = 7
 
     var body: some View {
@@ -179,7 +181,7 @@ struct TrainPositionChart: View {
             ? [Double](repeating: 1 / Double(Self.cars), count: Self.cars) : belief.trainPositionP
         let colors = HeatmapColors(env)
         card {
-            VStack(spacing: 0) {
+            VStack(spacing: 4) {
                 Canvas { g, size in
                     let rect = CGRect(origin: .zero, size: size)
                     // Relative to uniform: full blue at 7x (all of it within one car)
@@ -188,33 +190,114 @@ struct TrainPositionChart: View {
                 }
                 .frame(height: Self.rowHeight)
 
-                GeometryReader { g in
-                    let w = g.size.width
-                    Path { path in
-                        path.move(to: CGPoint(x: 0, y: 1.5))
-                        path.addLine(to: CGPoint(x: w, y: 1.5))
-                        for c in 0...Self.cars {
-                            let x = min(max(w * CGFloat(c) / CGFloat(Self.cars), 0.5), w - 0.5)
-                            path.move(to: CGPoint(x: x, y: 1.5))
-                            path.addLine(to: CGPoint(x: x, y: 5))
-                        }
-                    }
-                    .stroke(Color.secondary.opacity(0.4), lineWidth: 1)
-
-                    HStack {
-                        Text("North")
-                        Spacer()
-                        Text("South")
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 7)
+                Canvas { g, size in
+                    drawEMU(&g, size: size)
                 }
-                .frame(height: 22)
+                .frame(height: Self.diagramHeight)
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Position along train belief")
+    }
+
+    private func drawEMU(_ g: inout GraphicsContext, size: CGSize) {
+        let w = size.width, h = size.height
+        let slot = w / CGFloat(Self.cars)
+        let gap: CGFloat = 2.4
+        let wheelR: CGFloat = 1.8
+        let yRail = h - 0.5
+        let wheelY = yRail - wheelR
+        let yTop: CGFloat = 1.0
+        let yBot = yRail - 2 * wheelR
+        let bodyH = max(yBot - yTop, 4)
+
+        let fillColor = Color.secondary.opacity(0.20)
+        let strokeColor = Color.secondary.opacity(0.90)
+        let couplerColor = Color.secondary.opacity(0.55)
+        let railColor = Color.secondary.opacity(0.45)
+        let labelColor = Color.primary.opacity(0.72)
+        let strokeStyle = StrokeStyle(lineWidth: 1.1, lineCap: .round, lineJoin: .round)
+
+        // Rail line
+        var rail = Path()
+        rail.move(to: CGPoint(x: 0, y: yRail))
+        rail.addLine(to: CGPoint(x: w, y: yRail))
+        g.stroke(rail, with: .color(railColor), style: StrokeStyle(lineWidth: 0.9, lineCap: .round))
+
+        // Gangways / couplers between adjacent cars
+        for c in 1..<Self.cars {
+            let cx = CGFloat(c) * slot
+            let rect = CGRect(x: cx - gap / 2 - 0.3, y: yTop + 0.24 * bodyH, width: gap + 0.6, height: 0.52 * bodyH)
+            g.fill(Path(rect), with: .color(couplerColor))
+        }
+
+        for c in 0..<Self.cars {
+            let x0 = CGFloat(c) * slot + (c == 0 ? 0.5 : gap / 2)
+            let x1 = CGFloat(c + 1) * slot - (c == Self.cars - 1 ? 0.5 : gap / 2)
+            let cw = max(x1 - x0, 2)
+
+            // Two bogie wheel pairs per car
+            let bogies: [CGFloat] = c == 0 ? [0.28, 0.76] : (c == Self.cars - 1 ? [0.24, 0.72] : [0.23, 0.77])
+            for bf in bogies {
+                let bx = x0 + bf * cw
+                for dx in [-2.6 as CGFloat, 2.6] {
+                    let wr = CGRect(x: bx + dx - wheelR, y: wheelY - wheelR, width: 2 * wheelR, height: 2 * wheelR)
+                    g.fill(Path(ellipseIn: wr), with: .color(strokeColor))
+                }
+            }
+
+            if c == 0 || c == Self.cars - 1 {
+                let noseLeft = c == 0
+                let cab = cabPath(x0: x0, x1: x1, yTop: yTop, yBot: yBot, noseLeft: noseLeft)
+                g.fill(cab, with: .color(fillColor))
+                g.stroke(cab, with: .color(strokeColor), style: strokeStyle)
+
+                let tx = x0 + (noseLeft ? 0.57 : 0.43) * cw
+                g.draw(
+                    Text(verbatim: noseLeft ? "N" : "S")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(labelColor),
+                    at: CGPoint(x: tx, y: (yTop + yBot) / 2),
+                    anchor: .center
+                )
+            } else {
+                let body = Path(roundedRect: CGRect(x: x0, y: yTop, width: cw, height: bodyH), cornerRadius: 1.4)
+                g.fill(body, with: .color(fillColor))
+                g.stroke(body, with: .color(strokeColor), style: strokeStyle)
+            }
+        }
+    }
+
+    private func cabPath(x0: CGFloat, x1: CGFloat, yTop: CGFloat, yBot: CGFloat, noseLeft: Bool) -> Path {
+        let w = x1 - x0, h = yBot - yTop, r: CGFloat = 1.4
+        var p = Path()
+        if noseLeft {
+            p.move(to: CGPoint(x: x1 - r, y: yTop))
+            p.addLine(to: CGPoint(x: x0 + 0.30 * w, y: yTop))
+            p.addCurve(to: CGPoint(x: x0, y: yBot - 0.22 * h),
+                       control1: CGPoint(x: x0 + 0.15 * w, y: yTop),
+                       control2: CGPoint(x: x0 + 0.03 * w, y: yTop + 0.38 * h))
+            p.addQuadCurve(to: CGPoint(x: x0 + 0.07 * w, y: yBot),
+                           control: CGPoint(x: x0, y: yBot - 0.03 * h))
+            p.addLine(to: CGPoint(x: x1 - r, y: yBot))
+            p.addQuadCurve(to: CGPoint(x: x1, y: yBot - r), control: CGPoint(x: x1, y: yBot))
+            p.addLine(to: CGPoint(x: x1, y: yTop + r))
+            p.addQuadCurve(to: CGPoint(x: x1 - r, y: yTop), control: CGPoint(x: x1, y: yTop))
+        } else {
+            p.move(to: CGPoint(x: x0 + r, y: yTop))
+            p.addLine(to: CGPoint(x: x1 - 0.30 * w, y: yTop))
+            p.addCurve(to: CGPoint(x: x1, y: yBot - 0.22 * h),
+                       control1: CGPoint(x: x1 - 0.15 * w, y: yTop),
+                       control2: CGPoint(x: x1 - 0.03 * w, y: yTop + 0.38 * h))
+            p.addQuadCurve(to: CGPoint(x: x1 - 0.07 * w, y: yBot),
+                           control: CGPoint(x: x1, y: yBot - 0.03 * h))
+            p.addLine(to: CGPoint(x: x0 + r, y: yBot))
+            p.addQuadCurve(to: CGPoint(x: x0, y: yBot - r), control: CGPoint(x: x0, y: yBot))
+            p.addLine(to: CGPoint(x: x0, y: yTop + r))
+            p.addQuadCurve(to: CGPoint(x: x0 + r, y: yTop), control: CGPoint(x: x0, y: yTop))
+        }
+        p.closeSubpath()
+        return p
     }
 }
 
