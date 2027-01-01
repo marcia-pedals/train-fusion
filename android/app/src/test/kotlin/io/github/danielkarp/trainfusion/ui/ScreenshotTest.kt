@@ -79,8 +79,8 @@ class ScreenshotTest {
 
     private val moving = Belief(
         track = track,
-        second = 1234, speedMean = 24.6, speedSd = 1.1, stops = 3, regimeP = doubleArrayOf(0.1, 0.2, 0.7),
-        modeP = doubleArrayOf(0.97, 0.01, 0.0, 0.0, 0.0, 0.02), phoneState = 0,
+        second = 1234, speedMean = 24.6, speedSd = 1.1, stops = 3, regimeP = doubleArrayOf(0.1, 0.2, 0.69, 0.01),
+        modeP = doubleArrayOf(0.97, 0.03, 0.0, 0.0, 0.0, 0.0), phoneState = 0,
         speedHist = FloatArray(39) { k -> if (k in 22..26) 0.2f else 0f }, pStanding = 0.03,
         distanceSinceStop = 1800.0, legs = listOf(2900.0, 3100.0),
         stopLog = listOf(
@@ -112,8 +112,15 @@ class ScreenshotTest {
             if (k == 0) 0.03 else 0.97 * 0.25 / (1.1 * sqrt(2 * PI)) * exp(-0.5 * ((k * 0.25 - 24.6) / 1.1).pow(2))
         },
         speedMoving = 24.6,
+        trainPositionP = DoubleArray(35) { k ->
+            val x = -85.0 + (k + 0.5) * (170.0 / 35.0)
+            exp(-0.5 * ((x - 32.0) / 14.0).pow(2))
+        }.let { a -> val s = a.sum(); DoubleArray(a.size) { a[it] / s } },
+        trainPositionMean = 32.0,
+        trainPositionSd = 14.0,
         levels = listOf(
-            Belief.Level("Vibration", -38.0, -40.5, 3.0, true, -58.0..-20.0),
+            Belief.Level("Vib", -38.0, -40.5, 3.0, true, -58.0..-20.0),
+            Belief.Level("Sway", -24.0, -25.5, 2.5, true, -42.0..-12.0),
             Belief.Level("Rumble", 51.0, 49.0, 2.5, true, 36.0..64.0),
         ),
         tone = spectrum(1234, 16000.0 / 4096, 620, listOf(310.0, 620.0, 930.0, 1240.0), seed = 1),

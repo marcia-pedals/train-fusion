@@ -158,7 +158,7 @@ final class ReplayDump {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         func create(_ suffix: String) throws -> FileHandle {
             let url = folder.appendingPathComponent("\(id).\(suffix)")
-            FileManager.default.createFile(atPath: url.path, contents: nil)
+            _ = FileManager.default.createFile(atPath: url.path, contents: nil)
             return try FileHandle(forWritingTo: url)
         }
         (out, tone, accel) = (try create("jsonl"), try create("tone.f32"), try create("accel.f32"))
@@ -211,6 +211,8 @@ final class ReplayDump {
         if let e = b.toneEvidence { o["tone_ev"] = e }
         if let e = b.wheelEvidence { o["wheel_ev"] = e }
         if let a = b.accelReading { o["a_long"] = a }
+        if let s = b.trackPositionM { o["s_mean"] = s }
+        if let d = b.trainPositionMean { o["delta_mean"] = d }
         o["pattern_p"] = b.patterns.map(\.p)
         switch b.trip {
         case .trip(let name): o["trip"] = name

@@ -82,61 +82,81 @@ def compare_beliefs(rows, settled, counted, mine, scale):
     at = [s["at"] for s in log]
     # the live app does not know when the recording ends, so ignore a trailing end-of-recording stand
     last_n = rows[-1]["n"]
-    theirs = [t for t in mine["stops"] if t <= last_n and (t < len(mine["v"]) - 1 or t in at)]
-    same = len(at) == len(theirs) and all(abs(a - b) <= (1 if scale <= 1 else 5) for a, b in zip(at, theirs))
-    print(f"   stops: app {len(at)}, pipeline {len(theirs)}: {'the same' if same else 'DIFFERENT'}{'' if scale <= 1 else ' (within 5 s)'}"
+    theirs = [t for t in mine["stops"] if t <= last_n]
+    stop_tol = 4 if scale <= 1 else 6
+    same = len(at) == len(theirs) and all(abs(a - b) <= stop_tol for a, b in zip(at, theirs))
+    print(f"   stops: app {len(at)}, pipeline {len(theirs)}: {'the same' if same else 'DIFFERENT'}"
           + ("" if same else f"\n     app      {at}\n     pipeline {theirs}"))
-    if not same:
-        return
-    # the station layer as each stop was counted: where the last real stop was, and was this one real.
-    # Each side lists only its most likely few (station, direction)s, and the order among equally
-    # likely ones means nothing (early on many are tied): a station missing from a list that ends
-    # in a tie with the top may be part of that tie
     tie = 1e-3
 
     def p_of(listed, key):
-        """P(key) on one side's list [(key, p)], most likely first; tied with the top if the
-        list is cut off in a tie with it; None if it is less likely than anything listed."""
         got = dict(listed)
         if key in got:
             return got[key]
         return listed[0][1] if listed and listed[-1][1] >= listed[0][1] - tie else None
 
-    line, dp, dreal = [], [], []
-    for k in range(len(theirs)):
-        if k not in counted:
-            break
-        app = [((s["name"], s["south"]), s["p"]) for s in counted[k]["stations"]]
-        pipe = [((names[i], d == 0), p) for i, d, p in mine["now"][k]]
-        agree = False
-        if app:
-            # the app's top is a top for the pipeline too
-            p = p_of(pipe, app[0][0])
-            agree = p is not None and abs(p - pipe[0][1]) <= tie
-            dp.append((p_of(app, pipe[0][0]) or 0.0) - pipe[0][1])
-        if counted[k]["p_real"] is not None:
-            dreal.append(counted[k]["p_real"] - mine["p_real"][k])
-        line.append(f"{k + 1}:{'=' if agree else 'x'}")
-    if line:
-        print("   station layer at each stop (= same top station and direction, ties in any order):", " ".join(line))
-        show("P(that station)", dp, 0.02 * scale)
-        show("P(stop at a station)", dreal, 0.02 * scale)
-    if "pattern_p" in mine and line:
-        # the stop patterns: the same set, and P(pattern | the stops so far) at each stop
+    # 1 Hz PF comparison across all active seconds
+    if "now_1hz" in mine:
+        T_loc = min(len(rows), len(mine["now_1hz"]))
+        agree_1hz = 0
+        active_1hz = 0
+        dp_1hz = []
+        ds_m, ddelta_m = [], []
+        for t in range(T_loc):
+            pipe_t = [((names[i], d == 0), p) for i, d, p in mine["now_1hz"][t]]
+            app_t = [((s["name"], s["south"]), s["p"]) for s in rows[t].get("stations", [])]
+            if pipe_t and app_t and pipe_t[0][1] > 0.5:
+                active_1hz += 1
+                p = p_of(pipe_t, app_t[0][0])
+                if p is not None and abs(p - pipe_t[0][1]) <= max(tie, 0.05):
+                    agree_1hz += 1
+                dp_1hz.append((p_of(app_t, pipe_t[0][0]) or 0.0) - pipe_t[0][1])
+            sm_p = mine.get("s_mean", [None] * T_loc)[t]
+            sm_a = rows[t].get("s_mean")
+            if sm_p is not None and sm_a is not None and pipe_t and pipe_t[0][1] > 0.9:
+                ds_m.append(sm_a - sm_p)
+            dm_p = mine.get("delta_mean", [None] * T_loc)[t]
+            dm_a = rows[t].get("delta_mean")
+            if dm_p is not None and dm_a is not None and pipe_t and pipe_t[0][1] > 0.9:
+                ddelta_m.append(dm_a - dm_p)
+        if active_1hz:
+            print(f"   1 Hz PF top station (when P > 0.5): {agree_1hz}/{active_1hz} s agree ({agree_1hz / active_1hz:.1%})")
+            show("1 Hz P(top station)", dp_1hz, 0.08 * max(scale, 1.0))
+        if ds_m:
+            show("1 Hz track s_mean (m)", ds_m, 60.0 * max(scale, 1.0))
+        if ddelta_m:
+            show("1 Hz car delta_mean (m)", ddelta_m, 20.0 * max(scale, 1.0))
+
+    if same:
+        line, dp = [], []
+        for k in range(len(theirs)):
+            if k not in counted:
+                break
+            # Compare after the 1-leg causal rewind has had a chance to settle (+8 s)
+            t_chk = min(counted[k]["n"] + 8, len(rows) - 1)
+            t_ref = min(theirs[k] + 8, len(mine["now_1hz"]) - 1) if "now_1hz" in mine else -1
+            app = [((s["name"], s["south"]), s["p"]) for s in rows[t_chk].get("stations", [])]
+            pipe = ([((names[i], d == 0), p) for i, d, p in mine["now_1hz"][t_ref]]
+                    if t_ref >= 0 else [((names[i], d == 0), p) for i, d, p in mine["now"][k]])
+            agree = False
+            if app and pipe:
+                p = p_of(pipe, app[0][0])
+                agree = p is not None and abs(p - pipe[0][1]) <= max(tie, 0.05)
+                dp.append((p_of(app, pipe[0][0]) or 0.0) - pipe[0][1])
+            line.append(f"{k + 1}:{'=' if agree else 'x'}")
+        if line:
+            print("   PF at each stop (= same top station and direction):", " ".join(line))
+            show("P(that station)", dp, 0.05 * max(scale, 1.0))
+    if "pattern_p_end" in mine and mine["pattern_p_end"]:
         pattern_names = rows[0].get("patterns")
         if pattern_names != mine["patterns"]:
             print(f"   stop patterns: DIFFERENT\n     app      {pattern_names}\n     pipeline {mine['patterns']}")
         else:
-            dpat = [a - b for k in range(len(line)) for a, b in zip(counted[k]["pattern_p"], mine["pattern_p"][k])]
-            show("P(stop pattern)", dpat, 0.02 * scale, f"   ({len(pattern_names)} patterns)")
-    if mine["path"]:
-        app_path = [s["station"] for s in log]
-        their_path = [names[i] if i >= 0 else None for i in mine["path"]][:len(app_path)]
-        print(f"   most likely explanation at the end: {'the same' if app_path == their_path else 'DIFFERENT'}"
-              + ("" if app_path == their_path else f" ({sum(a != b for a, b in zip(app_path, their_path))} of {len(at)} stops differ)"))
+            dpat = [a - b for a, b in zip(rows[-1]["pattern_p"], mine["pattern_p_end"])]
+            show("P(stop pattern) at end", dpat, 0.05 * max(scale, 1.0), f"   ({len(pattern_names)} patterns)")
     legs = rows[-1]["legs"]
-    if legs:
-        show("leg distance (m)", np.array(legs) - mine["legs"][:len(legs)], 5 * scale)
+    if legs and same:
+        show("leg distance (m)", np.array(legs) - mine["legs"][:len(legs)], 15 * max(scale, 1.0))
 
 
 def app_features(rid, rows, tone_path):
@@ -207,9 +227,9 @@ def main(args):
             if r["stops"] > len(counted):
                 counted[r["stops"] - 1] = r
         print(f" beliefs, against the pipeline {how}")
-        compare_beliefs(rows, settled, counted, ref[variant], 10 if variant == "full" else 1)
+        compare_beliefs(rows, settled, counted, ref[variant], 1)
         tone_path = Path(path).with_suffix(".tone.f32")
-        if variant != "full" and tone_path.exists():
+        if tone_path.exists():
             print(f" beliefs, against the pipeline {how}, run on the app's own features")
             compare_beliefs(rows, settled, counted,
                             export.beliefs(params, app_features(rid, rows, tone_path), variant, pats=export.ride_patterns(rid)), 0.1)

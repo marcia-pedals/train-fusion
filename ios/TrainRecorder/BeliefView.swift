@@ -50,8 +50,8 @@ struct BeliefView: View {
             case .belief:
                 ScrollView {
                     VStack(spacing: 8) {
-                        StatesChart(belief: b)
-                        SpeedChart(belief: b)
+                        StateSpeedChart(belief: b)
+                        TrainPositionChart(belief: b)
                         LocaliserCard(belief: b)
                         PatternsCard(belief: b)
                     }
@@ -99,13 +99,16 @@ private struct StatusCard: View {
     private var mode: Int { belief.modeP.indices.max(by: { belief.modeP[$0] < belief.modeP[$1] }) ?? -1 }
     private var moving: Bool { belief.stops > 0 && mode == 0 }
 
-    /// What the train is doing with its speed, the most likely of braking, coasting and
-    /// accelerating, as an arrow.
+    /// What the train is doing with its speed, the most likely of braking (including emergency
+    /// braking), coasting and accelerating, as an arrow.
     private var regime: (name: String, icon: String, color: Color)? {
         let p = belief.regimeP
-        guard p.count == 3 else { return nil }
+        guard p.count >= 3 else { return nil }
+        let ebrake = p.count > 3 ? p[3] : 0
+        let braking = p[0] + ebrake
+        let brakeName = ebrake > p[0] ? "Emergency braking" : "Braking"
         let options: [(name: String, icon: String, color: Color, p: Double)] = [
-            ("Braking", "arrow.down.right", .red, p[0]),
+            (brakeName, "arrow.down.right", .red, braking),
             ("Coasting", "arrow.right", .blue, p[1]),
             ("Accelerating", "arrow.up.right", .green, p[2]),
         ]
@@ -718,7 +721,7 @@ private struct AccelDialView: View {
     let live: LiveDial?
 
     private static let full = 1.5  // m/s^2 at the rim
-    static let size: CGFloat = 200
+    static let size: CGFloat = 184
 
     private func draw(_ g: inout GraphicsContext, _ size: CGSize, _ belief: [Double], _ on: AccelDial.Screen, _ reading: SIMD2<Double>) {
         let c = CGPoint(x: size.width / 2, y: size.height / 2), R = min(size.width, size.height) / 2
@@ -797,8 +800,8 @@ private struct AccelDialView: View {
 }
 
 /// What the sensors measure: the acceleration dial (once its tracker runs), and beside it
-/// the accelerometer's vibration level and the audio's rumble, each in a card; then the two line spectra the combs read: the motor tone's (audio)
-/// and the wheel lines' (accelerometer).
+/// the vibration, sway, and rumble levels in a card; then the two line spectra the combs read:
+/// the motor tone's (audio) and the wheel lines' (accelerometer).
 private struct SensorsCard: View {
     let belief: Belief
     let live: LiveDial?
@@ -806,7 +809,7 @@ private struct SensorsCard: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            // three cards in a row: the dial, the accelerometer's level, the audio's rumble
+            // two cards in a row: the dial, and the vibration / sway / rumble levels
             HStack(spacing: 8) {
                 Group {
                     if let dial = belief.accelDial {
@@ -821,8 +824,7 @@ private struct SensorsCard: View {
                 .padding(8)
                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
                 .layoutPriority(1)
-                levelCard(belief.levels.filter { $0.name != "Rumble" })
-                levelCard(belief.levels.filter { $0.name == "Rumble" })
+                levelCard(belief.levels)
             }
             // the spectra as the combs read them, or before the steady lines were taken out
             Picker("Spectra", selection: $raw) {
@@ -839,19 +841,18 @@ private struct SensorsCard: View {
 
     private func levelCard(_ levels: [Belief.Level]) -> some View {
         LevelBars(levels: levels)
-            .padding(.vertical, 10).padding(.horizontal, 6)
-            .frame(minWidth: 60, maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.vertical, 10).padding(.horizontal, 8)
+            .frame(minWidth: 110, maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 }
 
 
-/// The Belief tab's cards say nothing until a leg has been run: at the first stop all they
-/// have is the prior (any station, the timetable's patterns).
-private func waitingForLeg(_ belief: Belief) -> Bool { belief.stops < 2 }
+/// The Belief tab's localiser cards wait until the first stop starts the particle filter.
+private func waitingForLeg(_ belief: Belief) -> Bool { belief.stops < 1 }
 
 private func waitingText() -> some View {
-    Text("Waiting for at least 1 leg").font(.subheadline).foregroundStyle(.secondary)
+    Text("Waiting for the first stop…").font(.subheadline).foregroundStyle(.secondary)
 }
 
 /// The localiser's top hypotheses: the station of the last real stop and the direction of

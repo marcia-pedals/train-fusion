@@ -106,7 +106,10 @@ struct AlongConstants {
     let g: Double
     let accelSd: Double, accelSdPerRad: Double  // m/s^2; and per rad/s of turning
     let zeroWalk: Double, zeroWalkHeld: Double, zeroWalkPerRad: Double, zeroSdPerRad: Double, zeroStartSd: Double
-    let maxDv: Double, calmTurning: Double, fastV: Double
+    let maxDv: Double, maxBrakeDv: Double, ringMaxBrakeDv: Double
+    let holdAnchorSd: Double, holdAnchorMinS: Int, holdAnchorTrimS: Int
+    let holdSwayMaxDbRest: Double, holdSwayMaxDbHeld: Double
+    let calmTurning: Double, fastV: Double
     let ringDirs: Int
     let crossMinV: Double, crossMaxTurn: Double
 
@@ -115,7 +118,10 @@ struct AlongConstants {
         (accelSd, accelSdPerRad) = (c["ACCEL_SD"]!, c["ACCEL_SD_PER_RAD_S"]!)
         (zeroWalk, zeroWalkHeld, zeroWalkPerRad) = (c["ZERO_WALK"]!, c["ZERO_WALK_HELD"]!, c["ZERO_WALK_PER_RAD"]!)
         (zeroSdPerRad, zeroStartSd) = (c["ZERO_SD_PER_RAD_S"]!, c["ZERO_START_SD"]!)
-        (maxDv, calmTurning, fastV) = (c["MAX_DV"]!, c["CALM_TURNING"]!, c["FAST_V"]!)
+        (maxDv, maxBrakeDv, ringMaxBrakeDv) = (c["MAX_DV"]!, c["MAX_BRAKE_DV"]!, c["RING_MAX_BRAKE_DV"]!)
+        (holdAnchorSd, holdAnchorMinS, holdAnchorTrimS) = (c["HOLD_ANCHOR_SD"]!, Int(c["HOLD_ANCHOR_MIN_S"]!), Int(c["HOLD_ANCHOR_TRIM_S"]!))
+        (holdSwayMaxDbRest, holdSwayMaxDbHeld) = (c["HOLD_SWAY_MAX_DB_REST"]!, c["HOLD_SWAY_MAX_DB_HELD"]!)
+        (calmTurning, fastV) = (c["CALM_TURNING"]!, c["FAST_V"]!)
         ringDirs = Int(c["RING_DIRS"]!)
         (crossMinV, crossMaxTurn) = (c["CROSS_MIN_V"]!, c["CROSS_MAX_TURN"]!)
     }
@@ -161,7 +167,8 @@ private func rotated(_ v: SIMD2<Double>, _ a: Double) -> SIMD2<Double> {
 struct AlongLive {
     private let c: AlongConstants
     private let dv: [Double]  // the distinct speed changes of a step, m/s^2
-    private let realIdx: [Int]  // those a train can make (|dv| <= MAX_DV)
+    private let realIdx: [Int]  // those a train can make (-MAX_BRAKE_DV <= dv <= MAX_DV)
+    private let ringIdx: [Int]  // pre-lock 2-D ring (-RING_MAX_BRAKE_DV <= dv <= MAX_DV)
     private let eps: Double, outVar: Double  // share and variance of readings that say nothing
     private let ring: [SIMD2<Double>]
 
@@ -202,7 +209,8 @@ struct AlongLive {
     init(constants: AlongConstants, outlier: Double, sdOutlier: Double, dv: [Double], first: SIMD3<Double>) {
         c = constants
         self.dv = dv
-        realIdx = dv.indices.filter { abs(dv[$0]) <= constants.maxDv }
+        realIdx = dv.indices.filter { dv[$0] >= -constants.maxBrakeDv && dv[$0] <= constants.maxDv }
+        ringIdx = dv.indices.filter { dv[$0] >= -constants.ringMaxBrakeDv && dv[$0] <= constants.maxDv }
         (eps, outVar) = (outlier, sdOutlier * sdOutlier)
         ring = (0..<constants.ringDirs).map {
             let a = 2 * Double.pi * Double($0) / Double(constants.ringDirs)
@@ -446,7 +454,7 @@ struct AlongLive {
         // 7. how likely the reading is under each speed change
         let noise = square(c.accelSd) + square(c.accelSdPerRad * turning), iso = 0.5 * (P + pLat)
         var log1: [Double]  // per speed change (known), or per direction and speed change
-        let use = allDv ? Array(dv.indices) : realIdx
+        let use = allDv ? Array(dv.indices) : (locked ? realIdx : ringIdx)
         let hh = simd_dot(h, h)
         if locked {
             let va = noise + P
@@ -524,10 +532,17 @@ struct AlongLive {
 /// The re-projection at a stop (model/infer.py, _run_pending_reproj): the ride so far, read
 /// again with the heading and gravity as they are known by now.
 enum AlongPrefix {
-    /// The posterior mean of a random walk (steps of variance q[t], from 0 with variance 1)
+    /// Total 0.5-1.5 Hz acceleration power in dB of (m/s^2)^2 from `swayCov` (features/frames.py, sway_db).
+    static func swayDb(_ cov: simd_double3x3) -> Double {
+        let tr = max(cov[0, 0] + cov[1, 1] + cov[2, 2], 1e-12)
+        return Double(Float(10 * log10(tr)))
+    }
+
+    /// Posterior (mean, variance) of a random walk (steps of variance q[t], from 0 with variance 1)
     /// given y[t] = it + noise of variance r[t]: Kalman filter, then Rauch-Tung-Striebel.
-    static func smoothWalk(_ y: [Double], _ r: [Double], _ q: [Double]) -> [Double] {
+    static func smoothWalkVar(_ y: [Double], _ r: [Double], _ q: [Double]) -> (mean: [Double], variance: [Double]) {
         let T = y.count
+        guard T > 0 else { return ([], []) }
         var m = [Double](repeating: 0, count: T), p = m, mPred = m, pPred = m
         var mean = 0.0, variance = 1.0
         for t in 0..<T {
@@ -538,8 +553,41 @@ enum AlongPrefix {
             (m[t], p[t]) = (mean, variance)
             variance += q[t]
         }
-        for t in stride(from: T - 2, through: 0, by: -1) { m[t] += p[t] / pPred[t + 1] * (m[t + 1] - mPred[t + 1]) }
-        return m
+        var ps = p
+        for t in stride(from: T - 2, through: 0, by: -1) {
+            let c = pPred[t + 1] > 0 ? p[t] / pPred[t + 1] : 0
+            m[t] += c * (m[t + 1] - mPred[t + 1])
+            ps[t] = max(p[t] + c * c * (ps[t + 1] - pPred[t + 1]), 0)
+        }
+        return (m, ps)
+    }
+
+    static func smoothWalk(_ y: [Double], _ r: [Double], _ q: [Double]) -> [Double] {
+        smoothWalkVar(y, r, q).mean
+    }
+
+    /// Verified long calm non-chime stands safe to anchor gravity/drift on (model/along.py, still_hold_mask).
+    static func stillHoldMask(_ c: AlongConstants, _ s: [AlongSecond], isStop: [Bool],
+                              pStopped: [Double], v: [Double], vSd: [Double]) -> [Bool] {
+        let L = s.count
+        var cand = [Bool](repeating: false, count: L)
+        for t in 0..<L {
+            let maxDb = s[t].phone == 0 ? c.holdSwayMaxDbRest : c.holdSwayMaxDbHeld
+            cand[t] = !isStop[t] && pStopped[t] > 0.9 && v[t] < 0.25 && vSd[t] < 0.5
+                && swayDb(s[t].sway) <= maxDb && s[t].phone != 2 && s[t].turning < c.calmTurning && s[t].liveOK
+        }
+        var out = [Bool](repeating: false, count: L)
+        var t = 0
+        while t < L {
+            guard cand[t] else { t += 1; continue }
+            var end = t
+            while end < L, cand[end] { end += 1 }
+            if end - t >= c.holdAnchorMinS {
+                for k in (t + c.holdAnchorTrimS)..<(end - c.holdAnchorTrimS) { out[k] = true }
+            }
+            t = end
+        }
+        return out
     }
 
     /// The headings `u` (one per step), the unknown ones filled from the nearest known one,
@@ -571,20 +619,28 @@ enum AlongPrefix {
     /// model/along.py, smooth_along on a prefix. s, isStop, v, vSd, pMoving (v >= 3 m/s): per
     /// second; u: per step, one fewer. flipBelow: the headings are turned round if the
     /// readings and the believed speed changes agree by less than this.
-    static func smooth(_ c: AlongConstants, _ s: [AlongSecond], isStop: [Bool], u: [SIMD3<Double>],
-                       v: [Double], vSd: [Double], pMoving: [Double], flipBelow: Double) -> Smoothed {
+    static func smooth(_ c: AlongConstants, _ s: [AlongSecond], isStop: [Bool], stillHold: [Bool],
+                       u: [SIMD3<Double>], v: [Double], vSd: [Double], pMoving: [Double], flipBelow: Double) -> Smoothed {
         let L = s.count, M = u.count
         let calmStop = (0..<L).map { isStop[$0] && s[$0].turning < c.calmTurning && s[$0].liveOK }
         let few = calmStop.filter { $0 }.count < 2
         let turning = (0..<M).map { max(s[$0].turning, s[$0 + 1].turning) }
         let turn = (0..<M).map { turnBetween(s[$0].liveQ, s[$0 + 1].liveQ) }
 
-        // gravity: a random walk pinned at the stops
+        // gravity: a random walk pinned at the stops (and verified non-chime holds)
         let rG = (0..<L).map { t -> Double in
-            if few { return isStop[t] && s[t].liveOK ? square(0.07 / c.g) + square(c.zeroSdPerRad * s[t].turning / c.g) : 1e6 }
-            return calmStop[t] ? square(0.03 / c.g) + square(0.2 * s[t].turning / c.g) : 1e6
+            var r: Double
+            if few {
+                r = isStop[t] && s[t].liveOK ? square(0.07 / c.g) + square(c.zeroSdPerRad * s[t].turning / c.g) : 1e6
+            } else {
+                r = calmStop[t] ? square(0.03 / c.g) + square(0.2 * s[t].turning / c.g) : 1e6
+            }
+            if stillHold[t] {
+                r = min(r, square(c.holdAnchorSd / c.g) + square(0.2 * s[t].turning / c.g))
+            }
+            return r
         }
-        let qG = (0..<L).map { square(c.zeroWalk / c.g) + square(c.zeroWalkPerRad * ($0 < M ? turn[$0] : 0) / c.g) }
+        let qG = [Double](repeating: square(c.zeroWalk / c.g), count: L)
         let g = (0..<3).map { axis in smoothWalk(s.map { $0.acc[axis] }, rG, qG) }
         let h = (0..<M).map { ((s[$0].acc + s[$0 + 1].acc) * 0.5 - SIMD3(g[0][$0], g[1][$0], g[2][$0])) * c.g }
 
@@ -603,14 +659,18 @@ enum AlongPrefix {
         let sure = (0..<M).map { usable[$0] && pMoving[$0] > 0.85 && pMoving[$0 + 1] > 0.85 && vSd[$0] < 2 && vSd[$0 + 1] < 2 }
         let q = turn.map { square(c.zeroWalk) + square(c.zeroWalkPerRad * $0) }
         let loose = turning.map { square(0.25) + square(c.zeroSdPerRad * $0) }
-        let rest = smoothWalk((0..<M).map { !calmStop[$0] && sure[$0] ? a[$0] - dv[$0] : 0 },
-                              (0..<M).map { calmStop[$0] ? square(0.03) : sure[$0] ? loose[$0] : 1e6 }, q)
+        let (rest, pRes) = smoothWalkVar(
+            (0..<M).map { !(calmStop[$0] || stillHold[$0]) && sure[$0] ? a[$0] - dv[$0] : 0 },
+            (0..<M).map { calmStop[$0] ? square(0.03) : stillHold[$0] ? square(c.holdAnchorSd) : sure[$0] ? loose[$0] : 1e6 },
+            q)
         let side = (0..<M).map { t -> Double in
             let up = SIMD3(g[0][t], g[1][t], g[2][t])
             return simd_dot(h[t], simd_cross(up / max(simd_length(up), 1e-9), u[t]))
         }
-        let sideRest = smoothWalk(side, (0..<M).map { calmStop[$0] ? square(0.03) : loose[$0] }, q)
-        return Smoothed(a: zip(a, rest).map { $0 - $1 }, sd: turning.map { hypot(c.accelSd, c.accelSdPerRad * $0) },
-                        u: u, across: zip(side, sideRest).map { $0 - $1 })
+        let sideRest = smoothWalk(side, (0..<M).map { (calmStop[$0] || stillHold[$0]) ? square(0.03) : loose[$0] }, q)
+        return Smoothed(
+            a: zip(a, rest).map { $0 - $1 },
+            sd: (0..<M).map { (square(c.accelSd) + square(c.accelSdPerRad * turning[$0]) + pRes[$0]).squareRoot() },
+            u: u, across: zip(side, sideRest).map { $0 - $1 })
     }
 }

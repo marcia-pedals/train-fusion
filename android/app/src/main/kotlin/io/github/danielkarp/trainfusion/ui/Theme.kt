@@ -19,6 +19,7 @@ object Palette {
     val orange @Composable @ReadOnlyComposable get() = pick(dark, 0xFFFF9500, 0xFFFF9F0A)
     val red @Composable @ReadOnlyComposable get() = pick(dark, 0xFFFF3B30, 0xFFFF453A)
     val teal @Composable @ReadOnlyComposable get() = pick(dark, 0xFF30B0C7, 0xFF40C8E0)
+    val purple @Composable @ReadOnlyComposable get() = pick(dark, 0xFFAF52DE, 0xFFBF5AF2)
     val pink @Composable @ReadOnlyComposable get() = pick(dark, 0xFFFF2D55, 0xFFFF375F)
     val gray @Composable @ReadOnlyComposable get() = pick(dark, 0xFF8E8E93, 0xFF8E8E93)
     val gray2 @Composable @ReadOnlyComposable get() = pick(dark, 0xFFAEAEB2, 0xFF636366)

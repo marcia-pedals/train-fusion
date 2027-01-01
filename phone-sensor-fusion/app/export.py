@@ -42,7 +42,7 @@ from common.recording import Recording
 from features import comb, frames, motion, phone_state
 from labels.frames import CLOSE_CHIME, OPEN, OPEN_CHIME
 from maps import track as trackmod
-from model import along, emissions, fit, infer, patterns, states, stations
+from model import along, emissions, fit, infer, patterns, pf, states, stations
 
 OUT = paths.REPO / "ios" / "TrainRecorder" / "model.json"
 GTFS_OUT = paths.REPO / "ios" / "TrainRecorder" / "gtfs.json"
@@ -105,24 +105,38 @@ def ride_patterns(rid):
     return patterns.for_time(float(Recording(rid).unix(0.0)))
 
 
+def r_nan(x, nd=1):
+    return [None if not np.isfinite(v) else round(float(v), nd) for v in np.asarray(x, dtype=float)]
+
+
 def beliefs(p, f, variant="full", res=None, pats=None):
-    """What the pipeline's online model believes about a recording: the filter, the
-    stops, and the station layer run causally. variant: see the top of this file. res: the
-    first layer's result for this variant, if already worked out ("full" and "causal"
-    share theirs). pats: the station layer's stop patterns (ride_patterns)."""
+    """What the pipeline's online model believes about a recording: Layer 1 filter coupled
+    with the 1 Hz Rao-Blackwellized particle filter (model/pf.py).
+      "full"    all sensors (accel, causal resting gyro yaw, yaw->speed feedback, heading);
+      "causal"  without resting gyro yaw (and without yaw->speed feedback);
+      "exact"   without acceleration, yaw, or heading (distance + stop patterns only)."""
     exact = variant == "exact"
-    if res is None:
-        res = infer.infer(p, f, use=tuple(u for u in emissions.ALL if not (exact and u == "accel")))
-    seen = res
-    if variant == "causal":  # no resting phone, as far as the station layer's yaw rate goes
-        seen = dataclasses.replace(res, phone=np.full_like(res.phone, phone_state.HANDLED))
-    loc = stations.localise(seen, f, use=() if exact else stations.ALL, causal=True, patterns=pats)
+    if exact:
+        if res is None:
+            res = infer.infer(p, f, use=tuple(u for u in emissions.ALL if u != "accel"))
+        loc = pf.localise_online(res, f, pats, use_yaw=False, use_heading=False)
+    else:
+        if res is None:
+            res = infer.infer(p, f, use=emissions.ALL, localise=True, patterns=pats,
+                              pf_use_gyro_yaw=(variant != "causal"))
+        loc = res.loc_online
     out = {"v": r(res.v_filt, 3), "mode": r(res.mode_p_filt, 4),
            "v_now": r(res.v_now, 3), "mode_now": r(res.mode_p_now, 4),
+           "t_start": loc.t_start,
            "stops": loc.t_stop.tolist(), "legs": r(loc.leg_m, 1),
-           "p_real": r(loc.p_real_filt, 4), "now": [top(x) for x in loc.now_filt],
-           "path": [] if loc.path is None else loc.path.tolist(), "path_dir": int(loc.path_dir),
-           "patterns": [q.name for q in loc.patterns], "pattern_p": r(loc.pattern_p_filt, 4)}
+           "now": [top(loc.now_p[t]) for t in loc.t_stop],
+           "now_1hz": [top(x, 2) for x in loc.now_p],
+           "now_end": top(loc.now_p[-1], 5) if len(loc.now_p) else [],
+           "s_mean": r_nan(loc.s_mean, 1),
+           "delta_mean": r_nan(loc.delta_mean, 1),
+           "patterns": [q.name for q in loc.patterns],
+           "pattern_p": [r(loc.pattern_p[t], 4) for t in loc.t_stop],
+           "pattern_p_end": r(loc.pattern_p[-1], 4) if len(loc.pattern_p) else []}
     if res.live is not None:  # the acceleration's tracker (model/along.py Live), after each step
         out["u"] = r(res.live.u, 4)
         out["known"] = res.live.known.astype(int).tolist()
@@ -179,9 +193,9 @@ def export_recording(rid: str, p: dict | None = None) -> str:
     tone, acc = comb.steady_removed(f, "tone_spec"), comb.steady_removed(f, "accel_spec")
     ref["tone_steady"] = {str(b): r(tone[:, b], 2) for b in (150, 300, 475, 700)}
     ref["accel_steady"] = {str(b): r(acc[:, b], 2) for b in (100, 250, 500)}
-    res = infer.infer(p, f)
     pats = ride_patterns(rid)
-    ref["full"], ref["causal"], ref["exact"] = (beliefs(p, f, "full", res, pats), beliefs(p, f, "causal", res, pats),
+    ref["full"], ref["causal"], ref["exact"] = (beliefs(p, f, "full", pats=pats),
+                                                beliefs(p, f, "causal", pats=pats),
                                                 beliefs(p, f, "exact", pats=pats))
     out = paths.derived("app", f"{rid}.ref.json")
     out.write_text(json.dumps(ref, separators=(",", ":")))
@@ -234,13 +248,20 @@ def main(argv: list[str] | None = None):
         "wheel": wheel,
         "level": {k.replace("/", "_"): level(v) for k, v in p["level"].items()},
         "level_outlier": emissions.LEVEL_OUTLIER, "level_floor": emissions.LEVEL_FLOOR,
+        "power_gates": {
+            "wheel_vib_db": [float(x) for x in emissions.WHEEL_VIB_GATE_DB],
+            "wheel_sway_db": [float(x) for x in emissions.WHEEL_SWAY_GATE_DB],
+            "tone_rumble_db": [float(x) for x in emissions.TONE_RUMBLE_GATE_DB],
+        },
         # the rumble's causal gain offset (model/emissions.py RumbleLive)
         "rumble_live": {k: float(getattr(emissions, f"RUMBLE_LIVE_{k}")) for k in ("INIT_N", "MAX_W", "MAX_SD", "CRUISE_V")},
         "accel": {"outlier": emissions.ACCEL_OUTLIER[0], "sd_outlier": emissions.ACCEL_OUTLIER[1]},
         # the acceleration's tracker (model/along.py Live)
         "along": {k: float(getattr(along, k)) for k in (
             "G", "ACCEL_SD", "ACCEL_SD_PER_RAD_S", "ZERO_WALK", "ZERO_WALK_HELD", "ZERO_WALK_PER_RAD", "ZERO_SD_PER_RAD_S",
-            "ZERO_START_SD", "MAX_DV", "CALM_TURNING", "CHIME_STRONG", "FAST_V", "RING_DIRS",
+            "ZERO_START_SD", "MAX_DV", "MAX_BRAKE_DV", "RING_MAX_BRAKE_DV",
+            "HOLD_ANCHOR_SD", "HOLD_ANCHOR_MIN_S", "HOLD_ANCHOR_TRIM_S", "HOLD_SWAY_MAX_DB_REST", "HOLD_SWAY_MAX_DB_HELD",
+            "CALM_TURNING", "CHIME_STRONG", "FAST_V", "RING_DIRS",
             "CROSS_MIN_V", "CROSS_MAX_TURN")},
         "reproject_min_t": infer._REPROJ_MIN_T,  # no re-projection at a stop before this second
         "motion": {"MIN_YAW_STRETCH_S": motion.MIN_YAW_STRETCH_S, "EDGE_S": motion.EDGE_S,
@@ -285,6 +306,25 @@ def main(argv: list[str] | None = None):
         # turning gtfs.json into the station layer's stop patterns (model/patterns.py)
         "patterns": {k: float(getattr(patterns, k)) for k in (
             "BUFFER_S", "P_UNKNOWN", "P_SKIP_KNOWN", "P_SKIP_UNKNOWN", "SERVICE_DAY_CUTOFF_HOURS")},
+        # 1 Hz Rao-Blackwellized particle filter (model/pf.py)
+        "pf": {
+            **{k: float(getattr(pf, k)) for k in (
+                "N_TOTAL", "K_INIT", "K_MAX_CLUSTER", "CLUSTER_PRUNE_NATS", "ONLINE_CHILD_PRUNE_NATS",
+                "ESS_RATIO", "PF_P_SKIP_KNOWN",
+                "DELTA_MAX_M", "DELTA_RESAMPLE_JITTER_M", "DELTA_HANDLED_WALK_SD_M",
+                "POS_STEP_NOISE_M", "SCALE_SD", "SCALE_TAU_S", "VSD_POS_FACTOR",
+                "MIN_LEG_M", "PASS_MARGIN_M", "SPOT_SNAP_SD_M",
+                "STOP_CORE_WEIGHT", "STOP_CORE_MIN_SD_M", "STOP_CORE_REL_SD",
+                "STOP_TAIL_MIN_B_M", "STOP_TAIL_REL_B",
+                "P_CHIME_OFF_STATION", "P_UNEXPLAINED_STOP", "P_UNSERVED_STOP",
+                "SILENT_STOP_MIN_S", "SILENT_STOP_TOL_M", "P_SILENT_STOP",
+                "TERMINUS_OVERSHOOT_M", "REWIND_DELAY_S",
+                "YAW_SPREAD_SCALE", "YAW_SD", "YAW_CROSS_SD", "YAW_OUTLIER", "YAW_OUTLIER_SD",
+                "YAW_WEIGHT", "YAW_CROSS_WEIGHT", "YAW_FEEDBACK_MIN_CURV", "MIN_YAW_CROSS_V",
+                "MIN_MAG_ACCURACY", "HEADING_SD", "HEADING_P_BAD", "HEADING_VS_ANY", "HEADING_EMA_MAX_N",
+            )},
+            "sigma_levels_m": [float(x) for x in pf.SIGMA_LEVELS_M],
+        },
     }
     OUT.write_text(json.dumps(model, separators=(",", ":")))
     print("wrote", OUT, f"{OUT.stat().st_size / 1e6:.2f} MB")

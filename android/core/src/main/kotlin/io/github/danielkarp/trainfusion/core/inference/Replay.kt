@@ -505,6 +505,8 @@ class ReplayDump(folder: File, id: String) : Closeable {
             b.toneEvidence?.let { put("tone_ev", it) }
             b.wheelEvidence?.let { put("wheel_ev", it) }
             b.accelReading?.let { put("a_long", it) }
+            b.trackPositionM?.let { put("s_mean", it) }
+            b.trainPositionMean?.let { put("delta_mean", it) }
             put("pattern_p", buildJsonArray { b.patterns.forEach { add(JsonPrimitive(it.p)) } })
             put("trip", when (val t = b.trip) {
                 is Belief.Trip.Named -> t.name

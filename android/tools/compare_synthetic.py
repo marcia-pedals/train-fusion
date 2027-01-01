@@ -48,9 +48,9 @@ ref = {"sway_cov": export.sig_all(f["sway_cov_live"]),
 tone, acc = comb.steady_removed(f, "tone_spec"), comb.steady_removed(f, "accel_spec")
 ref["tone_steady"] = {str(b): r(tone[:, b], 2) for b in (150, 300, 475, 700)}
 ref["accel_steady"] = {str(b): r(acc[:, b], 2) for b in (100, 250, 500)}
-res = infer.infer(p, f)
 pats = export.ride_patterns(rid)
-ref["full"], ref["causal"], ref["exact"] = (export.beliefs(p, f, "full", res, pats), export.beliefs(p, f, "causal", res, pats),
+ref["full"], ref["causal"], ref["exact"] = (export.beliefs(p, f, "full", pats=pats),
+                                            export.beliefs(p, f, "causal", pats=pats),
                                             export.beliefs(p, f, "exact", pats=pats))
 paths.derived("app", f"{rid}.ref.json").write_text(json.dumps(ref, separators=(",", ":")))
 
