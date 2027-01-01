@@ -130,10 +130,11 @@ until the phone apps port the particle filter.)
 
 **Online (`pf.OnlinePF`, driven inside `infer.py`)**:
 
-- **State**: particles carry `(direction, u_train, delta, scale, vis_ord, pass_ord)` plus
-  Rao-Blackwellized GTFS stop-pattern weights `log_w_pat[P, M]`. `delta in [-85, +85] m`
-  tracks the phone's longitudinal offset within the consist; `scale` tracks slowly
-  wandering odometry scale.
+- **State**: a shared `[C, K]` cluster-particle cloud (`_PFCloud`) carries
+  `(direction, u_train, delta, scale, vis_ord, pass_ord)` plus Rao-Blackwellized GTFS
+  stop-pattern weights `log_w_pat[C, K, M]`. `delta in [-85, +85] m` tracks the phone's
+  longitudinal offset within the consist; `scale` tracks slowly wandering online odometry
+  scale.
 - **Initialization**: on the first confirmed door chime, seeds 52 `(station, direction)`
   clusters stratified in `delta` (40 particles/cluster, capped at 200/cluster once pruned).
 - **1 Hz emissions & speed feedback**:
