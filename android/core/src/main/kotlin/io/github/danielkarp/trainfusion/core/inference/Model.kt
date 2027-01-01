@@ -218,9 +218,9 @@ data class Belief(
     var speedP: DoubleArray = DoubleArray(0),  // P(speed = k dv), standing at k = 0 (with nothing moving that slowly)
     var speedStep: Double = 0.25,  // m/s between entries of speedP
     var speedMoving: Double = 0.0,  // m/s, mean speed given moving
-    /** Belief over car offset along the train (`delta` in [-trainPositionMaxM, +trainPositionMaxM] m, rear to front). */
+    /** Belief over where along the train the phone is, from its north end to its south end (+-trainPositionMaxM m about its middle). */
     var trainPositionP: DoubleArray = DoubleArray(0),
-    var trainPositionMean: Double? = null,
+    var trainPositionMean: Double? = null, // m towards the front
     var trainPositionSd: Double? = null,
     var trainPositionMaxM: Double = 85.0,
     var trackPositionM: Double? = null,  // m along track (PF s_mean, null before active)

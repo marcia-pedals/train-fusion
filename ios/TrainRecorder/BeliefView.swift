@@ -903,7 +903,8 @@ private func probabilityTable(_ title: String, waiting: Bool, rows: [(id: String
 /// (however many ways of stopping it has) make one row, their probabilities added.
 /// Northbound first; within a direction, routes in alphabetical order, then Unknown (the
 /// all-stations fallback, for a train the timetable doesn't have). A row the most likely
-/// one beats by `ruledOut` to 1 or more is probably not it, and is not in bold.
+/// one beats by `ruledOut` to 1 or more is probably not it, and is not in bold; one that would
+/// read 0.0 % is left out.
 private struct PatternsCard: View {
     let belief: Belief
 
@@ -926,7 +927,7 @@ private struct PatternsCard: View {
                 out.append(Row(id: id, name: name, unknown: pat.isUnknown, northbound: !pat.southbound, p: pat.p))
             }
         }
-        return out.sorted { a, b in
+        return out.filter { $0.p >= 0.0005 }.sorted { a, b in
             if a.northbound != b.northbound { return a.northbound }
             if a.unknown != b.unknown { return !a.unknown }
             return a.name.localizedCompare(b.name) == .orderedAscending

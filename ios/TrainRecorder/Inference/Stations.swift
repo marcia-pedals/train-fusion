@@ -21,7 +21,7 @@ final class OnlinePF {
         var sSd: Double?
         var deltaMean: Double?
         var deltaSd: Double?
-        var deltaHist: [Double]
+        var deltaHist: [Double]  // over the train from its north end to its south end, whichever way it runs
     }
 
     struct Snapshot {
@@ -336,7 +336,7 @@ final class OnlinePF {
                 uMeanC += wRel * u
                 sMean += w * (sign * u)
                 dMean += w * del
-                let b = min(max(Int((del + dMax) * inv2Max * Double(Self.deltaBins)), 0), Self.deltaBins - 1)
+                let b = min(max(Int((sign * del + dMax) * inv2Max * Double(Self.deltaBins)), 0), Self.deltaBins - 1)
                 deltaHist[b] += w
                 let pBase = idx * M
                 for m in 0..<M { pp[m] += w * exp(cloud.logWPat[pBase + m]) }

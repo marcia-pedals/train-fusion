@@ -15,37 +15,32 @@ private func chartHeader(_ title: String, _ note: String? = nil) -> some View {
 
 // MARK: Belief tab
 
-/// Shared perceptual heatmap palette: card track -> blue -> purple -> pink -> orange.
-private struct HeatmapStops {
-    let track, blue, purple, pink, orange: Color.Resolved
+/// The heatmap rows' colours: from the bars' grey track to blue.
+private struct HeatmapColors {
+    let track, blue: Color.Resolved
 
     init(_ env: EnvironmentValues) {
         track = Color(.systemGray5).resolve(in: env)
         blue = Color.blue.resolve(in: env)
-        purple = Color.purple.resolve(in: env)
-        pink = Color.pink.resolve(in: env)
-        orange = Color.orange.resolve(in: env)
     }
 
     func color(_ intensity: Double) -> Color {
-        let x = Float(min(max(intensity, 0), 1))
-        if x <= 0.002 { return Color(track) }
-        func lerp(_ a: Color.Resolved, _ b: Color.Resolved, _ t: Float) -> Color {
-            Color(Color.Resolved(
-                red: a.red + (b.red - a.red) * t,
-                green: a.green + (b.green - a.green) * t,
-                blue: a.blue + (b.blue - a.blue) * t,
-                opacity: a.opacity + (b.opacity - a.opacity) * t
-            ))
-        }
-        if x < 0.28 { return lerp(track, blue, x / 0.28) }
-        if x < 0.55 { return lerp(blue, purple, (x - 0.28) / 0.27) }
-        if x < 0.80 { return lerp(purple, pink, (x - 0.55) / 0.25) }
-        return lerp(pink, orange, (x - 0.80) / 0.20)
+        let t = Float(min(max(intensity, 0), 1))
+        func lerp(_ a: Float, _ b: Float) -> Float { a + (b - a) * t }
+        return Color(Color.Resolved(red: lerp(track.red, blue.red), green: lerp(track.green, blue.green),
+                                    blue: lerp(track.blue, blue.blue), opacity: lerp(track.opacity, blue.opacity)))
+    }
+
+    /// Evenly spaced bins' intensities across `rect`, blended from each bin's middle to the next's.
+    func shading(_ intensities: [Double], in rect: CGRect) -> GraphicsContext.Shading {
+        let n = Double(intensities.count)
+        let stops = intensities.enumerated().map { Gradient.Stop(color: color($1), location: (Double($0) + 0.5) / n) }
+        return .linearGradient(Gradient(stops: stops), startPoint: CGPoint(x: rect.minX, y: rect.midY),
+                               endPoint: CGPoint(x: rect.maxX, y: rect.midY))
     }
 }
 
-/// P(state) and P(speed) on one horizontal axis as a colored heatmap row: the four discrete
+/// P(state) and P(speed) on one horizontal axis as a heatmap row: the four discrete
 /// standing states on the left (opening, open, closing, closed) and all moving speeds on the
 /// right, with their icons and speed ticks directly under the row.
 struct StateSpeedChart: View {
@@ -82,10 +77,9 @@ struct StateSpeedChart: View {
         let p = belief.speedP
         let movingCount = max(p.count - 1, 0)
         let maxV = belief.speedStep * Double(max(movingCount, 1))
-        let stops = HeatmapStops(env)
+        let colors = HeatmapColors(env)
         card {
             VStack(alignment: .leading, spacing: 6) {
-                chartHeader("State & speed", u.speedName)
                 if states.isEmpty || movingCount == 0 {
                     waitingText("Waiting for the first second…").frame(height: 52)
                 } else {
@@ -104,32 +98,15 @@ struct StateSpeedChart: View {
                                 for (k, st) in states.enumerated() {
                                     let intensity = pow(min(max(st.p, 0), 1), 0.55)
                                     let cell = CGRect(x: CGFloat(k) * cw, y: 0, width: cw + 0.5, height: h)
-                                    layer.fill(Path(cell), with: .color(stops.color(intensity)))
-                                    if k > 0 {
-                                        var sep = Path()
-                                        sep.move(to: CGPoint(x: CGFloat(k) * cw, y: 0))
-                                        sep.addLine(to: CGPoint(x: CGFloat(k) * cw, y: h))
-                                        layer.stroke(sep, with: .color(Color(.secondarySystemBackground).opacity(0.6)), lineWidth: 1)
-                                    }
+                                    layer.fill(Path(cell), with: .color(colors.color(intensity)))
                                 }
                             }
 
-                            // Right strip: continuous moving speeds (density scaled so sharp peaks glow hot)
+                            // Right strip: continuous moving speeds (density scaled so sharp peaks are full blue)
                             let speedRect = CGRect(x: speedX, y: 0, width: speedW, height: h)
                             let dv = max(belief.speedStep, 1e-6)
-                            g.drawLayer { layer in
-                                layer.clip(to: Path(roundedRect: speedRect, cornerRadius: 5))
-                                layer.fill(Path(speedRect), with: .color(stops.color(0)))
-                                let bw = speedW / CGFloat(movingCount)
-                                for j in 0..<movingCount {
-                                    let prob = p[j + 1]
-                                    if prob <= 1e-5 { continue }
-                                    let density = prob / dv
-                                    let intensity = pow(min(max(density * 2.0, 0), 1), 0.55)
-                                    let rect = CGRect(x: speedX + CGFloat(j) * bw, y: 0, width: bw + 0.5, height: h)
-                                    layer.fill(Path(rect), with: .color(stops.color(intensity)))
-                                }
-                            }
+                            let intensities = p.dropFirst().map { pow(min(max($0 / dv * 2.0, 0), 1), 0.55) }
+                            g.fill(Path(roundedRect: speedRect, cornerRadius: 5), with: colors.shading(intensities, in: speedRect))
                         }
                         .frame(height: Self.rowHeight)
 
@@ -187,8 +164,9 @@ struct StateSpeedChart: View {
     }
 }
 
-/// P(position along the train) from the 1 Hz particle filter: a colored heatmap row across
-/// the 7-car consist (Rear -> Middle -> Front) with car boundaries on the axis below.
+/// P(position along the train) from the 1 Hz particle filter: a heatmap row along
+/// the 7-car consist from its north end to its south end, with car boundaries on the axis below.
+/// Until the first stop starts the filter, what it will start from: anywhere along the train alike.
 struct TrainPositionChart: View {
     let belief: Belief
     @Environment(\.self) private var env
@@ -197,68 +175,42 @@ struct TrainPositionChart: View {
     private static let cars = 7
 
     var body: some View {
-        let hist = belief.trainPositionP
-        let stops = HeatmapStops(env)
+        let hist = belief.trainPositionP.isEmpty
+            ? [Double](repeating: 1 / Double(Self.cars), count: Self.cars) : belief.trainPositionP
+        let colors = HeatmapColors(env)
         card {
-            VStack(alignment: .leading, spacing: 6) {
-                chartHeader("Position along train")
-                if hist.isEmpty {
-                    waitingText("Waiting for the first stop…").frame(height: 44)
-                } else {
-                    VStack(spacing: 0) {
-                        Canvas { g, size in
-                            let rect = CGRect(origin: .zero, size: size)
-                            let n = hist.count
-                            let bw = size.width / CGFloat(n)
-                            g.drawLayer { layer in
-                                layer.clip(to: Path(roundedRect: rect, cornerRadius: 5))
-                                layer.fill(Path(rect), with: .color(stops.color(0)))
-                                for (k, p) in hist.enumerated() {
-                                    // Scaled relative to uniform: 1x uniform -> gentle blue, 7x (1-car lock) -> hot peak
-                                    let ratio = p * Double(n)
-                                    let intensity = pow(min(max(ratio / Double(Self.cars), 0), 1), 0.6)
-                                    let cell = CGRect(x: CGFloat(k) * bw, y: 0, width: bw + 0.5, height: size.height)
-                                    layer.fill(Path(cell), with: .color(stops.color(intensity)))
-                                }
-                                // Subtle car dividers across the 7-car consist
-                                for c in 1..<Self.cars {
-                                    let x = size.width * CGFloat(c) / CGFloat(Self.cars)
-                                    var sep = Path()
-                                    sep.move(to: CGPoint(x: x, y: 0))
-                                    sep.addLine(to: CGPoint(x: x, y: size.height))
-                                    layer.stroke(sep, with: .color(Color(.secondarySystemBackground).opacity(0.45)), lineWidth: 1)
-                                }
-                            }
-                        }
-                        .frame(height: Self.rowHeight)
-
-                        GeometryReader { g in
-                            let w = g.size.width
-                            Path { path in
-                                path.move(to: CGPoint(x: 0, y: 1.5))
-                                path.addLine(to: CGPoint(x: w, y: 1.5))
-                                for c in 0...Self.cars {
-                                    let x = min(max(w * CGFloat(c) / CGFloat(Self.cars), 0.5), w - 0.5)
-                                    path.move(to: CGPoint(x: x, y: 1.5))
-                                    path.addLine(to: CGPoint(x: x, y: 5))
-                                }
-                            }
-                            .stroke(Color.secondary.opacity(0.4), lineWidth: 1)
-
-                            HStack {
-                                Text("Rear")
-                                Spacer()
-                                Text("Middle")
-                                Spacer()
-                                Text("Front")
-                            }
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 7)
-                        }
-                        .frame(height: 22)
-                    }
+            VStack(spacing: 0) {
+                Canvas { g, size in
+                    let rect = CGRect(origin: .zero, size: size)
+                    // Relative to uniform: full blue at 7x (all of it within one car)
+                    let intensities = hist.map { pow(min(max($0 * Double(hist.count) / Double(Self.cars), 0), 1), 0.6) }
+                    g.fill(Path(roundedRect: rect, cornerRadius: 5), with: colors.shading(intensities, in: rect))
                 }
+                .frame(height: Self.rowHeight)
+
+                GeometryReader { g in
+                    let w = g.size.width
+                    Path { path in
+                        path.move(to: CGPoint(x: 0, y: 1.5))
+                        path.addLine(to: CGPoint(x: w, y: 1.5))
+                        for c in 0...Self.cars {
+                            let x = min(max(w * CGFloat(c) / CGFloat(Self.cars), 0.5), w - 0.5)
+                            path.move(to: CGPoint(x: x, y: 1.5))
+                            path.addLine(to: CGPoint(x: x, y: 5))
+                        }
+                    }
+                    .stroke(Color.secondary.opacity(0.4), lineWidth: 1)
+
+                    HStack {
+                        Text("North")
+                        Spacer()
+                        Text("South")
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 7)
+                }
+                .frame(height: 22)
             }
         }
         .accessibilityElement(children: .ignore)

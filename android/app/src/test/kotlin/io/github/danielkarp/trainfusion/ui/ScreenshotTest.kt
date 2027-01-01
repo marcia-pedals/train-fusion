@@ -96,6 +96,7 @@ class ScreenshotTest {
             Belief.Pattern("Local SB (21 stops)", "Local Weekday", true, false, 0.3),
             Belief.Pattern("Limited SB (14 stops)", "Limited", true, false, 0.06),
             Belief.Pattern("unknown SB", "Unknown", true, true, 0.02),
+            Belief.Pattern("Express SB (9 stops)", "Express", true, false, 0.0004), // (too unlikely to show)
         ),
         trip = Belief.Trip.Named("123"),
         schedule = listOf("Hillsdale" to 320, "Belmont" to 620, "San Carlos" to 925, "Redwood City" to 1230, "Menlo Park" to 1500, "Palo Alto" to 1680)
@@ -170,6 +171,11 @@ class ScreenshotTest {
 
     @Test
     fun belief() = shot("measure-belief") { BeliefView(moving, started, null, "", Units(false), initialTab = BeliefTab.BELIEF) }
+
+    @Test
+    fun beliefBeforeTheFirstStop() = shot("measure-belief-waiting") {
+        BeliefView(null, null, null, "Listening…", Units(false), initialTab = BeliefTab.BELIEF)
+    }
 
     @Test
     fun sensorsCleaned() = shot("measure-sensors-cleaned") {

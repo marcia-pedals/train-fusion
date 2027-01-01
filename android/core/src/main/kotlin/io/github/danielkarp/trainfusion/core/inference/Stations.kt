@@ -38,7 +38,7 @@ class OnlinePF(
         val sSd: Double?,
         val deltaMean: Double?,
         val deltaSd: Double?,
-        val deltaHist: DoubleArray,
+        val deltaHist: DoubleArray, // over the train from its north end to its south end, whichever way it runs
     )
 
     class Snapshot(
@@ -324,7 +324,7 @@ class OnlinePF(
                 uMeanC += wRel * u
                 sMean += w * (sign * u)
                 dMean += w * del
-                val b = min(max(((del + dMax) * inv2Max * DELTA_BINS).toInt(), 0), DELTA_BINS - 1)
+                val b = min(max(((sign * del + dMax) * inv2Max * DELTA_BINS).toInt(), 0), DELTA_BINS - 1)
                 deltaHist[b] += w
                 val pBase = idx * M
                 for (m in 0 until M) pp[m] += w * exp(cloud.logWPat[pBase + m])

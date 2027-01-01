@@ -218,10 +218,11 @@ struct Belief: Sendable {
     var speedP: [Double] = []
     var speedStep = 0.25  // m/s between entries of speedP
     var speedMoving = 0.0  // m/s, mean speed given moving
-    /// Belief over car offset along the train (`delta` in [-trainPositionMaxM, +trainPositionMaxM] m,
-    /// rear to front), binned into equal-width cells summing to 1 once the particle filter is active.
+    /// Belief over where along the train the phone is, from its north end to its south end
+    /// (+-trainPositionMaxM m about its middle), binned into equal-width cells summing to 1 once
+    /// the particle filter is active.
     var trainPositionP: [Double] = []
-    var trainPositionMean: Double?  // m, posterior mean car offset (nil before active)
+    var trainPositionMean: Double?  // m towards the front, posterior mean car offset (nil before active)
     var trainPositionSd: Double?  // m, posterior sd
     var trainPositionMaxM = 85.0
     var trackPositionM: Double?  // m along track (PF s_mean, nil before active)

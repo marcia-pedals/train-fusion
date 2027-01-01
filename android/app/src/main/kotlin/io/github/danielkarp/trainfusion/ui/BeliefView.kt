@@ -978,7 +978,7 @@ private fun ProbabilityTable(title: String, waiting: Boolean, rows: List<Probabi
  * row, their probabilities added. Northbound first; within a direction, routes in
  * alphabetical order, then Unknown (the all-stations fallback, for a train the timetable
  * doesn't have). A row the most likely one beats by [StopPattern.RULED_OUT] to 1 or more is
- * probably not it, and is not in bold.
+ * probably not it, and is not in bold; one that would read 0.0 % is left out.
  */
 @Composable
 private fun PatternsCard(belief: Belief) {
@@ -990,7 +990,7 @@ private fun PatternsCard(belief: Belief) {
         if (i >= 0) out[i].p += pat.p else out.add(PatternRow(id, name, pat.isUnknown, !pat.southbound, pat.p))
     }
     val collator = java.text.Collator.getInstance()
-    val rows = out.sortedWith { a, b ->
+    val rows = out.filter { it.p >= 0.0005 }.sortedWith { a, b ->
         when {
             a.northbound != b.northbound -> if (a.northbound) -1 else 1
             a.unknown != b.unknown -> if (!a.unknown) -1 else 1

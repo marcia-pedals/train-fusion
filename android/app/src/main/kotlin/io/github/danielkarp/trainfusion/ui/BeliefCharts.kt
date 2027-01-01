@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -80,22 +81,18 @@ private fun WaitingText(text: String, height: androidx.compose.ui.unit.Dp) {
 
 // MARK: Belief tab
 
-/** Shared perceptual heatmap palette: card track -> blue -> purple -> pink -> orange. */
-private class HeatmapStops(val track: Color, val blue: Color, val purple: Color, val pink: Color, val orange: Color) {
-    fun color(intensity: Double): Color {
-        val x = min(max(intensity, 0.0), 1.0).toFloat()
-        if (x <= 0.002f) return track
-        return when {
-            x < 0.28f -> lerp(track, blue, x / 0.28f)
-            x < 0.55f -> lerp(blue, purple, (x - 0.28f) / 0.27f)
-            x < 0.80f -> lerp(purple, pink, (x - 0.55f) / 0.25f)
-            else -> lerp(pink, orange, (x - 0.80f) / 0.20f)
-        }
-    }
+/** The heatmap rows' colours: from the bars' grey track to blue. */
+private class HeatmapColors(val track: Color, val blue: Color) {
+    fun color(intensity: Double): Color = lerp(track, blue, intensity.coerceIn(0.0, 1.0).toFloat())
+
+    /** Evenly spaced bins' intensities across the canvas, blended from each bin's middle to the next's. */
+    fun brush(intensities: List<Double>): Brush = Brush.horizontalGradient(
+        *Array(intensities.size) { (it + 0.5f) / intensities.size to color(intensities[it]) },
+    )
 }
 
 @Composable
-private fun heatmapStops() = HeatmapStops(Palette.gray5, Palette.blue, Palette.purple, Palette.pink, Palette.orange)
+private fun heatmapColors() = HeatmapColors(Palette.gray5, Palette.blue)
 
 private class DiscreteState(val name: String, val icon: ImageVector, val rotated: Boolean, val p: Double, val color: Color)
 
@@ -104,7 +101,7 @@ private val HEATMAP_GAP = 6.dp
 private val HEATMAP_HEIGHT = 24.dp
 
 /**
- * P(state) and P(speed) on one horizontal axis as a colored heatmap row: the four discrete
+ * P(state) and P(speed) on one horizontal axis as a heatmap row: the four discrete
  * standing states on the left (opening, open, closing, closed) and all moving speeds on the
  * right, with their icons and speed ticks directly under the row.
  */
@@ -123,8 +120,7 @@ fun StateSpeedChart(belief: Belief, units: Units) {
         )
     }
     val maxV = belief.speedStep * max(movingCount, 1)
-    val stops = heatmapStops()
-    val cardBg = Palette.card
+    val colors = heatmapColors()
     val secondary = Palette.secondary
     val axisColor = secondary.copy(alpha = secondary.alpha * 0.4f)
     val measurer = rememberTextMeasurer()
@@ -134,7 +130,6 @@ fun StateSpeedChart(belief: Belief, units: Units) {
             Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = "State and speed belief" },
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            ChartHeader("State & speed", units.speedName)
             if (states.isEmpty() || movingCount == 0) {
                 WaitingText("Waiting for the first second…", 52.dp)
             } else {
@@ -145,23 +140,12 @@ fun StateSpeedChart(belief: Belief, units: Units) {
                             val cw = size.width / states.size
                             for ((k, st) in states.withIndex()) {
                                 val intensity = min(max(st.p, 0.0), 1.0).pow(0.55)
-                                drawRect(stops.color(intensity), Offset(k * cw, 0f), Size(cw + 0.5f, size.height))
-                                if (k > 0) {
-                                    drawLine(cardBg.copy(alpha = 0.6f), Offset(k * cw, 0f), Offset(k * cw, size.height), 1.dp.toPx())
-                                }
+                                drawRect(colors.color(intensity), Offset(k * cw, 0f), Size(cw + 0.5f, size.height))
                             }
                         }
                         Canvas(Modifier.weight(1f - DISCRETE_FRACTION).fillMaxHeight().clip(RoundedCornerShape(5.dp))) {
-                            drawRect(stops.color(0.0))
                             val dv = max(belief.speedStep, 1e-6)
-                            val bw = size.width / movingCount
-                            for (j in 0 until movingCount) {
-                                val prob = p[j + 1]
-                                if (prob <= 1e-5) continue
-                                val density = prob / dv
-                                val intensity = min(max(density * 2.0, 0.0), 1.0).pow(0.55)
-                                drawRect(stops.color(intensity), Offset(j * bw, 0f), Size(bw + 0.5f, size.height))
-                            }
+                            drawRect(colors.brush(p.drop(1).map { (it / dv * 2.0).coerceIn(0.0, 1.0).pow(0.55) }))
                         }
                     }
 
@@ -217,60 +201,37 @@ fun StateSpeedChart(belief: Belief, units: Units) {
 private const val TRAIN_CARS = 7
 
 /**
- * P(position along the train) from the 1 Hz particle filter: a colored heatmap row across
- * the 7-car consist (Rear -> Middle -> Front) with car boundaries on the axis below.
+ * P(position along the train) from the 1 Hz particle filter: a heatmap row along
+ * the 7-car consist from its north end to its south end, with car boundaries on the axis below.
+ * Until the first stop starts the filter, what it will start from: anywhere along the train alike.
  */
 @Composable
 fun TrainPositionChart(belief: Belief) {
-    val hist = belief.trainPositionP
-    val stops = heatmapStops()
-    val cardBg = Palette.card
+    val hist = belief.trainPositionP.takeIf { it.isNotEmpty() } ?: DoubleArray(TRAIN_CARS) { 1.0 / TRAIN_CARS }
+    val colors = heatmapColors()
     val secondary = Palette.secondary
     val axisColor = secondary.copy(alpha = secondary.alpha * 0.4f)
 
     Card {
-        Column(
-            Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = "Position along train belief" },
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            ChartHeader("Position along train")
-            if (hist.isEmpty()) {
-                WaitingText("Waiting for the first stop…", 44.dp)
-            } else {
-                Column(Modifier.fillMaxWidth()) {
-                    Canvas(Modifier.fillMaxWidth().height(HEATMAP_HEIGHT).clip(RoundedCornerShape(5.dp))) {
-                        drawRect(stops.color(0.0))
-                        val n = hist.size
-                        val bw = size.width / n
-                        for ((k, prob) in hist.withIndex()) {
-                            // Scaled relative to uniform: 1x uniform -> gentle blue, 7x (1-car lock) -> hot peak
-                            val ratio = prob * n
-                            val intensity = min(max(ratio / TRAIN_CARS, 0.0), 1.0).pow(0.6)
-                            drawRect(stops.color(intensity), Offset(k * bw, 0f), Size(bw + 0.5f, size.height))
-                        }
-                        for (c in 1 until TRAIN_CARS) {
-                            val x = size.width * c / TRAIN_CARS
-                            drawLine(cardBg.copy(alpha = 0.45f), Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
-                        }
+        Column(Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = "Position along train belief" }) {
+            Canvas(Modifier.fillMaxWidth().height(HEATMAP_HEIGHT).clip(RoundedCornerShape(5.dp))) {
+                // Relative to uniform: full blue at 7x (all of it within one car)
+                drawRect(colors.brush(hist.map { (it * hist.size / TRAIN_CARS).coerceIn(0.0, 1.0).pow(0.6) }))
+            }
+            Box(Modifier.fillMaxWidth()) {
+                Canvas(Modifier.fillMaxWidth().height(6.dp)) {
+                    val yBase = 1.5.dp.toPx()
+                    val yTick = 5.dp.toPx()
+                    drawLine(axisColor, Offset(0f, yBase), Offset(size.width, yBase), 1.dp.toPx())
+                    for (c in 0..TRAIN_CARS) {
+                        val x = (size.width * c / TRAIN_CARS).coerceIn(0.5.dp.toPx(), size.width - 0.5.dp.toPx())
+                        drawLine(axisColor, Offset(x, yBase), Offset(x, yTick), 1.dp.toPx())
                     }
-                    Box(Modifier.fillMaxWidth().height(22.dp)) {
-                        Canvas(Modifier.fillMaxWidth().height(6.dp)) {
-                            val yBase = 1.5.dp.toPx()
-                            val yTick = 5.dp.toPx()
-                            drawLine(axisColor, Offset(0f, yBase), Offset(size.width, yBase), 1.dp.toPx())
-                            for (c in 0..TRAIN_CARS) {
-                                val x = (size.width * c / TRAIN_CARS).coerceIn(0.5.dp.toPx(), size.width - 0.5.dp.toPx())
-                                drawLine(axisColor, Offset(x, yBase), Offset(x, yTick), 1.dp.toPx())
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth().padding(top = 7.dp)) {
-                            Text("Rear", fontSize = 11.sp, color = secondary)
-                            Spacer(Modifier.weight(1f))
-                            Text("Middle", fontSize = 11.sp, color = secondary)
-                            Spacer(Modifier.weight(1f))
-                            Text("Front", fontSize = 11.sp, color = secondary)
-                        }
-                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 7.dp)) {
+                    Text("North", fontSize = 11.sp, color = secondary)
+                    Spacer(Modifier.weight(1f))
+                    Text("South", fontSize = 11.sp, color = secondary)
                 }
             }
         }
