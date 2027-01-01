@@ -282,6 +282,9 @@ def main():
             comb.preload_steady(f, rid)
         p = fit.fit([F[i] for i in ids], [L[i] for i in ids])
         save_json(paths.PARAMS / "all.json", p)
+        # the 10 Hz stop-event model, on top of the 1 Hz one just written
+        p["stop_events"] = stop_events.fit_final(ids, paths.PARAMS / "all.json", args.jobs)
+        save_json(paths.PARAMS / "all.json", p)
         print("wrote", paths.PARAMS / "all.json")
         return
 

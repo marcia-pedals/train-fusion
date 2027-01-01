@@ -42,9 +42,10 @@ struct BeliefView: View {
             // what doesn't fit scrolls: in the Trip tab only the stops, the rest of the screen
             // staying put
             case .trip:
-                PlaceCard(belief: b)
+                let schedule = StopsCard.schedule(b, start: start, tripOverride: tripOverride)
+                PlaceCard(belief: b, start: start, schedule: schedule)
                 Divider()
-                StopsCard(belief: b, start: start, tripOverride: tripOverride, onSetTrip: onSetTrip)
+                StopsCard(belief: b, schedule: schedule, start: start, tripOverride: tripOverride, onSetTrip: onSetTrip)
             case .sensors:
                 ScrollView { SensorsCard(belief: b, live: dial) }
             case .belief:
@@ -148,41 +149,49 @@ private struct StatusCard: View {
     }
 }
 
-/// Where the train is: the stop it last stood at, the next one, and how far along it has
-/// got. How it names them depends on how sure the model is of the station:
+/// Where the train is: while it stands at a station and for 5 s after, that stop as it unfolds
+/// (StopWidget);
+/// else the stop it last stood at, the next one, and how far along it has got. How it names
+/// them depends on how sure the model is of the station:
 /// - not fairly sure (or no door chime heard yet): stops are only counted, "Stop n" →
 ///   "Stop n+1", with the distance since stop n and none to the next;
 /// - fairly sure: station names, each marked "?", with their distances;
 /// - confident: station names as they are.
 private struct PlaceCard: View {
     fileprivate let belief: Belief
+    let start: Date?
+    let schedule: [(station: String, time: Double)]
     @AppStorage(Units.key) private var metric = false
 
     var body: some View {
         tripSection {
-            StationBar(line: line(Units(metric: metric)), moving: belief.modeP.first.map { $0 > 0.5 } ?? false)
+            if let s = belief.standing {
+                stopWidget(s)
+            } else {
+                StationBar(line: line(Units(metric: metric)), moving: belief.modeP.first.map { $0 > 0.5 } ?? false)
+            }
         }
+    }
+
+    private func stopWidget(_ s: Belief.Standing) -> StopWidget {
+        let station = s.confidence > 0.6 ? s.station : nil
+        let due = station.flatMap { name in schedule.first { $0.station == name }?.time }
+        return StopWidget(name: station.map { stationShortName($0) + (s.confidence > 0.9 ? "" : "?") } ?? "Stop \(s.number)",
+                          instance: s.instance, now: Double(belief.second + 1),
+                          scheduled: start.flatMap { from in due.map { $0 - from.timeIntervalSince1970 } })
     }
 }
 
-/// How the position card draws the line: on the way between two stations (which includes
-/// pulling in: the train at the leg's far end until the stop is counted); or standing at
-/// a station, shown between the one before and the one after.
-private enum PlacePhase { case between, station }
-
-/// What the position card shows: the stops at the ends of the line, as labelled, and
-/// where the train is between them.
+/// What the position card shows on the way between two stations (which includes pulling in):
+/// the stops at the ends of the line, as labelled, and where the train is between them.
 private struct Line {
     struct End {
-        let id: String  // what it is, for animating a change of phase
         let name: String
         var distance: String?  // from `last`, to `next`
     }
-    var previous: End?  // the stop before `last`, shown when standing at `last`
     var last: End
     var next: End?  // nil at the end of the line
     var progress: Double  // 0 at `last` ... 1 at `next`
-    var phase = PlacePhase.between
 }
 
 extension PlaceCard {
@@ -190,12 +199,11 @@ extension PlaceCard {
         guard let p = belief.place, p.confidence > 0.6 else { return counted(u) }
         let mark = p.confidence > 0.9 ? "" : "?"
         func end(_ station: String, _ metres: Double? = nil) -> Line.End {
-            Line.End(id: station, name: stationShortName(station) + mark, distance: metres.map(u.distance))
+            Line.End(name: stationShortName(station) + mark, distance: metres.map(u.distance))
         }
-        return Line(previous: previous(p).map { end($0) },
-                    last: end(p.last, p.metresFromLast),
+        return Line(last: end(p.last, p.metresFromLast),
                     next: p.next.map { end($0, p.metresToNext ?? 0) },
-                    progress: p.next == nil ? 0 : p.progress, phase: phase(p))
+                    progress: p.next == nil ? 0 : p.progress)
     }
 
     /// Stop n and stop n + 1, n the stops counted so far (the first door chime is stop 1;
@@ -204,96 +212,39 @@ extension PlaceCard {
     private func counted(_ u: Units) -> Line {
         let n = max(belief.stops, 1)
         let metres = belief.stops > 0 ? belief.distanceSinceStop : 0
-        return Line(last: Line.End(id: "stop \(n)", name: "Stop \(n)", distance: u.distance(metres)),
-                    next: Line.End(id: "stop \(n + 1)", name: "Stop \(n + 1)", distance: "? \(u.distanceName)"),
+        return Line(last: Line.End(name: "Stop \(n)", distance: u.distance(metres)),
+                    next: Line.End(name: "Stop \(n + 1)", distance: "? \(u.distanceName)"),
                     progress: 1 - exp2(-metres / 2000))
     }
 
-    /// The station of the real stop before the last one, if it can stand on the line next
-    /// to the others.
-    private func previous(_ p: Belief.Place) -> String? {
-        let real = belief.stopLog.compactMap(\.station)
-        guard real.count >= 2, real.last == p.last else { return nil }
-        let name = real[real.count - 2]
-        return name != p.last && name != p.next ? name : nil
-    }
-
-    private func phase(_ p: Belief.Place) -> PlacePhase {
-        guard previous(p) != nil, !belief.modeP.isEmpty else { return .between }
-        // Only once the latest stop has been counted (the train has stood for 5 s or so)
-        // and taken to be at this station: until then `p` is still the leg being finished.
-        guard belief.stopLog.last?.station == p.last, belief.distanceSinceStop < 50 else { return .between }
-        // standing, and after that until the train is clearly moving
-        return belief.modeP[0] < 0.8 ? .station : .between
-    }
 }
 
-/// The line with its stops and the train. Stops are placed along it by a number:
-/// 0 the left end, 1 the right end, outside that off the card. The two phases differ
-/// only in those numbers, so a change of phase slides the stops to their new places.
+/// The line with its two stops and the train.
 private struct StationBar: View {
     let line: Line
     let moving: Bool
     @ScaledMetric(relativeTo: .subheadline) private var nameHeight: CGFloat = 20
     @ScaledMetric(relativeTo: .footnote) private var distanceHeight: CGFloat = 18
 
-    private var phase: PlacePhase { line.phase }
-
-    private struct Node: Identifiable {
-        let id: String
-        let name: String
-        let x: CGFloat
-        var distance: String?
-        var visible: Bool { x >= 0 && x <= 1 }
-    }
-
-    private var nodes: [Node] {
-        var out: [Node] = []
-        switch phase {
-        case .between:
-            if let p = line.previous { out.append(Node(id: p.id, name: p.name, x: -1)) }
-            out.append(Node(id: line.last.id, name: line.last.name, x: 0, distance: line.last.distance))
-            if let n = line.next { out.append(Node(id: n.id, name: n.name, x: 1, distance: n.distance)) }
-        case .station:
-            if let p = line.previous { out.append(Node(id: p.id, name: p.name, x: 0)) }
-            out.append(Node(id: line.last.id, name: line.last.name, x: 0.5))
-            if let n = line.next { out.append(Node(id: n.id, name: n.name, x: 1)) }
-        }
-        return out
-    }
-
-    private var trainX: CGFloat {
-        switch phase {
-        case .between: CGFloat(line.progress)
-        case .station: 0.5
-        }
-    }
-
     var body: some View {
         VStack(spacing: 4) {
             // the names above the line, the distances to them under it
-            labels(height: nameHeight) { node, side in
-                Text(node.name)
-                    .font(side ? .footnote : .subheadline.weight(.semibold))
-                    .foregroundStyle(side ? .secondary : .primary)
-                    .minimumScaleFactor(0.6)
-            }
+            labels(height: nameHeight) { Text($0.name).font(.subheadline.weight(.semibold)).minimumScaleFactor(0.6) }
             GeometryReader { g in
-                let w = g.size.width - 28
+                let w = g.size.width - 28, trainX = CGFloat(line.progress)
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color(.systemGray4)).frame(height: 6).padding(.horizontal, 14)
                     Capsule().fill(.blue).frame(width: max(w * trainX, 0), height: 6).padding(.leading, 14)
-                    ForEach(nodes) { node in
+                    ForEach(line.next == nil ? [0.0] : [0.0, 1.0], id: \.self) { x in
                         Group {
-                            if node.x <= trainX {
+                            if x <= trainX {
                                 Circle().fill(.blue)
                             } else {
                                 Circle().strokeBorder(Color(.systemGray2), lineWidth: 3).background(Circle().fill(Color(.systemBackground)))
                             }
                         }
                         .frame(width: 12, height: 12)
-                        .offset(x: 8 + w * node.x)
-                        .opacity(node.visible ? 1 : 0)
+                        .offset(x: 8 + w * x)
                     }
                     Image(systemName: "tram.fill")
                         .font(.system(size: 15))
@@ -305,53 +256,23 @@ private struct StationBar: View {
                 .frame(height: 28)
             }
             .frame(height: 28)
-            labels(height: distanceHeight) { node, _ in
-                if let d = node.distance { distance(d) }
+            labels(height: distanceHeight) { end in
+                if let d = end.distance { Text(d).font(.footnote.monospacedDigit()).foregroundStyle(.secondary) }
             }
             .overlay(alignment: .trailing) {
-                if line.next == nil, phase == .between {
-                    Text("end of the line").font(.subheadline).foregroundStyle(.secondary)
-                }
+                if line.next == nil { Text("end of the line").font(.subheadline).foregroundStyle(.secondary) }
             }
         }
-        // only a change of phase is animated: the train's own progress, or a jump to
-        // another station, is not
-        .animation(.easeInOut(duration: 0.7), value: phase)
     }
 
-    /// A row of labels, one for each station on the line, each under (or over) its place.
-    private func labels<Label: View>(height: CGFloat, @ViewBuilder _ label: @escaping (Node, Bool) -> Label) -> some View {
-        GeometryReader { g in
-            ZStack(alignment: .topLeading) {
-                ForEach(nodes) { node in
-                    let side = phase == .station && node.x != 0.5
-                    let edge = min(max(node.x, 0), 1)
-                    let align: HorizontalAlignment = edge == 0 ? .leading : edge == 1 ? .trailing : .center
-                    label(node, side)
-                        .lineLimit(1)
-                        // each station gets its own share of the width, so labels never overlap
-                        .frame(width: g.size.width * labelShare(node) - 4, alignment: Alignment(horizontal: align, vertical: .top))
-                        // left-aligned at 0, centred at 0.5, right-aligned at 1
-                        // (a station off the card is laid out at the edge and then pushed out
-                        // with an offset: laid out beyond the edge it would shift all the others)
-                        .alignmentGuide(.leading) { d in -edge * (g.size.width - d.width) }
-                        .offset(x: (node.x - edge) * g.size.width * 0.5)
-                        .opacity(node.visible ? 1 : 0)
-                }
-            }
-            .frame(width: g.size.width, height: height, alignment: .topLeading)
+    /// A row of labels, one for each end of the line, each with half the width.
+    private func labels<Label: View>(height: CGFloat, @ViewBuilder _ label: @escaping (Line.End) -> Label) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Group { label(line.last) }.frame(maxWidth: .infinity, alignment: .leading)
+            Group { if let next = line.next { label(next) } }.frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .frame(height: height)
-    }
-
-    /// How much of the card's width a station's label may take: half each for the two ends
-    /// of a leg, and when standing at a station a little more for it than for its neighbours.
-    private func labelShare(_ node: Node) -> CGFloat {
-        phase == .station ? (node.x == 0.5 ? 0.4 : 0.3) : 0.5
-    }
-
-    private func distance(_ text: String) -> some View {
-        Text(text).font(.footnote.monospacedDigit()).foregroundStyle(.secondary).transition(.opacity)
+        .lineLimit(1)
+        .frame(height: height, alignment: .top)
     }
 }
 
@@ -363,7 +284,8 @@ private struct StationBar: View {
 /// where no doors were heard are in grey.
 ///
 /// Columns: when the train left (departure, a clock time as the phone shows them), how far that was off the schedule (delay; only with a
-/// trip) and how long it stood with its doors open (dwell), as `Timing` makes them. A stop
+/// trip) and how long it stood (dwell), as `Timing` makes them. A stop's row brings up its
+/// StopWidget. A stop
 /// still to come shows only when it is scheduled to leave, in grey. The trip
 /// (Belief.Trip.short, or the override) heads the stops' column, with onSetTrip a button to
 /// the trip sheet.
@@ -390,6 +312,13 @@ struct StopsCard: View {
     var observedOnly = false
     @State private var editingTrip = ProcessInfo.processInfo.arguments.contains("-edittrip")  // (for screenshots)
 
+    /// The stop whose widget is up (1 first).
+    private struct Shown: Identifiable { let id: Int }
+    @State private var shown: Shown? = {  // (-stop <n>: for screenshots)
+        let n = UserDefaults.standard.integer(forKey: "stop")
+        return n > 0 ? Shown(id: n) : nil
+    }()
+
     init(stopLog: [Belief.Stop], confidence: Double, second: Int, trip: Belief.Trip,
          schedule: [(station: String, time: Double)], start: Date?, tripOverride: Int?, onSetTrip: ((Int?) -> Void)?,
          observedOnly: Bool = false) {
@@ -398,8 +327,11 @@ struct StopsCard: View {
     }
 
     /// Live: the belief's schedule, or the trip override's.
-    init(belief: Belief, start: Date?, tripOverride: Int?, onSetTrip: ((Int?) -> Void)?) {
-        let schedule = tripOverride.map { Self.scheduled($0, start: start) ?? [] } ?? belief.schedule
+    static func schedule(_ belief: Belief, start: Date?, tripOverride: Int?) -> [(station: String, time: Double)] {
+        tripOverride.map { scheduled($0, start: start) ?? [] } ?? belief.schedule
+    }
+
+    init(belief: Belief, schedule: [(station: String, time: Double)], start: Date?, tripOverride: Int?, onSetTrip: ((Int?) -> Void)?) {
         self.init(stopLog: belief.stopLog, confidence: belief.place?.confidence ?? 0, second: belief.second,
                   trip: belief.trip, schedule: schedule, start: start, tripOverride: tripOverride, onSetTrip: onSetTrip)
     }
@@ -428,29 +360,24 @@ struct StopsCard: View {
         }
     }
 
-    /// A stop's departure and dwell, in seconds into the recording, each marked when it is
-    /// a guess from when the train stood and moved rather than from the door chimes:
-    ///  - doors heard closing: it left then; it dwelt from the doors opening (else, a guess,
-    ///    from when it stopped);
-    ///  - still there, the doors not heard closing: as if it left now, so the times count up;
-    ///  - gone, the doors not heard closing: it left (a guess) when it was first moving, and
-    ///    dwelt (a guess) from the doors opening, else from when it stopped.
+    /// A stop's departure and dwell, in seconds into the recording. It left when the doors last
+    /// began to close, or, if they weren't heard to, when the wheels started; it dwelt from the
+    /// wheels stopping to their starting. Still there, both count up to now. (A stop with no
+    /// instance, as in a ride from before there were any: the same from the 1 Hz times.)
     private struct Timing {
-        var dep: Int
-        var depGuess: Bool
-        var dwell: Int
-        var dwellGuess: Bool
+        var dep: Double
+        var dwell: Double
     }
 
+    private var now: Double { Double(second + 1) }
+
     private func timing(_ stop: Belief.Stop) -> Timing {
-        if let closed = stop.closed {
-            return Timing(dep: closed, depGuess: false, dwell: closed - (stop.opened ?? stop.stood), dwellGuess: stop.opened == nil)
+        if let i = stop.instance {
+            let end = i.end ?? max(now, i.start)
+            return Timing(dep: i.lastClose ?? end, dwell: end - i.start)
         }
-        guard let left = stop.left else {  // still there
-            let now = max(second, stop.stood)
-            return Timing(dep: now, depGuess: false, dwell: now - (stop.opened ?? stop.stood), dwellGuess: stop.opened == nil)
-        }
-        return Timing(dep: left, depGuess: true, dwell: left - (stop.opened ?? stop.stood), dwellGuess: true)
+        let end = Double(stop.left ?? max(second, stop.stood))
+        return Timing(dep: stop.closed.map(Double.init) ?? end, dwell: end - Double(stop.stood))
     }
 
     /// The widest each column's value can be: the columns are as wide as these (whatever
@@ -462,19 +389,15 @@ struct StopsCard: View {
     }()
     private static let delayTemplate = "+0:00", dwellTemplate = "0:00"
 
-    /// A cell of a fixed width (that of `template`, in the cell's font, and a "?"), its
-    /// value against the right edge and the "?" after it when `guess`, so values line up
-    /// whether marked or not.
-    private func cell<Content: View>(_ template: String, guess: Bool = false, @ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: 0) {
-            Text(template).hidden().overlay(alignment: .trailing) { content().fixedSize() }
-            Text("?").opacity(guess ? 1 : 0)
-        }
+    /// A cell of a fixed width (that of `template`, in the cell's font), its value against the
+    /// right edge.
+    private func cell<Content: View>(_ template: String, @ViewBuilder _ content: () -> Content) -> some View {
+        Text(template).hidden().overlay(alignment: .trailing) { content().fixedSize() }
     }
 
-    private func clockTime(_ second: Int) -> String {
-        guard let start else { return String(format: "%d:%02d", second / 60, second % 60) }
-        return Self.clock.string(from: start.addingTimeInterval(Double(second)))
+    private func clockTime(_ t: Double) -> String {
+        guard let start else { return String(format: "%d:%02d", Int(t) / 60, Int(t) % 60) }
+        return Self.clock.string(from: start.addingTimeInterval(t))
     }
 
     private func delay(_ seconds: Double) -> String {
@@ -484,15 +407,14 @@ struct StopsCard: View {
 
     /// The three cells of a row: dep, delay and dwell.
     @ViewBuilder
-    private func cells(dep: String?, depGuess: Bool = false, depGrey: Bool = false,
-                       delay: String? = nil, dwell: String? = nil, dwellGuess: Bool = false) -> some View {
-        cell(Self.depTemplate, guess: depGuess) {
+    private func cells(dep: String?, depGrey: Bool = false, delay: String? = nil, dwell: String? = nil) -> some View {
+        cell(Self.depTemplate) {
             Text(dep ?? "–").foregroundStyle(depGrey || dep == nil ? .secondary : .primary)
         }
         .padding(.leading, 6)
-        cell(Self.delayTemplate, guess: depGuess) { if let delay { Text(delay) } }
+        cell(Self.delayTemplate) { if let delay { Text(delay) } }
             .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-        cell(Self.dwellTemplate, guess: dwellGuess) { if let dwell { Text(dwell) } }
+        cell(Self.dwellTemplate) { if let dwell { Text(dwell) } }
             .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
             .padding(.leading, 6)
     }
@@ -501,13 +423,20 @@ struct StopsCard: View {
     private func observedCells(_ stop: Belief.Stop?, scheduled: Double?) -> some View {
         if let stop {
             let t = timing(stop)
-            let at = start.map { $0.timeIntervalSince1970 + Double(t.dep) }
-            cells(dep: clockTime(t.dep), depGuess: t.depGuess,
-                  delay: at.flatMap { a in scheduled.map { delay(a - $0) } },
-                  dwell: String(format: "%d:%02d", t.dwell / 60, t.dwell % 60), dwellGuess: t.dwellGuess)
+            let at = start.map { $0.timeIntervalSince1970 + t.dep }
+            cells(dep: clockTime(t.dep), delay: at.flatMap { a in scheduled.map { delay(a - $0) } },
+                  dwell: String(format: "%d:%02d", Int(t.dwell) / 60, Int(t.dwell) % 60))
         } else {
             cells(dep: nil)
         }
+    }
+
+    private var named: Bool { confidence > 0.6 }
+
+    /// How the n-th stop is called.
+    private func name(_ n: Int, _ stop: Belief.Stop?) -> String {
+        guard named, let stop else { return "Stop \(n)" }
+        return (stop.station.map(stationShortName) ?? "Not a station") + (confidence > 0.9 ? "" : "?")
     }
 
     private var tripName: some View {
@@ -515,7 +444,6 @@ struct StopsCard: View {
     }
 
     var body: some View {
-        let named = confidence > 0.6, mark = confidence > 0.9 ? "" : "?"
         let when = Dictionary(schedule.map { ($0.station, $0.time) }, uniquingKeysWith: { a, _ in a })
         var rows: [Row] = stopLog.isEmpty
             ? (observedOnly ? [] : [.observed(1, nil)])
@@ -564,18 +492,17 @@ struct StopsCard: View {
                                 case .observed(let n, let stop):
                                     let heard = stop?.opened != nil || stop?.closed != nil
                                     Group {
-                                        if !named || stop == nil {
-                                            Text("Stop \(n)").font(.subheadline.weight(.semibold))
-                                        } else if let station = stop?.station {
-                                            Text(stationShortName(station) + mark).font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(heard ? .primary : .secondary)
-                                                .lineLimit(1).minimumScaleFactor(0.7)
-                                        } else {
-                                            Text("Not a station" + mark).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
-                                        }
+                                        Text(name(n, stop))
+                                            .font(.subheadline.weight(named && stop != nil && stop?.station == nil ? .regular : .semibold))
+                                            .foregroundStyle(named && stop != nil && (!heard || stop?.station == nil) ? .secondary : .primary)
+                                            .lineLimit(1).minimumScaleFactor(0.7)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .accessibilityAddTraits(stop?.instance == nil ? [] : .isButton)
+                                        observedCells(stop, scheduled: stop?.station.flatMap { when[$0] })
                                     }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    observedCells(stop, scheduled: stop?.station.flatMap { when[$0] })
+                                    .frame(height: 20)
+                                    .contentShape(Rectangle().inset(by: -4))  // (the gaps between cells and rows too)
+                                    .onTapGesture { if stop?.instance != nil { shown = Shown(id: n) } }
                                 case .upcoming(_, let station, let time):
                                     Text(stationShortName(station)).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                                         .lineLimit(1).minimumScaleFactor(0.7)
@@ -594,6 +521,13 @@ struct StopsCard: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .sheet(item: $shown) { s in
+            if stopLog.indices.contains(s.id - 1), let i = stopLog[s.id - 1].instance {
+                let stop = stopLog[s.id - 1], due = stop.station.flatMap { when[$0] }
+                StopSheet(widget: StopWidget(name: name(s.id, stop), instance: i, now: now,
+                                             scheduled: start.flatMap { from in due.map { $0 - from.timeIntervalSince1970 } }))
+            }
         }
         .sheet(isPresented: $editingTrip) {
             TripSheet(trip: trip, override: tripOverride, known: { Self.scheduled($0, start: start) != nil }, onSave: onSetTrip)

@@ -150,11 +150,18 @@ final class InferenceEngine {
     private var pendingRewind: (tDoor: Int, tRw: Int)?
     private let timetable: RideTimetable?
 
+    // The stops at 10 Hz (StopEvents.swift), and what this model believed a second ago, which
+    // is all of it that they may use
+    private var stopEvents: StopEventFilter
+    private(set) var stopTimeline: StopTimeline
+    private var secondAgo = (context: StopEventFilter.Context(), speed: 0.0, served: 0.0, liveOK: false)
+
     init(model: Model, options: Options = Options(), deviceMotion: Bool = true, timetable: RideTimetable? = nil) {
         self.timetable = timetable
         self.model = model
         self.options = options
         features = FeatureExtractor(model: model, deviceMotion: deviceMotion)
+        (stopEvents, stopTimeline) = (StopEventFilter(model: model), StopTimeline(model: model))
         along = AlongConstants(model.along)
         (n, nSt, nV, nR) = (model.n, model.n_stopped, model.n_v, model.n_r)
         var dvIndex: [Double: Int] = [:]
@@ -324,6 +331,8 @@ final class InferenceEngine {
         if openArmed, pOpen > 0.5 { openArmed = false; openEdges.append(tWall) } else if pOpen < 0.1 { openArmed = true }
         if closeArmed, pClose > 0.5 { closeArmed = false; closeEdges.append(tWall) } else if pClose < 0.1 { closeArmed = true }
 
+        followStop(frame, now, b, pfSum)
+
         b.phoneState = prepared.phoneState
         b.accelInUse = pendingSteps.last?.known ?? false
         b.accelReading = b.accelInUse ? reading : nil
@@ -337,7 +346,8 @@ final class InferenceEngine {
         }
         b.pReal = pfSum.pReal
         b.place = pfSum.place
-        b.stopLog = stopLog(pathNames: pfSum.pathNames)
+        b.stopLog = stopLog(pathNames: pfSum.pathNames, second: tWall)
+        b.standing = standing(b)
         b.track = Track(stepS: 1, positionM: trackPos,
                         stationM: pfSum.pathDirection.map { model.track.stationM(southbound: $0 == 0) } ?? [],
                         stations: model.track.stations, confidence: b.place?.confidence ?? 0)
@@ -362,6 +372,42 @@ final class InferenceEngine {
                                  speed: b.speedMoving, moving: b.modeP[0], used: true)
         b.wheel = lastWheel
         return b
+    }
+
+    /// Take the second's ten ticks into the stop events and instances, and tell those where the
+    /// train is. now: the filter after this second; b: its belief.
+    private func followStop(_ frame: Frame, _ now: Filter, _ b: Belief, _ where_: OnlinePF.Summary) {
+        var c = secondAgo.context
+        // gravity and the heading as the step out of the second before left them
+        if let k = now.tracker, secondAgo.liveOK { (c.gravity, c.gravityVar, c.forward) = (k.gHat, k.P, k.locked ? k.uFrame : nil) }
+        for tick in frame.ticks {
+            let tail = stopEvents.step(tick, c)
+            stopTimeline.step(stopEvents.tick, tail: tail, speed: secondAgo.speed, served: secondAgo.served)
+        }
+        let known = pf.active && (where_.sSd ?? .infinity) < 200
+        stopTimeline.locate(served: where_.served, near: known ? where_.near : nil, place: where_.nearest)
+
+        let k = model.stop_events.constants
+        var next = StopEventFilter.Context()
+        for s in 0..<n {
+            if model.v[s] >= k.V_FAST { next.pFast += now.alpha[s] }
+            if model.v[s] >= k.V_CHIME_FAST { next.pChimeFast += now.alpha[s] }
+            if s < nSt { next.pStopped += now.alpha[s] }
+        }
+        next.rumbleOffset = now.seenDoor ? now.rumble?.delta : nil
+        secondAgo = (next, b.speedMean, where_.served, frame.liveOK)
+    }
+
+    /// The stop the train is standing at or has just left, named as the stop log has it if it is in there yet.
+    private func standing(_ b: Belief) -> Belief.Standing? {
+        guard let s = stopTimeline.shown(at: Double(b.second + 1)) else { return nil }
+        if let i = b.stopLog.lastIndex(where: { $0.instance?.id == s.instance.id }) {
+            if let station = b.stopLog[i].station, let place = b.place, place.last == station {
+                return .init(instance: s.instance, station: station, confidence: place.confidence, number: i + 1)
+            }
+            return .init(instance: s.instance, station: s.place?.station, confidence: s.place?.p ?? 0, number: i + 1)
+        }
+        return .init(instance: s.instance, station: s.place?.station, confidence: s.place?.p ?? 0, number: b.stopLog.count + 1)
     }
 
     private func frameAttitude(_ t: Int) -> Quat? {
@@ -1122,13 +1168,21 @@ final class InferenceEngine {
         return (.trip(trip.name), zip(trip.stops, trip.departures).map { (stations[$0], $1) })
     }
 
-    private func stopLog(pathNames: [String?]) -> [Belief.Stop] {
+    private func stopLog(pathNames: [String?], second: Int) -> [Belief.Stop] {
+        let instances = stopTimeline.finished + [stopTimeline.current].compactMap { $0 }.filter(\.isVisible)
         return stopTimes.indices.map { k in
             let lo = stopStood[k] - 5, hi = k + 1 < stopTimes.count ? stopStood[k + 1] - 5 : Int.max
             let opened = openEdges.first { $0 >= lo && $0 < hi }
             let closed = closeEdges.first { $0 >= (opened ?? lo) && $0 < hi }
+            let station = k < pathNames.count ? pathNames[k] : nil
+            // the instance at a station that it has most in common with
+            func shared(_ i: StopInstance) -> Double {
+                min(i.end ?? .infinity, Double(min(hi, second + 1))) - max(i.start, Double(lo))
+            }
+            let instance = instances.filter { ($0.isStation || station != nil) && shared($0.instance) > 0 }
+                .max { shared($0.instance) < shared($1.instance) }?.instance
             return Belief.Stop(at: stopTimes[k], stood: stopStood[k], opened: opened, closed: closed,
-                               station: k < pathNames.count ? pathNames[k] : nil, left: stopLeft[k])
+                               station: station, left: stopLeft[k], instance: instance)
         }
     }
 

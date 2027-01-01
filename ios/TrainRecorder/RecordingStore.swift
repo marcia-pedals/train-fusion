@@ -45,6 +45,8 @@ struct Ride: Codable, Identifiable, Equatable {
         var doorsOpened: Double?  // unix seconds, NTP-corrected
         var doorsClosed: Double?
         var scheduledDeparture: Double?  // unix seconds: when the trip was scheduled to leave its station
+        /// The stop as it unfolded, in unix seconds (not shared; nil for stops from before it was saved).
+        var instance: StopInstance?
     }
 
     struct Trajectory: Codable, Equatable {
@@ -250,7 +252,8 @@ struct Ride: Codable, Identifiable, Equatable {
                     lastStationary: (stop["left_uptime_s"] as? Double).map(unix),
                     doorsOpened: (stop["doors_opened_uptime_s"] as? Double).map(unix),
                     doorsClosed: (stop["doors_closed_uptime_s"] as? Double).map(unix),
-                    scheduledDeparture: stop["scheduled_departure_unix_s"] as? Double
+                    scheduledDeparture: stop["scheduled_departure_unix_s"] as? Double,
+                    instance: (stop["instance"] as? [String: Any]).flatMap(StopInstance.init(meta:))?.shifted(by: unix(0))
                 )
             }
             if let tr = inferred["trajectory"] as? [String: Any],

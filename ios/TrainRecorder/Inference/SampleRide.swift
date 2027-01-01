@@ -45,6 +45,7 @@ final class SampleRide: ReplaySource {
     private static let origin = "San Francisco 4th & King Street"
     private static let originOpen = 6.0  // s into the sample: the doors open at the origin
     private static let originDwell = 50.0
+    private static let closeLead = 13.0  // s from the doors beginning to close to the wheels starting
     private static let seed: UInt64 = 0x5EED_CA17
 
     // a few physical constants of the made-up train, track and phone
@@ -62,6 +63,7 @@ final class SampleRide: ReplaySource {
     let startedUnix: Double? = nil  // made up: no schedule applies
     /// The stops: station and when (s into the sample) the doors open and close.
     let stops: [(station: String, opened: Double, closed: Double)]
+    private let arrivals: [Double], departures: [Double]  // when the wheels stop and start at each
 
     private let track: Model.Profile  // the southbound track: the sample runs south
     private let declination: Double
@@ -88,7 +90,8 @@ final class SampleRide: ReplaySource {
             while t < end { gs.append(sNow); gv.append(0); ga.append(0); t += Self.gridStep }
         }
         let departure = Self.originOpen + Self.originDwell
-        var stops = [(station: Self.origin, opened: Self.originOpen, closed: departure - 9)]
+        var stops = [(station: Self.origin, opened: Self.originOpen, closed: departure - Self.closeLead)]
+        var arrivals = [0.0], departures = [departure]
         stand(until: departure)
         for leg in Self.legs {
             let target = at(leg.station)
@@ -99,7 +102,9 @@ final class SampleRide: ReplaySource {
             }
             sNow = target
             let leaves = t + leg.dwell
-            stops.append((leg.station, t + 2, leaves - 9))
+            arrivals.append(t)
+            departures.append(leaves)
+            stops.append((leg.station, t + 2, leaves - Self.closeLead))
             stand(until: leaves)
         }
 
@@ -112,6 +117,7 @@ final class SampleRide: ReplaySource {
         declination = model.track.declination
         (s, v, a) = (gs, gv, ga)
         self.stops = stops
+        (self.arrivals, self.departures) = (arrivals, departures)
         duration = t.rounded(.down)
         openChimes = stops.map(\.opened)
         closeChimes = stops.dropLast().map(\.closed)  // the sample ends with the doors open
@@ -232,32 +238,33 @@ final class SampleRide: ReplaySource {
             }
             x[k] = Float(y)
         }
-        for (partials, start) in [(Self.openPartials, chime.open), (Self.closePartials, chime.close)] {
+        for (partials, parts, start) in [(Self.openPartials, Self.openParts, chime.open), (Self.closePartials, Self.closeParts, chime.close)] {
             guard let start else { continue }
-            addChime(&x, partials: partials, from: start, amplitude: 3 * floor)
+            addChime(&x, partials: partials, parts: parts, from: start, amplitude: 3 * floor)
         }
         x.withUnsafeBufferPointer { f.addAudio16k($0) }
     }
 
     private static let openPartials = [2203.0, 4398.0, 6602.0]  // Hz, inside the model's bands
     private static let closePartials = [3516.0, 5281.0, 7039.0, 1758.0]  // with its fundamental, which the model wants too
-    private static let chimeLength = 2.6  // s
+    // s: when each chime's parts sound (the door-close chime has two)
+    private static let openParts = [(0.0, 5.8)], closeParts = [(0.0, 5.0), (5.7, 8.3)]
 
     /// When, relative to the second starting at `t0`, a door chime sounding in it started.
     private func chimeEnvelope(_ t0: Double) -> (open: Double?, close: Double?) {
-        func find(_ times: [Double]) -> Double? {
-            times.first { $0 < t0 + 1 && $0 + Self.chimeLength > t0 }.map { $0 - t0 }
+        func find(_ times: [Double], _ parts: [(Double, Double)]) -> Double? {
+            times.first { $0 < t0 + 1 && $0 + parts.last!.1 > t0 }.map { $0 - t0 }
         }
-        return (find(openChimes), find(closeChimes))
+        return (find(openChimes, Self.openParts), find(closeChimes, Self.closeParts))
     }
 
-    /// Two "dings", the second a little softer, each decaying, with these partials.
-    private func addChime(_ x: inout [Float], partials: [Double], from start: Double, amplitude: Double) {
+    /// A "ding" every 1.3 s while one of its parts sounds, each decaying, with these partials.
+    private func addChime(_ x: inout [Float], partials: [Double], parts: [(Double, Double)], from start: Double, amplitude: Double) {
         let fs = Double(x.count)
         for k in 0..<x.count {
             let tc = Double(k) / fs - start  // s into the chime
-            guard tc >= 0, tc < Self.chimeLength else { continue }
-            let ding = tc < 1.3 ? exp(-tc * 0.5) : 0.8 * exp(-(tc - 1.3) * 0.5)
+            guard parts.contains(where: { tc >= $0.0 && tc < $0.1 }) else { continue }
+            let ding = exp(-tc.truncatingRemainder(dividingBy: 1.3) * 0.5)
             var y = 0.0
             for (i, p) in partials.enumerated() { y += sin(2 * .pi * p * tc) * (i == 0 ? 1 : 0.8) }
             x[k] += Float(amplitude * ding * y)
@@ -323,8 +330,15 @@ final class SampleRide: ReplaySource {
             "inferred": [
                 "direction": "southbound",
                 "station_confidence": 1.0,
-                "stops": stops.map {
-                    ["station": $0.station, "doors_opened_uptime_s": $0.opened, "doors_closed_uptime_s": $0.closed] as [String: Any]
+                "stops": zip(stops, zip(arrivals, departures)).map { stop, at in
+                    let instance = StopInstance(id: 0, start: at.0, end: at.1, events: [
+                        .init(kind: .wheelStop, t: at.0),
+                        .init(kind: .openStart, t: stop.opened), .init(kind: .openEnd, t: stop.opened + Self.openParts.last!.1),
+                        .init(kind: .closeStart, t: stop.closed), .init(kind: .closeEnd, t: stop.closed + Self.closeParts.last!.1),
+                        .init(kind: .wheelStart, t: at.1),
+                    ])
+                    return ["station": stop.station, "doors_opened_uptime_s": stop.opened, "doors_closed_uptime_s": stop.closed,
+                            "instance": instance.meta] as [String: Any]
                 },
             ] as [String: Any],
         ]

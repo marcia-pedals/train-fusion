@@ -33,16 +33,17 @@ change freely, and nothing has to stay compatible.
 import argparse
 import dataclasses
 import json
+from pathlib import Path
 
 import numpy as np
 from scipy import signal
 
 from common import parallel, paths
 from common.recording import Recording
-from features import comb, frames, motion, phone_state
+from features import comb, frames, frames10hz, motion, phone_state
 from labels.frames import CLOSE_CHIME, OPEN, OPEN_CHIME
 from maps import track as trackmod
-from model import along, emissions, fit, infer, patterns, pf, states, stations
+from model import along, emissions, fit, infer, patterns, pf, states, stations, stop_events, stop_timeline
 
 OUT = paths.REPO / "ios" / "TrainRecorder" / "model.json"
 GTFS_OUT = paths.REPO / "ios" / "TrainRecorder" / "gtfs.json"
@@ -92,6 +93,42 @@ def comb_tables(p, f, pooled):
 def steady(key):
     window, gap, pct = comb.BACKGROUND[key]
     return {"window": window, "gap": gap, "percentile": float(pct)}
+
+
+def stop_event_model(p):
+    """The 10 Hz stop-event HMM (model/stop_events.py) and the constants of the stop instances
+    made from it (model/stop_timeline.py), from params/all.json's "stop_events"."""
+    if p is None:
+        raise SystemExit('params/all.json has no "stop_events": `python -m model.stop_events --final` fits them')
+    se, st = stop_events, stop_timeline
+    A = se.transition_matrix(p)
+
+    def gauss(key, groups):
+        return {k: [sig(p[key][g][k], 6) for g in groups] for k in ("mu", "sd")}
+
+    return {
+        "transitions": [[int(i), int(j), sig(A[i, j])] for i, j in np.argwhere(A > 0)],
+        "prior": [sig(x) for x in se.initial_prior()], "mode": se.STATE_MODE.tolist(),
+        "open_chime": se.OPEN_CH_STATES.tolist(), "close_chime": [*se.CLOSE_1_STATES.tolist(), *se.CLOSE_2_STATES.tolist()],
+        "close_gap": se.CLOSE_GAP_STATES.tolist(),
+        "fast_vetoed": np.flatnonzero(se.FAST_VETOED).tolist(), "chime_fast_vetoed": np.flatnonzero(se.CHIME_FAST_VETOED).tolist(),
+        "stop_penalized": se.STOP_CTX_PENALIZED.tolist(),
+        "open_edges": [se.OPEN_P1_EDGES.tolist(), se.OPEN_P2_EDGES.tolist()], "open_llr": r(p["open_llr"], 4),
+        "close_edges": [se.CLOSE_P1_EDGES.tolist(), se.CLOSE_P2_EDGES.tolist(), se.CLOSE_FUND_EDGES.tolist()],
+        "close_llr": r(p["close_llr"], 4),
+        "accel_group": se.STATE_ACCEL_GROUP.tolist(), "level_group": se.STATE_LEVEL_GROUP.tolist(),
+        **{k: gauss(k, se.ACCEL_GROUPS) for k in ("accel", "da", "hmag")},
+        **{k: gauss(k, se.LEVEL_GROUPS) for k in ("vib", "sway_rest", "sway_held", "rumble")},
+        "constants": {
+            **{k: float(getattr(se, k)) for k in (
+                "W_OPEN_CHIME", "W_CLOSE_CHIME", "W_ACCEL", "W_DA", "W_HMAG", "W_VIB", "W_SWAY", "W_RUMBLE",
+                "W_FAST_VETO", "W_CHIME_FAST", "W_STOP_CTX", "V_FAST", "V_CHIME_FAST", "ACCEL_TURN_GATE",
+                "ACCEL_OUTLIER_EPS", "ACCEL_OUTLIER_SD", "LEVEL_OUTLIER_EPS", "LEVEL_OUTLIER_FLOOR")},
+            **{k: float(getattr(st, k)) for k in (
+                "SETTLE_LAG_TICKS", "LOOKBACK", "HOLD_CONFIRM_S", "STATION_TOL_M", "STATION_P_MIN", "FORCE_CLOSE_V", "FORCE_CLOSE_S",
+                "FORCE_CLOSE_SLOW_V", "FORCE_CLOSE_MIN_AGE_S", "STATION_CHIME_MAX_M", "MERGE_DIST_M", "MERGE_MAX_V")},
+        },
+    }
 
 
 def top(p, k=4):
@@ -144,6 +181,13 @@ def beliefs(p, f, variant="full", res=None, pats=None):
     return out
 
 
+def stop_instances(p, rid, f, res):
+    """The stop instances (model/stop_timeline.py) the live tracker finds, for compare.py."""
+    found = stop_timeline.causal_instances(p["stop_events"], frames10hz.load(rid), f, res)
+    return [{"start": round(i.lo, 2), "end": None if i.t_end_settled is None else round(i.t_end_settled, 2), "chime": i.has_chime,
+             "events": [[e.kind, round(e.t_est, 2)] for e in i.events_settled]} for i in found]
+
+
 def chime_bins(f, fc, half=25.0, bg=(100.0, 400.0)):
     return {"in": np.flatnonzero(np.abs(f - fc) <= half).tolist(),
             "side": np.flatnonzero((np.abs(f - fc) >= bg[0]) & (np.abs(f - fc) <= bg[1])).tolist()}
@@ -194,7 +238,12 @@ def export_recording(rid: str, p: dict | None = None) -> str:
     ref["tone_steady"] = {str(b): r(tone[:, b], 2) for b in (150, 300, 475, 700)}
     ref["accel_steady"] = {str(b): r(acc[:, b], 2) for b in (100, 250, 500)}
     pats = ride_patterns(rid)
-    ref["full"], ref["causal"], ref["exact"] = (beliefs(p, f, "full", pats=pats),
+    res = infer.infer(p, f, use=emissions.ALL, localise=True, patterns=pats)
+    ref["instances"] = stop_instances(p, rid, f, res)
+    f10 = frames10hz.load(rid)
+    ref["ticks"] = {k: r(f10[k], 3) for k in ("open_p1", "open_p2", "close_p1", "close_p2", "close_fund", "rumble_db",
+                                              "vib_db", "sway_db_live", "gyro_rms")}
+    ref["full"], ref["causal"], ref["exact"] = (beliefs(p, f, "full", res=res, pats=pats),
                                                 beliefs(p, f, "causal", pats=pats),
                                                 beliefs(p, f, "exact", pats=pats))
     out = paths.derived("app", f"{rid}.ref.json")
@@ -208,11 +257,12 @@ def main(argv: list[str] | None = None):
     ap.add_argument("--jobs", type=int, default=parallel.default_jobs(),
                     help="recordings at once (default: one per core); 1 runs serially")
     ap.add_argument("--model-only", action="store_true", help="only write model.json and gtfs.json")
+    ap.add_argument("--params", type=Path, default=paths.PARAMS / "all.json", help="the fitted model (default: params/all.json)")
     args = ap.parse_args(argv)
     if args.jobs < 1:
         raise SystemExit("--jobs: at least 1")
 
-    p = json.loads((paths.PARAMS / "all.json").read_text())
+    p = json.loads(args.params.read_text())
     tr = trackmod.load()
     # without the jump into the door-open chime from anywhere, which model/infer.py adds
     # (p_reanchor) for a step into a second where that chime is heard
@@ -325,6 +375,8 @@ def main(argv: list[str] | None = None):
             )},
             "sigma_levels_m": [float(x) for x in pf.SIGMA_LEVELS_M],
         },
+        # the stop events at 10 Hz and the stop instances made of them
+        "stop_events": stop_event_model(p.get("stop_events")),
     }
     OUT.write_text(json.dumps(model, separators=(",", ":")))
     print("wrote", OUT, f"{OUT.stat().st_size / 1e6:.2f} MB")

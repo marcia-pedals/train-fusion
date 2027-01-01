@@ -19,6 +19,11 @@ final class OnlinePF {
         var pathDirection: Int?
         var sMean: Double?
         var sSd: Double?
+        // where the train is, among the stations (for the stop widget): P(within STATION_TOL_M of
+        // one it calls at), P(within STATION_CHIME_MAX_M of any), and the likeliest of those
+        var served = 0.0
+        var near = 0.0
+        var nearest: (station: String, southbound: Bool, p: Double)?
         var deltaMean: Double?
         var deltaSd: Double?
         var deltaHist: [Double]  // over the train from its north end to its south end, whichever way it runs
@@ -315,6 +320,10 @@ final class OnlinePF {
         let dMax = c.DELTA_MAX_M
         let inv2Max = 1.0 / (2.0 * dMax)
 
+        let (servedTol, nearTol) = (model.stop_events.constants.STATION_TOL_M, model.stop_events.constants.STATION_CHIME_MAX_M)
+        var served = 0.0
+        var nearGrid = [Double](repeating: 0, count: 2 * nSt)
+
         // First pass: marginals & means
         var wCk = [Double](repeating: 0, count: C * K)
         for ci in 0..<C {
@@ -326,6 +335,7 @@ final class OnlinePF {
             let uStandC = tbl.uStand[d][o]
             let sign = d == 0 ? 1.0 : -1.0
             var uMeanC = 0.0
+            let stands = tbl.uStand[d]
             for ki in 0..<K {
                 let idx = ci * K + ki
                 let wRel = exp(cloud.logWRel[idx])
@@ -340,6 +350,11 @@ final class OnlinePF {
                 deltaHist[b] += w
                 let pBase = idx * M
                 for m in 0..<M { pp[m] += w * exp(cloud.logWPat[pBase + m]) }
+                let at = stands.indices.min { abs(stands[$0] - u) < abs(stands[$1] - u) }!, off = abs(stands[at] - u)
+                if off <= nearTol { nearGrid[2 * tbl.stOf[d][at] + d] += w }
+                if off <= servedTol {
+                    for m in 0..<M where tbl.patServesOrd[m][at] { served += w * exp(cloud.logWPat[pBase + m]) }
+                }
             }
             distGrid[key] += sp[ci] * max(uMeanC - uStandC, 0)
         }
@@ -396,6 +411,10 @@ final class OnlinePF {
             stations: topStations, patternP: patternP, place: place, pReal: cloud.lastPReal,
             pathNames: pathNames, pathDirection: pathDir,
             sMean: sMean, sSd: max(sVar, 0).squareRoot(),
+            served: served, near: nearGrid.reduce(0, +),
+            nearest: nearGrid.indices.max { nearGrid[$0] < nearGrid[$1] }.flatMap {
+                nearGrid[$0] > 0 ? (model.track.stations[$0 / 2], $0 % 2 == 0, nearGrid[$0]) : nil
+            },
             deltaMean: dMean, deltaSd: max(dVar, 0).squareRoot(), deltaHist: deltaHist
         )
     }

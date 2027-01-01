@@ -153,6 +153,7 @@ extension FileSource {
 final class ReplayDump {
     private let out: FileHandle, tone: FileHandle, accel: FileHandle
     private var first = true
+    private var instancesWritten = 0  // of the finished ones
 
     init(folder: URL, id: String) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -196,6 +197,18 @@ final class ReplayDump {
             "sway_cov": Self.entries(f.swayCov),
             "tone_spec": [150, 300, 475, 700].map { f.toneSpec[$0] },
         ]
+        func ticks(_ x: (Frame.Tick) -> Float) -> [Float] { f.ticks.map(x) }
+        o["ticks"] = ["open_p1": ticks(\.openP1), "open_p2": ticks(\.openP2), "close_p1": ticks(\.closeP1), "close_p2": ticks(\.closeP2),
+                      "close_fund": ticks(\.closeFund), "rumble_db": ticks(\.rumbleDb), "vib_db": ticks(\.vibDb),
+                      "sway_db_live": ticks(\.swayDb), "gyro_rms": ticks(\.gyroRms)]
+        // the stop instances that may have changed: those finished since the last line, and the one going on
+        let stops = engine.stopTimeline
+        o["instances"] = (stops.finished[instancesWritten...] + [stops.current].compactMap { $0 }).map { e in
+            ["id": e.instance.id, "station": e.isStation, "visible": e.isVisible, "start": e.instance.start, "end": e.instance.end ?? NSNull(),
+             "events": e.instance.events.map { [$0.kind.rawValue, $0.t] as [Any] }] as [String: Any]
+        }
+        instancesWritten = stops.finished.count
+        if let s = b.standing { o["standing"] = ["id": s.instance.id, "station": s.station ?? NSNull(), "p": s.confidence] as [String: Any] }
         // the settled belief (all measurements of its second) is for an earlier second
         // than the rest of the line; so are the accelerometer spectrum and the tracker's belief
         if let s = engine.lastSettled { o["settled"] = ["n": s.second, "v": s.v, "moving": s.moving] }

@@ -22,6 +22,7 @@ Coupled to the main 1 Hz HMM (`model/infer.py`):
     and the initial traction ramp (`LAUNCH_0 -> LAUNCH_1 -> MOV_ACCEL`).
 
     python -m model.stop_events [--folds 10] [--lags 1.0,2.0,3.0] [--jobs N]
+    python -m model.stop_events --final     # fit on everything, into params/all.json ("stop_events")
 """
 
 from __future__ import annotations
@@ -1501,6 +1502,21 @@ def _load_or_fit_1hz(ids: list[str], folds: list[list[str]], jobs: int,
     return out
 
 
+def fit_final(ids: list[str], p1_path: Path, jobs: int) -> dict:
+    """The parameters fitted on every recording in `ids`, for the app: what `params/all.json`
+    keeps under "stop_events". `p1_path`: the 1 Hz model (fitted on the same recordings) whose
+    gyro frame, speed context and rumble offset they are fitted on top of."""
+    frames10hz.build_all(ids, False, jobs)
+    tasks = [(rid, p1_path) for rid in ids]
+    if jobs == 1 or len(ids) == 1:
+        res1_by_rid = dict(map(_run_one_1hz, tasks))
+    else:
+        with parallel.pool(min(jobs, len(ids))) as ex:
+            res1_by_rid = dict(ex.map(_run_one_1hz, tasks))
+    return fit(ids, {rid: frames10hz.load(rid, check=False) for rid in ids}, res1_by_rid,
+               labels_by_rid={rid: frame_labels(rid) for rid in ids})
+
+
 def print_summary(all_evals: list[dict[str, dict[str, dict]]], methods: list[str],
                   by_phone: bool = False) -> None:
     print("\n" + "=" * 116)
@@ -1570,6 +1586,8 @@ def main() -> None:
     ap.add_argument("--jobs", type=int, default=parallel.default_jobs())
     ap.add_argument("--recompute-10hz", action="store_true")
     ap.add_argument("--recompute-1hz", action="store_true")
+    ap.add_argument("--final", action="store_true",
+                    help="fit on every labelled recording into params/all.json, leaving its 1 Hz model as it is")
     args = ap.parse_args()
 
     lags_s = tuple(float(x) for x in args.lags.split(",") if x.strip())
@@ -1577,6 +1595,16 @@ def main() -> None:
     frames.build_all(ids, False, args.jobs)
     comb.build_steady_all(ids, False, args.jobs)
     frames10hz.build_all(ids, args.recompute_10hz, args.jobs)
+
+    if args.final:
+        if not ids:
+            raise SystemExit("no labelled recordings here: `just sync-recordings` gets the labels")
+        path = paths.PARAMS / "all.json"
+        p1 = json.loads(path.read_text())
+        p1["stop_events"] = fit_final(ids, path, args.jobs)
+        main_pipe.save_json(path, p1)
+        print("wrote stop_events to", path)
+        return
 
     L = {rid: frame_labels(rid) for rid in ids}
     folds = main_pipe.assign_folds(ids, L, args.folds)

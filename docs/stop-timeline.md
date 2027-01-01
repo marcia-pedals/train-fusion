@@ -33,6 +33,29 @@ real time:
   3. **Hold**: chimeless stop away from any served station (e.g. signal hold). Uses the
      hold layout with no scheduled departure tick.
 
+### In the iOS app
+
+The app (`ios/TrainRecorder/Inference/StopEvents.swift`, `StopWidget.swift`) has a simpler
+widget than the one above:
+
+- Only stops at stations are shown; holds are found but ignored. The widget takes the place of
+  the Trip tab's line between two stations while the train stands at one, and stays, as it
+  ended, until 5 s after the wheels start.
+- The bar is max(1 minute, scheduled departure - start + 15 s) wide, and grows once the stop
+  outlasts it. The wheels stopping and starting are bare ticks; the doors beginning to open or
+  close and the scheduled departure are ticks with an icon under them; the bar is coloured from
+  each chime's start to its end. The only time in figures is how long the train has stood. A
+  scheduled departure from before the train arrived is left out.
+- In the stops table the dwell is the stop instance's length, and the departure (and delay) is
+  the start of the last door closing, or without one the instance's end. A row brings up its
+  stop's widget.
+- It classifies a stop (section 4) once a second, not per tick, until the wheels start.
+
+The model's parameters are `stop_events` in `params/all.json`, fitted on every labelled ride by
+`python -m model.stop_events --final` (`python -m pipeline --final` does it too) and exported
+to the app by `python -m app.export`. `python -m app.compare` checks the app's ticks and stop
+instances against `stop_timeline.causal_instances`.
+
 ## 2. Rolling-horizon 10 Hz posterior (replacing 3-list splicing)
 
 Rather than running three separate Schmitt-trigger event extractors (`0 s`, `1 s`, `2 s`)

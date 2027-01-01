@@ -159,6 +159,38 @@ def compare_beliefs(rows, settled, counted, mine, scale):
         show("leg distance (m)", np.array(legs) - mine["legs"][:len(legs)], 15 * max(scale, 1.0))
 
 
+def compare_instances(rows, ref):
+    """The app's 10 Hz features and stop instances against the pipeline's
+    (model/stop_timeline.py), whatever the variant: the pipeline has them as it is ("full").
+    The app shows a stop near a served station before its chimes, which the pipeline's
+    replay doesn't, so a chimeless stop may be in one and not the other."""
+    T = min(len(rows), len(ref["ticks"]["open_p1"]) // 10)
+    # (close_p1, close_p2: the app's decimation filter is already 1.5 to 6 dB down over 7.0-7.4 kHz,
+    # where the third partial and the spectrum around it are, so it can stand out a little more)
+    for key, tol in (("open_p1", 0.5), ("open_p2", 0.5), ("close_p1", 1.5), ("close_p2", 1.5), ("close_fund", 0.5),
+                     ("rumble_db", 0.3), ("vib_db", 0.3), ("sway_db_live", 0.5), ("gyro_rms", 0.01)):
+        show(f"10 Hz {key}", np.concatenate([row["ticks"][key] for row in rows[:T]]) - np.array(ref["ticks"][key])[:10 * T], tol)
+    mine = {}  # as each was last written
+    for row in rows:
+        for i in row.get("instances", []):
+            mine[i["id"]] = i
+    app, left = [i for i in mine.values() if i["visible"]], list(ref["instances"])
+    pairs = []
+    for a in app:
+        near = min(left, key=lambda b: abs(b["start"] - a["start"]), default=None)
+        if near is not None and abs(near["start"] - a["start"]) < 5:
+            left.remove(near)
+            pairs.append((a, near))
+    chimed = sum(b["chime"] for b in ref["instances"])
+    print(f"   stop instances: app {len(app)} ({sum(i['station'] for i in app)} at stations), pipeline {len(ref['instances'])} ({chimed} with chimes), "
+          f"{len(pairs)} the same; only in the pipeline, with chimes: {sum(b['chime'] for b in left)}")
+    show("instance start (s)", [a["start"] - b["start"] for a, b in pairs], 0.3)
+    show("instance end (s)", [a["end"] - b["end"] for a, b in pairs if a["end"] is not None and b["end"] is not None], 0.3)
+    same = [(a, b) for a, b in pairs if [k for k, _ in a["events"]] == [k for k, _ in b["events"]]]
+    print(f"   with the same events in the same order: {len(same)} of {len(pairs)}")
+    show("event times (s)", [x[1] - y[1] for a, b in same for x, y in zip(a["events"], b["events"])], 0.3)
+
+
 def app_features(rid, rows, tone_path):
     """The recording's frames (features/frames.py) with the app's measurements in their
     place, cut to the seconds the app made: what the pipeline is run on to check the
@@ -233,6 +265,8 @@ def main(args):
             print(f" beliefs, against the pipeline {how}, run on the app's own features")
             compare_beliefs(rows, settled, counted,
                             export.beliefs(params, app_features(rid, rows, tone_path), variant, pats=export.ride_patterns(rid)), 0.1)
+        print(" stop instances, against the pipeline as it is")
+        compare_instances(rows, ref)
         legs, at = rows[-1]["legs"], [s["at"] for s in rows[-1]["stop_log"]]
 
         # against the labels and the map
