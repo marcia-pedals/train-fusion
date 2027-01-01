@@ -51,7 +51,7 @@ import numpy as np
 from labels import load
 from labels.frames import MOVING, PHONE_STATES, UNKNOWN, FrameLabels
 from maps import track as trackmod
-from model import stations
+from model import pf, stations
 from model.infer import Result
 from model.patterns import StopPattern
 
@@ -186,10 +186,13 @@ def _truth(tr, stops: list[load.Stop]) -> tuple[list[int], int]:
     return at, 0 if at[-1] > at[0] else 1
 
 
-def _p_true(loc: stations.Localisation, stops: list[load.Stop], lab: FrameLabels, T: int, wrong: np.ndarray | None = None,
-            best: np.ndarray | None = None, best_place: np.ndarray | None = None,
-            best_wrong: np.ndarray | None = None, top_wrong: np.ndarray | None = None) -> np.ndarray:
+def _p_true(loc: stations.Localisation | pf.OnlineLocalisation, stops: list[load.Stop], lab: FrameLabels, T: int,
+            wrong: np.ndarray | None = None, best: np.ndarray | None = None,
+            best_place: np.ndarray | None = None, best_wrong: np.ndarray | None = None,
+            top_wrong: np.ndarray | None = None) -> np.ndarray:
     """[T] the causal localiser's probability for the true (last station, direction).
+    Accepts either a 1 Hz `pf.OnlineLocalisation` (`now_p: [T, n_st, 2]`) or a stop-indexed
+    `stations.Localisation` (`now_filt: [J, n_st, 2]`).
     `wrong` ([T] bool), if given, is set where its most probable (station, direction) is
     above FIX_P and not the truth: where the app would show a wrong place as confident.
     `best` ([T] float), if given, gets the probability of that most probable one, and
@@ -208,11 +211,47 @@ def _p_true(loc: stations.Localisation, stops: list[load.Stop], lab: FrameLabels
     for i in range(len(stops)):
         lo = 0.0 if i == 0 else max(span[i - 1, 0], float(stops[i - 1].times.max()), _arrived(stops, i, lab) - PAD_S)
         span[i] = lo, _left(stops, i, lab, T)
-    t = np.arange(T) + 0.5
-    k = np.searchsorted(span[:, 0], t, side="right") - 1  # last labelled stop at t (-1: none yet)
-    j = np.searchsorted(loc.t_stop, np.arange(T), side="right") - 1  # last stop given by frame t
-    at_stop = (k >= 0) & (t < span[np.maximum(k, 0), 1])
+    t_mid = np.arange(T) + 0.5
+    k = np.searchsorted(span[:, 0], t_mid, side="right") - 1  # last labelled stop at t (-1: none yet)
+    at_stop = (k >= 0) & (t_mid < span[np.maximum(k, 0), 1])
     p = np.zeros(T)
+
+    if isinstance(loc, pf.OnlineLocalisation):
+        if loc.t_start is None or len(loc.now_p) == 0:
+            return p
+        now_p = loc.now_p[:T]
+        flat_best = np.argmax(now_p.reshape(T, -1), axis=1)
+        best_a, best_d = flat_best // 2, flat_best % 2
+        best_val = now_p[np.arange(T), best_a, best_d]
+        active = now_p.reshape(T, -1).sum(axis=1) > 1e-9
+        for ti in range(T):
+            if not active[ti]:
+                continue
+            kk = int(k[ti])
+            if kk < 0:
+                continue
+            right = (kk, kk - 1) if at_stop[ti] else (kk,)
+            valid = [idx[i] for i in right if i >= 0]
+            p[ti] = max((float(now_p[ti, a_, d_true]) for a_ in valid), default=0.0)
+            a, d = int(best_a[ti]), int(best_d[ti])
+            bval = float(best_val[ti])
+            if best is not None:
+                best[ti] = bval
+            if best_place is not None:
+                best_place[ti] = a, d
+            is_truth = (d == d_true) and (a in valid)
+            if top_wrong is not None:
+                others = now_p[ti].copy()
+                for a_ in valid:
+                    others[a_, d_true] = 0.0
+                top_wrong[ti] = float(others.max())
+            if wrong is not None:
+                wrong[ti] = bval > FIX_P and not is_truth
+            if best_wrong is not None:
+                best_wrong[ti] = not is_truth
+        return p
+
+    j = np.searchsorted(loc.t_stop, np.arange(T), side="right") - 1  # last stop given by frame t
     if len(loc.t_stop) == 0:
         return p
     flat_best = np.argmax(loc.now_filt.reshape(len(loc.t_stop), -1), axis=1)
@@ -268,14 +307,23 @@ def ride(res: Result, f: dict, lab: FrameLabels, stops: list[load.Stop], leg_row
     t_end = min(int(np.ceil(stops[-1].times.max())), T)
     row = {**key, "stops": len(stops), "legs": len(leg_rows), "moving_s": float(t_end - t_move0)}
 
-    loc_c = stations.localise(res, f, causal=True, patterns=patterns)
+    loc_c = res.loc_online if isinstance(res.loc_online, pf.OnlineLocalisation) else pf.localise_online(res, f, patterns)
     wrong, best, best_place, best_wrong = np.zeros(T, bool), np.zeros(T), np.full((T, 2), -1), np.zeros(T, bool)
     top_wrong = np.zeros(T)
     p = _p_true(loc_c, stops, lab, T, wrong, best, best_place, best_wrong, top_wrong)
     if trace is not None:
+        # Compact 1 Hz pattern posterior trace: emit frame 0, stop frames, and frames where any pattern shifts >0.01
+        keep_t = [0]
+        last_p = loc_c.pattern_p[0] if T else None
+        stop_set = set(int(s) for s in loc_c.t_stop)
+        for ti in range(1, T):
+            if ti in stop_set or float(np.max(np.abs(loc_c.pattern_p[ti] - last_p))) > 0.01:
+                keep_t.append(ti)
+                last_p = loc_c.pattern_p[ti]
         trace.update(p_true=p, p_best=best, p_top_wrong=top_wrong, best_place=best_place, best_wrong=best_wrong,
                      wrong=wrong, stops=loc_c.t_stop, stops_m=loc_c.leg_m,
-                     patterns=loc_c.patterns, pattern_p_filt=loc_c.pattern_p_filt)
+                     patterns=loc_c.patterns,
+                     pattern_p_t=keep_t, pattern_p_series=loc_c.pattern_p[keep_t] if T else np.empty((0, len(loc_c.patterns))))
     row["loc_filt_confident_wrong_s"] = float(np.sum(wrong[t_move0:t_end]))
     fixed = np.flatnonzero(p[t_move0:t_end] >= FIX_P)
     if len(fixed):
@@ -286,7 +334,7 @@ def ride(res: Result, f: dict, lab: FrameLabels, stops: list[load.Stop], leg_row
         row["loc_filt_time_to_fix_s"] = row["loc_filt_lost_s"] = None
     row["loc_filt_stops"] = len(loc_c.t_stop)
 
-    loc = stations.localise(res, f, patterns=patterns)
+    loc = pf.localise_hindsight(res, f, patterns).loc
     if trace is not None:
         trace.update(stops_hindsight=loc.t_stop, stops_hindsight_m=loc.leg_m)
     real = loc.path >= 0

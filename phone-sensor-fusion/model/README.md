@@ -122,7 +122,47 @@ Recordings without OS-calibrated `device_motion` have raw gyro bias ~6 mrad/s: t
 leaves the acceleration out until the phone has lain still for ten seconds
 (`features/frames.py` `live_ok`).
 
-## Layer 2: which station (`stations.py`)
+## Layer 2: which station (`pf.py`, legacy `stations.py`)
+
+The pipeline uses a **1 Hz Rao-Blackwellized particle filter** (`pf.py`) coupled with
+Layer 1 (`infer.py`, when `localise=True`). (`stations.py` is kept for `app/export.py`
+until the phone apps port the particle filter.)
+
+**Online (`pf.OnlinePF`, driven inside `infer.py`)**:
+
+- **State**: particles carry `(direction, u_train, delta, scale, vis_ord, pass_ord)` plus
+  Rao-Blackwellized GTFS stop-pattern weights `log_w_pat[P, M]`. `delta in [-85, +85] m`
+  tracks the phone's longitudinal offset within the consist; `scale` tracks slowly
+  wandering odometry scale.
+- **Initialization**: on the first confirmed door chime, seeds 52 `(station, direction)`
+  clusters stratified in `delta` (40 particles/cluster, capped at 200/cluster once pruned).
+- **1 Hz emissions & speed feedback**:
+  - *Yaw*: coarse-to-fine Gaussian-smoothed map curvature (`CurvaturePyramid`) whose scale
+    adapts to per-cluster particle spread, scored against strictly causal resting gyro yaw
+    (`pf.causal_yaw_rate`) or held-phone cross-track yaw (`yaw_cross`). Once locked onto a
+    tight cluster on resting gyro yaw, marginalizes over active speeds to feed yaw back into
+    Layer 1's filtered speed belief.
+  - *Compass heading*: bounded 1 Hz EMA update gated by `MIN_MAG_ACCURACY` and capped by
+    `HEADING_P_BAD` so a static backwards compass never overrides distance and yaw.
+  - *Door chimes & silent stops*: confirmed door chimes (`OPEN_CHIME + CLOSE_CHIME`) snap
+    particles onto downstream stations with `P_CHIME_OFF_STATION = 10⁻⁸` (strong real-stop
+    evidence); long chimeless stands (`>= 25 s` right on an unpassed platform) split
+    probabilistically between a real silent stop and a closed-door signal hold.
+- **Strict causality & 1-leg rewind**: respects `WHEEL_LAG` via a settled stream (`s = t - WHEEL_LAG`)
+  and wheel-free prompt roll (`s..t`). Four seconds into each arriving door-chime stop,
+  re-projects Layer 1 causally (with `smooth_along` and rumble-offset refresh) and replays
+  only the last leg from the previous stop's particle checkpoint.
+
+**Offline hindsight (`pf.localise_hindsight`)**:
+
+- Extracts at most one candidate stop per contiguous smoothed standing or confirmed 2-s
+  door-chime interval, tagged with whether a chime occurred.
+- Tracks each surviving discrete stop sequence as its own `[C, K]` cluster with
+  deterministic exact expansion over next-station and false-stop options at every stop
+  (zero genetic drift between competing paths, exact `P(path | all data)`), returning a
+  `stations.Localisation` plus continuous 1 Hz `s_smooth` and posterior `delta_smooth`.
+
+### Legacy stop-level HMM (`stations.py`)
 
 Hidden state at each stop layer 1 finds (`stations.stops`: the first door chime heard for
 1 s, then each time the train has stood for 10 s after at least 20 s moving) =

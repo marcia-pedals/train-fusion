@@ -54,7 +54,7 @@ from common.recording import Recording
 from features import comb, frames
 from labels import load as label_load
 from labels.frames import FrameLabels, frame_labels
-from model import comb_view, dynamics_view, emissions, evaluate, fit, infer, patterns, ride_view, schemas
+from model import comb_view, dynamics_view, emissions, evaluate, fit, infer, patterns, pf, ride_view, schemas
 
 DEFAULT_FOLDS = 10
 
@@ -212,7 +212,7 @@ def run_ride(test: str, param_path: Path, n_train: int, run: Path, ablate: bool,
     out = [f"\n## test {test} ({label_load.describe(test)})   (trained on {n_train} others)"]
     leg_rows, ride_rows = [], []
     for name, use in variants(ablate).items():
-        res = infer.infer(p, f, use)
+        res = infer.infer(p, f, use, localise=True, patterns=ride_patterns)
         if name == "all measurements":
             save_result(test, "cv", res)
         key = {"ride": test, "variant": name}
@@ -256,8 +256,8 @@ def main():
                     help=f"number of CV folds (default: {DEFAULT_FOLDS}; 0 for leave-one-out)")
     ap.add_argument("--loo", action="store_true", help="leave-one-recording-out cross-validation (same as --folds 0)")
     ap.add_argument("--no-patterns", action="store_true", help="disable GTFS stop-pattern priors in the station layer")
-    ap.add_argument("--p-skip-known", type=float, default=patterns.P_SKIP_KNOWN,
-                    help=f"skip probability inside known GTFS stop patterns (default: {patterns.P_SKIP_KNOWN})")
+    ap.add_argument("--p-skip-known", type=float, default=pf.PF_P_SKIP_KNOWN,
+                    help=f"skip probability inside known GTFS stop patterns (default: {pf.PF_P_SKIP_KNOWN})")
     ap.add_argument("--name", help="name the run (default: when it started)")
     ap.add_argument("--jobs", type=int, default=parallel.default_jobs(),
                     help="recordings / folds at once (default: one per core); 1 runs them here, without workers")
