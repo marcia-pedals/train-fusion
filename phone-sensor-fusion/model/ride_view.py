@@ -95,21 +95,30 @@ def _guesses(place: np.ndarray, best_wrong: np.ndarray, wrong: np.ndarray) -> li
 
 
 def _loc_patterns(trace: dict) -> dict | None:
-    """Piecewise-constant live pattern posteriors: prior from t=0, updated at each live stop."""
+    """Live pattern posteriors: either 1 Hz change-point series (`pattern_p_t`, `pattern_p_series`)
+    from PF or legacy piecewise-constant stop-time posteriors (`pattern_p_filt`)."""
     pats = trace.get("patterns")
-    p_filt = trace.get("pattern_p_filt")
-    if not pats or p_filt is None:
+    if not pats:
         return None
     tr = trackmod.load()
-    priors = np.array([p.prior for p in pats], float)
-    priors = priors / priors.sum()
-    t_stop = [int(t) for t in trace["stops"]]
-    if len(t_stop) and t_stop[0] == 0:
-        ts = t_stop
-        ps = np.asarray(p_filt, float)
+    if trace.get("pattern_p_series") is not None and trace.get("pattern_p_t") is not None:
+        ts = [int(t) for t in trace["pattern_p_t"]]
+        ps = np.asarray(trace["pattern_p_series"], float)
+        if len(ts) == 0:
+            return None
     else:
-        ts = [0, *t_stop]
-        ps = np.vstack([priors[None, :], p_filt]) if len(p_filt) else priors[None, :]
+        p_filt = trace.get("pattern_p_filt")
+        if p_filt is None:
+            return None
+        priors = np.array([p.prior for p in pats], float)
+        priors = priors / priors.sum()
+        t_stop = [int(t) for t in trace["stops"]]
+        if len(t_stop) and t_stop[0] == 0:
+            ts = t_stop
+            ps = np.asarray(p_filt, float)
+        else:
+            ts = [0, *t_stop]
+            ps = np.vstack([priors[None, :], p_filt]) if len(p_filt) else priors[None, :]
     names = [f"{p.route or ('Unknown' if p.is_unknown else 'Pattern')} {'SB' if p.direction == 0 else 'NB'}"
              for p in pats]
     unknown = [bool(p.is_unknown) for p in pats]
