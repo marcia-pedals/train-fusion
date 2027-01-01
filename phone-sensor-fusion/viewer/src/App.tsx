@@ -9,10 +9,12 @@ import DynamicsPage from "./dynamics/DynamicsPage";
 import LegErrorsPage from "./legerrors/LegErrorsPage";
 import ResultsPage from "./results/ResultsPage";
 import RidePage from "./ride/RidePage";
+import StopsPage from "./stops/StopsPage";
 
 export default function App() {
   const {path, params} = useHash();
   if (path[0] === "ride" && path[1]) return <RidePage key={path[1]} id={path[1]} />;
+  if (path[0] === "stops") return <StopsPage />;
   if (path[0] === "dynamics") return <DynamicsPage />;
   if (path[0] === "combs") return <CombsPage />;
   if (path[0] === "leg-errors") return <LegErrorsPage />;

@@ -1,5 +1,5 @@
 // Drawing the ride page's tracks on a canvas, for a view of recording time.
-import type {DetectedStopEvent, DetectedStopEventKind, DoorEvent, LabelHold, LabelStop, View} from "./types";
+import type {DetectedStopEvent, DetectedStopEventKind, DoorEvent, LabelHold, LabelStop, StopInstanceView, View} from "./types";
 import {cssVar, xOf} from "./timeline";
 
 type Ctx = CanvasRenderingContext2D;
@@ -229,6 +229,87 @@ export function drawDetectedStopEvents(ctx: Ctx, w: number, h: number, v: View, 
           ctx.stroke();
         }
       }
+    }
+  }
+  ctx.restore();
+}
+
+/** Real-time inferred stop-timeline widget instances (model/stop_timeline.py): shaded
+ *  station (accent) or hold (amber) blocks with solid start / dashed end edges, inner
+ *  door-chime ticks, subtle top red stripe on unpaired FP instances, and bottom latency
+ *  indicators for 0 s detection. */
+export function drawStopInstances(ctx: Ctx, w: number, h: number, v: View, instances: StopInstanceView[]) {
+  ctx.save();
+  const accent = cssVar("--accent");
+  const bad = cssVar("--bad");
+  const muted = cssVar("--muted");
+
+  for (const inst of instances) {
+    const t0 = inst.lo;
+    const t1 = inst.hi;
+    if (t0 == null || t1 == null || t1 < v.t0 || t0 > v.t1) continue;
+    const x0 = Math.max(xOf(t0, v, w), 0);
+    const x1 = Math.min(xOf(t1, v, w), w);
+    const bw = Math.max(x1 - x0, 2);
+
+    const baseColor = inst.status === "outside" ? muted : (inst.kind === "hold" ? HOLD_COLOR : accent);
+    ctx.fillStyle = baseColor + (inst.status === "outside" ? "20" : inst.kind === "hold" ? "33" : "24");
+    ctx.fillRect(x0, 0, bw, h);
+
+    // Highlight unpaired FP instances with a subtle top red stripe
+    if (inst.status === "fp") {
+      ctx.fillStyle = bad;
+      ctx.fillRect(x0, 0, bw, 3);
+    }
+
+    // Inner door-chime lines
+    for (const e of inst.events) {
+      if (e.k === "wheel_stop" || e.k === "wheel_start") continue;
+      if (e.t < v.t0 || e.t > v.t1) continue;
+      const x = Math.round(xOf(e.t, v, w)) + 0.5;
+      ctx.strokeStyle = e.k.startsWith("open") ? DOOR_OPEN : DOOR_CLOSE;
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash(e.k.endsWith("_end") ? [4, 3] : []);
+      ctx.beginPath();
+      ctx.moveTo(x, 3);
+      ctx.lineTo(x, h - 4);
+      ctx.stroke();
+    }
+
+    // Settled start (solid) and end (dashed) boundaries
+    const drawEdge = (t: number | null, td: number | null, dashed: boolean) => {
+      if (t != null && t >= v.t0 && t <= v.t1) {
+        const x = Math.round(xOf(t, v, w)) + 0.5;
+        ctx.strokeStyle = baseColor;
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash(dashed ? [4, 3] : []);
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+        ctx.stroke();
+      }
+      if (t != null && td != null && td > t + 0.05 && td >= v.t0 && t <= v.t1) {
+        const lx0 = Math.max(xOf(t, v, w), 0);
+        const lx1 = Math.min(xOf(td, v, w), w);
+        if (lx1 > lx0 + 1) {
+          ctx.setLineDash([]);
+          ctx.fillStyle = baseColor + "66";
+          ctx.fillRect(lx0, h - 4, lx1 - lx0, 4);
+        }
+      }
+    };
+    drawEdge(inst.t_start_settled ?? t0, inst.t_start_detect, false);
+    if (inst.t_end_settled != null) drawEdge(inst.t_end_settled, inst.t_end_detect, true);
+
+    // Compact label inside wide blocks
+    if (bw >= 34) {
+      ctx.setLineDash([]);
+      ctx.font = "10px " + cssVar("--sans");
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = inst.status === "fp" ? bad : cssVar("--text");
+      const tag = inst.status === "fp" ? `FP ${inst.kind}` : inst.kind;
+      ctx.fillText(tag, x0 + 4, inst.status === "fp" ? 5 : 4, bw - 8);
     }
   }
   ctx.restore();

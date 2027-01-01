@@ -54,7 +54,7 @@ from common.recording import Recording
 from features import comb, frames, frames10hz
 from labels import load as label_load
 from labels.frames import FrameLabels, frame_labels
-from model import comb_view, dynamics_view, emissions, evaluate, fit, infer, patterns, pf, ride_view, schemas, stop_events
+from model import comb_view, dynamics_view, emissions, evaluate, fit, infer, patterns, pf, ride_view, schemas, stop_events, stop_timeline
 
 DEFAULT_FOLDS = 10
 
@@ -322,6 +322,8 @@ def main():
     if len(res1_by_rid) == len(ids):
         print(f"\n10 Hz stop-event CV: fitting {n_folds} fold(s), inferring {len(ids)} rides ({jobs} at a time)", flush=True)
         stop_events.run_cv_for_run(ids, folds, res1_by_rid, run=run, jobs=jobs, by_phone=True)
+        print(f"\nStop-timeline widget CV: evaluating {len(ids)} rides ({jobs} at a time)", flush=True)
+        stop_timeline.run_cv_for_run(ids, folds, res1_by_rid, run=run, jobs=jobs)
     for table, rows in ((schemas.legs, leg_rows), (schemas.rides, ride_rows)):
         df = pl.DataFrame(rows, schema=table.polars_schema(), strict=False)
         table.write(df, schemas.path(table, run))

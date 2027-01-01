@@ -317,3 +317,48 @@ def test_frames10hz_features_are_strictly_causal():
     assert np.allclose(frames10hz._band_db_10hz(a_fr[:, 0], frames10hz.IMU_FS, frames.VIB_BAND, T10)[:k_cut],
                        frames10hz._band_db_10hz(a_mut[:, 0], frames10hz.IMU_FS, frames.VIB_BAND, T10)[:k_cut], atol=1e-6)
 
+
+def test_smooth_cruise_no_false_open_chime_but_real_chime_breaks_through():
+    """Smooth 23 m/s cruise on a held phone with mild chime-band noise must not trigger
+    false open_start/wheel_stop in filt or short lags, while a real chime still breaks
+    through even if 1 Hz speed is stuck high."""
+    p = _synthetic_params()
+    # Realistic borderline background bins (open_p1 in [16,20), open_p2 in [9.5,12))
+    op_tbl = np.asarray(p["open_llr"], dtype=np.float64)
+    op_tbl[2, 1] = -1.0
+    op_tbl[3, 2] = +0.5
+    p["open_llr"] = op_tbl.tolist()
+
+    T = 40
+    T10 = T * 10
+    a = np.zeros(T10)
+    v1 = np.full(T, 23.0)
+    # 1. Pure smooth cruise with held phone and intermittent mildly positive chime noise
+    f10, f1, res1 = _make_synthetic_ride(T, a, v1)
+    f10["gyro_rms"][:] = -1.35  # held phone (disables vib_db)
+    f10["open_p1"][:] = 14.0
+    f10["open_p2"][:] = 8.5
+    f10["open_p1"][100:250:2] = 17.5
+    f10["open_p2"][100:250:2] = 10.5
+    res = stop_events.infer(p, f10, f1, res1, lags_s=(1.0, 2.0, 3.0))
+    for mode in ("filt", "lag1s", "lag2s", "lag3s", "smooth"):
+        evs = [e for e in res.events[mode] if e.t_est >= 2.0]
+        assert evs == [], f"{mode} emitted false cruise events: {evs}"
+
+    # 2. Genuine open chime (20..26 s) must still break through even when 1 Hz v_filt = 25 m/s
+    f10_real, f1_real, res1_real = _make_synthetic_ride(T, a, np.full(T, 25.0), open_spans=[(20.0, 26.0)])
+    f10_real["gyro_rms"][:] = -1.35
+    res_real = stop_events.infer(p, f10_real, f1_real, res1_real, lags_s=(1.0,))
+    for mode in ("filt", "lag1s"):
+        os_evs = [e for e in res_real.events[mode] if e.kind == "open_start" and 18.0 <= e.t_est <= 23.0]
+        assert len(os_evs) == 1, f"{mode} missed real chime at high v_filt: {res_real.events[mode]}"
+
+
+def test_fit_hist_llr_empty_bins_are_neutral():
+    """Unobserved bins in imbalanced in/out histograms must yield LLR == 0.0, never +log(N_out/N_in)."""
+    in_b = [np.zeros(100, dtype=int), np.zeros(100, dtype=int)]
+    out_b = [np.ones(3000, dtype=int), np.ones(3000, dtype=int)]
+    llr = stop_events._fit_hist_llr(in_b, out_b, (3, 3), pseudo_in=0.5)
+    assert abs(float(llr[2, 2])) < 1e-12
+    assert llr[0, 0] > 2.0 and llr[1, 1] < -2.0
+

@@ -10,6 +10,7 @@ import {loadRuns, runLabel, type RunMeta} from "../lib/runs";
 const PAGES = [
   {page: "rides", label: "Rides"},
   {page: "legs", label: "Legs"},
+  {page: "stops", label: "Stops"},
   {page: "leg-errors", label: "Leg errors"},
   {page: "dynamics", label: "Train dynamics"},
   {page: "combs", label: "Fit combs"},

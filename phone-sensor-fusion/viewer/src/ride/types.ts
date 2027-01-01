@@ -36,6 +36,31 @@ export interface DetectedStopEvent {
   td: number;  // causal detection timestamp (s; == t for smooth)
 }
 
+export interface StopInstanceView {
+  id: number;
+  kind: "station" | "hold";
+  status: "paired" | "fp" | "outside";
+  place: string;
+  lo: number | null;
+  hi: number | null;
+  t_start_filt: number | null;
+  t_start_detect: number | null;
+  t_start_settled: number | null;
+  t_end_filt: number | null;
+  t_end_detect: number | null;
+  t_end_settled: number | null;
+  start_source: string;
+  end_source: string;
+  has_chime: boolean;
+  dist_m: number | null;
+  merges: number;
+  start_err_filt: number | null;
+  start_err_settled: number | null;
+  end_err_filt: number | null;
+  end_err_settled: number | null;
+  events: DetectedStopEvent[];
+}
+
 /** A level the model expects to follow speed (model/emissions.py _level_ll): mean at each
  *  speed knot (knots[0] = 0 is standing), sd, and the weight its log-likelihood gets. */
 export interface LevelCurve {
@@ -71,6 +96,8 @@ export interface RideMeta {
   // cross-validated detected stop events keyed by method ("1hz_filt", "1hz_smooth",
   // "10hz_filt", "10hz_lag1s", "10hz_lag2s", "10hz_lag3s", "10hz_smooth"); absent in older runs
   stop_events?: Record<string, DetectedStopEvent[]>;
+  // cross-validated real-time stop-timeline widget instances (model/stop_timeline.py); absent in older runs
+  stop_instances?: StopInstanceView[];
   series: {
     v_smooth: (number | null)[]; v_smooth_sd: (number | null)[];
     v_filt: (number | null)[]; v_filt_sd: (number | null)[];

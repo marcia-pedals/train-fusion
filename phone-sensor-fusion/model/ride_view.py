@@ -329,3 +329,13 @@ def write_stop_events(rid: str, stop_events_by_method: dict[str, list[dict]], ru
     meta = json.loads(meta_path.read_text())
     meta["stop_events"] = stop_events_by_method
     meta_path.write_text(json.dumps(meta, separators=(",", ":")))
+
+
+def write_stop_instances(rid: str, stop_instances: list[dict], run: Path) -> None:
+    """Attach cross-validated real-time stop-timeline instances to a ride's meta.json."""
+    meta_path = run / "rides" / rid / "meta.json"
+    if not meta_path.exists():
+        return
+    meta = json.loads(meta_path.read_text())
+    meta["stop_instances"] = stop_instances
+    meta_path.write_text(json.dumps(meta, separators=(",", ":")))

@@ -5,7 +5,7 @@ import {stationCode} from "../lib/stations";
 import {
   DOOR_CLOSE, DOOR_OPEN, HOLD_COLOR, MODE_SHORT, WHEEL_MANUAL, drawBand, drawCrosses,
   drawDetectedStopEvents, drawEvents, drawGrid, drawLabelRegions, drawLine, drawLoading,
-  drawStrip, drawTiles, drawWheelAndHoldEvents, makeStackTiles, type Tiles,
+  drawStopInstances, drawStrip, drawTiles, drawWheelAndHoldEvents, makeStackTiles, type Tiles,
 } from "./draw";
 import {BLUES, BLUES_DARK, DIVERGING, DIVERGING_DARK, MAGMA, MODE_COLORS, cssVar, xOf} from "./timeline";
 import type {DetectedStopEventKind, LevelCurve, Ride, View} from "./types";
@@ -56,7 +56,7 @@ export type GroupKey = keyof typeof GROUPS;
 export const PRESETS: {name: string; on: string[] | null}[] = [
   {name: "All", on: null},
   {name: "Speed", on: ["labels", "comb-tone", "comb-wheel", "rumble", "rumble-ar", "rumble-offset", "vib", "sway", "speed-smooth"]},
-  {name: "Stops", on: ["audio", "labels", "stop-events", "mode-label", "mode-filt", "mode-smooth", "mode-path"]},
+  {name: "Stops", on: ["audio", "labels", "stop-events", "stop-instances", "mode-label", "mode-filt", "mode-smooth", "mode-path"]},
 ];
 
 const GUESS_H = 24;  // px: the localiser's best-guess row, under its probabilities
@@ -455,38 +455,38 @@ export function useTracks(ride: Ride, tiles: RideTiles,
         const activeLabel = `${freq === "10hz" ? "10 Hz" : "1 Hz"} · ${
           effLag === "smooth" ? "smooth" : effLag === "filt" ? "filter" : `lag ${effLag.slice(3)}`
         }`;
-        const stopEventsBelow = (
-          <div className="stop-events-below">
-            <div className="stop-events-bar" onPointerDown={(e) => e.stopPropagation()}>
-              <span className="se-label">Rate</span>
-              <div className="segmented" role="group" aria-label="Stop-event rate">
-                {(["1hz", "10hz"] as StopEventFreq[]).map((f) => (
-                  <button key={f} aria-pressed={freq === f} onClick={() => seCtrl.setFreq(f)}>
-                    {f === "10hz" ? "10 Hz" : "1 Hz"}
-                  </button>
-                ))}
-              </div>
-              <span className="se-label">Lag</span>
-              <div className="segmented" role="group" aria-label="Stop-event lag">
-                {lagOptions.map((opt) => {
-                  const key = `${freq}_${opt.id}`;
-                  const available = key in seMap;
-                  return (
-                    <button key={opt.id} disabled={!available} aria-pressed={effLag === opt.id}
-                            onClick={() => seCtrl.setLag(opt.id)}>
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
+        const stopEventsBar = (
+          <div className="stop-events-bar" onPointerDown={(e) => e.stopPropagation()}>
+            <span className="se-label">Rate</span>
+            <div className="segmented" role="group" aria-label="Stop-event rate">
+              {(["1hz", "10hz"] as StopEventFreq[]).map((f) => (
+                <button key={f} aria-pressed={freq === f} onClick={() => seCtrl.setFreq(f)}>
+                  {f === "10hz" ? "10 Hz" : "1 Hz"}
+                </button>
+              ))}
             </div>
-            {labelsLegend}
+            <span className="se-label">Lag</span>
+            <div className="segmented" role="group" aria-label="Stop-event lag">
+              {lagOptions.map((opt) => {
+                const key = `${freq}_${opt.id}`;
+                const available = key in seMap;
+                return (
+                  <button key={opt.id} disabled={!available} aria-pressed={effLag === opt.id}
+                          onClick={() => seCtrl.setLag(opt.id)}>
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         );
+        const stopEventsBelow = meta.stop_instances
+          ? stopEventsBar
+          : <div className="stop-events-below">{stopEventsBar}{labelsLegend}</div>;
         return {
           key: "stop-events", name: "Stop events", short: "Events", group: "labels", height: 56,
           legend: <span className="muted">{activeLabel} ({detected.length})</span>,
-          below: stopEventsBelow, sharedBelow: true,
+          below: stopEventsBelow, sharedBelow: !meta.stop_instances,
           value: (i: number, tExact?: number) => {
             const tNow = tExact ?? (i + 0.5);
             let best: (typeof detected)[number] | null = null;
@@ -513,6 +513,41 @@ export function useTracks(ride: Ride, tiles: RideTiles,
             </>;
           },
           draw: (ctx, w, h, view) => drawDetectedStopEvents(ctx, w, h, view, detected),
+        } satisfies Track;
+      })()] : []),
+      ...(meta.stop_instances ? [(() => {
+        const insts = meta.stop_instances!;
+        const nSt = insts.filter((x) => x.status !== "outside" && x.kind === "station").length;
+        const nHd = insts.filter((x) => x.status !== "outside" && x.kind === "hold").length;
+        const nFp = insts.filter((x) => x.status === "fp").length;
+        const fmtErr = (x: number | null) => (x == null ? null : `${x >= 0 ? "+" : "−"}${Math.abs(x).toFixed(2)} s`);
+        return {
+          key: "stop-instances", name: "Stop instances", short: "Instances", group: "labels", height: 48,
+          legend: <span className="muted">{nSt} st · {nHd} hold{nFp > 0 ? ` · ${nFp} FP` : ""}</span>,
+          below: labelsLegend, sharedBelow: true,
+          value: (i: number, tExact?: number) => {
+            const tNow = tExact ?? (i + 0.5);
+            const hit = insts.find((x) => x.lo != null && x.hi != null && tNow >= x.lo - 1.0 && tNow <= x.hi + 1.0);
+            if (!hit) return <span className="muted">–</span>;
+            const sErr = fmtErr(hit.start_err_settled);
+            const eErr = fmtErr(hit.end_err_settled);
+            return <>
+              <span>
+                <b>{hit.kind}</b>
+                {hit.status === "fp" && <span style={{color: colors.bad}}> · FP</span>}
+                {hit.status === "outside" && <span className="muted"> · outside</span>}
+                {hit.place ? <span className="muted"> · {stationCode(hit.place)}</span> : null}
+              </span>
+              <span className="muted">
+                {sErr != null ? `start ${sErr}` : ""}
+                {sErr != null && eErr != null ? " · " : ""}
+                {eErr != null ? `end ${eErr}` : ""}
+                {sErr == null && eErr == null && hit.dist_m != null ? `${Math.round(hit.dist_m)} m` : ""}
+                {hit.merges > 0 ? ` · ${hit.merges}m` : ""}
+              </span>
+            </>;
+          },
+          draw: (ctx, w, h, view) => drawStopInstances(ctx, w, h, view, insts),
         } satisfies Track;
       })()] : []),
       combTrack("comb-tone", "Motor tone says", "Tone", ride.combTone, tiles.combTone),

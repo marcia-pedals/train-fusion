@@ -93,13 +93,19 @@ PRE_STATES = np.arange(PRE_RECOIL, PRE_HOLD + 1)
 POST_STATES = np.arange(POST_0, POST_WAIT + 1)
 OPEN_STATES = np.array([OPEN_MIN, OPEN_WAIT])
 
-# High-speed veto applies to PRE/OPEN/POST/MOV_SLOW/LAUNCH/BRAKE_END/CLOSE_GAP, NEVER to active door chimes!
+# High-speed veto (`v >= V_FAST`) applies to PRE/OPEN/POST/MOV_SLOW/LAUNCH/BRAKE_END/CLOSE_GAP;
+# active door chimes get only a gentler high-speed penalty (`v >= V_CHIME_FAST`) so a genuine
+# chime (+2.5..+4/tick) still breaks through if 1 Hz speed lags, while smooth cruising cannot.
 FAST_VETOED = np.zeros(N_STATES, bool)
 FAST_VETOED[[MOV_SLOW, BRAKE_END, LAUNCH_0, LAUNCH_1,
              PRE_RECOIL, PRE_0, PRE_1, PRE_2, PRE_HOLD,
              OPEN_MIN, OPEN_WAIT,
              CLOSE_GAP_0, CLOSE_GAP_1,
              POST_0, POST_1, POST_2, POST_3, POST_WAIT]] = True
+CHIME_FAST_VETOED = np.zeros(N_STATES, bool)
+CHIME_FAST_VETOED[OPEN_CH_STATES] = True
+CHIME_FAST_VETOED[CLOSE_1_STATES] = True
+CHIME_FAST_VETOED[CLOSE_2_STATES] = True
 
 # Stopped-context gentle penalty applies to CRUISE/SLOW only (NEVER to LAUNCH/ACCEL or BRAKE/BRAKE_END,
 # so 1 Hz smoother's ~0.3 s early stop quantization cannot pull 10 Hz wheel_stop early!)
@@ -125,9 +131,11 @@ W_VIB = 0.14
 W_SWAY = 0.14
 W_RUMBLE = 0.08
 W_FAST_VETO = 0.65
+W_CHIME_FAST = 0.14
 W_STOP_CTX = 0.28
 
 V_FAST = 3.5  # m/s: 1 Hz speed above which train cannot be standing (zero lag: reached >3 s before stop)
+V_CHIME_FAST = 6.0  # m/s: gentler speed penalty on active chimes to block smooth-cruise false positives
 ACCEL_TURN_GATE = 0.35  # rad/s: above this (actively walking/handling), ignore accel for stop timing
 ACCEL_OUTLIER_EPS = 0.05
 ACCEL_OUTLIER_SD = 1.0
@@ -294,34 +302,35 @@ def project_accel_smooth(
     return a_out, h_out, pg_out
 
 
-def context_1hz_causal(res1: infer1hz.Result, T10: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Strictly causal 1 Hz context at 10 Hz: `(p_fast, p_stop, rumble_off)`.
+def context_1hz_causal(res1: infer1hz.Result, T10: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Strictly causal 1 Hz context at 10 Hz: `(p_fast, p_fast_chime, p_stop, rumble_off)`.
     Uses `res1.alpha_now[t - 1]` (no 3 s wheel lookahead) and `res1.rumble_offset_live[t - 1]`."""
     T = len(res1.v)
     al = res1.alpha_now if res1.alpha_now is not None else res1.alpha
-    fast_m = states1hz.V >= V_FAST
-    p_fast_1 = al[:, fast_m].sum(axis=1)
+    p_fast_1 = al[:, states1hz.V >= V_FAST].sum(axis=1)
+    p_fast_ch_1 = al[:, states1hz.V >= V_CHIME_FAST].sum(axis=1)
     p_stop_1 = al[:, :states1hz.N_STOPPED].sum(axis=1)
     r_off_1 = res1.rumble_offset_live if res1.rumble_offset_live is not None else np.full(T, np.nan)
 
     t_sec = np.arange(T10) // HZ
     t_prev = np.clip(t_sec - 1, 0, T - 1)
     p_fast = np.where(t_sec >= 1, p_fast_1[t_prev], 0.0)
+    p_fast_ch = np.where(t_sec >= 1, p_fast_ch_1[t_prev], 0.0)
     p_stop = np.where(t_sec >= 1, p_stop_1[t_prev], 0.0)
     r_off = np.where(t_sec >= 1, r_off_1[t_prev], np.nan)
-    return p_fast, p_stop, r_off
+    return p_fast, p_fast_ch, p_stop, r_off
 
 
-def context_1hz_smooth(res1: infer1hz.Result, T10: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Offline smoothed 1 Hz context at 10 Hz: `(p_fast, p_stop, rumble_off)`."""
+def context_1hz_smooth(res1: infer1hz.Result, T10: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Offline smoothed 1 Hz context at 10 Hz: `(p_fast, p_fast_chime, p_stop, rumble_off)`."""
     T = len(res1.v)
     gm = res1.gamma
-    fast_m = states1hz.V >= V_FAST
-    p_fast_1 = gm[:, fast_m].sum(axis=1)
+    p_fast_1 = gm[:, states1hz.V >= V_FAST].sum(axis=1)
+    p_fast_ch_1 = gm[:, states1hz.V >= V_CHIME_FAST].sum(axis=1)
     p_stop_1 = gm[:, :states1hz.N_STOPPED].sum(axis=1)
     t_idx = np.clip(np.arange(T10) // HZ, 0, T - 1)
     r_val = float(res1.rumble_offset) if res1.rumble_offset is not None and np.isfinite(res1.rumble_offset) else np.nan
-    return p_fast_1[t_idx], p_stop_1[t_idx], np.full(T10, r_val, dtype=np.float64)
+    return p_fast_1[t_idx], p_fast_ch_1[t_idx], p_stop_1[t_idx], np.full(T10, r_val, dtype=np.float64)
 
 
 # ---------------------------------------------------------------------------
@@ -507,15 +516,22 @@ def _robust_mu_sd(x: np.ndarray, default_mu: float, default_sd: float,
     return med, sd
 
 
-def _fit_hist_logp(bins_list: list[np.ndarray], shape: tuple[int, ...],
-                   pseudo: float = 1.0) -> np.ndarray:
+def _fit_hist_llr(in_bins: list[np.ndarray], out_bins: list[np.ndarray],
+                  shape: tuple[int, ...], pseudo_in: float = 0.5) -> np.ndarray:
+    """Balanced Dirichlet-smoothed histogram LLR: empty cells shrink to 0.0 (not +log(N_out/N_in))."""
     total = int(np.prod(shape))
-    counts = np.full(total, pseudo, dtype=np.float64)
-    if len(bins_list[0]):
-        flat = np.ravel_multi_index(bins_list, shape)
-        counts += np.bincount(flat, minlength=total)
-    probs = counts / counts.sum()
-    return np.log(probs).reshape(shape)
+    n_in = len(in_bins[0])
+    n_out = len(out_bins[0])
+    pseudo_out = pseudo_in * max(n_out, 1) / max(n_in, 1)
+    c_in = np.full(total, pseudo_in, dtype=np.float64)
+    c_out = np.full(total, pseudo_out, dtype=np.float64)
+    if n_in:
+        c_in += np.bincount(np.ravel_multi_index(in_bins, shape), minlength=total)
+    if n_out:
+        c_out += np.bincount(np.ravel_multi_index(out_bins, shape), minlength=total)
+    p_in = c_in / c_in.sum()
+    p_out = c_out / c_out.sum()
+    return np.clip(np.log(p_in) - np.log(p_out), -8.0, 8.0).reshape(shape)
 
 
 def _label_10hz_states(rid: str, T10: int, lab: FrameLabels | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -714,12 +730,14 @@ def fit(train_rids: list[str], f10_by_rid: dict[str, dict], res1_by_rid: dict[st
                     rum_by_grp[g].append(rum[mg])
 
     op_shape = (len(OPEN_P1_EDGES) + 1, len(OPEN_P2_EDGES) + 1)
-    op_in_lp = _fit_hist_logp([np.concatenate(op_in_b1), np.concatenate(op_in_b2)], op_shape, pseudo=0.5)
-    op_out_lp = _fit_hist_logp([np.concatenate(op_out_b1), np.concatenate(op_out_b2)], op_shape, pseudo=0.5)
-    open_llr = np.clip(op_in_lp - op_out_lp, -8.0, 8.0)
+    open_llr = _fit_hist_llr(
+        [np.concatenate(op_in_b1), np.concatenate(op_in_b2)],
+        [np.concatenate(op_out_b1), np.concatenate(op_out_b2)],
+        op_shape, pseudo_in=0.5,
+    )
 
     cl_shape = (len(CLOSE_P1_EDGES) + 1, len(CLOSE_P2_EDGES) + 1, len(CLOSE_FUND_EDGES) + 1)
-    cl_lp = {}
+    cl_flat = {}
     for key in ("in", "out"):
         if cl_bins[key]:
             b1 = np.concatenate([x[0] for x in cl_bins[key]])
@@ -727,16 +745,16 @@ def fit(train_rids: list[str], f10_by_rid: dict[str, dict], res1_by_rid: dict[st
             bf = np.concatenate([x[2] for x in cl_bins[key]])
         else:
             b1 = b2 = bf = np.empty(0, dtype=int)
-        cl_lp[key] = _fit_hist_logp([b1, b2, bf], cl_shape, pseudo=0.5)
-    close_llr = np.clip(cl_lp["in"] - cl_lp["out"], -8.0, 8.0).tolist()
+        cl_flat[key] = [b1, b2, bf]
+    close_llr = _fit_hist_llr(cl_flat["in"], cl_flat["out"], cl_shape, pseudo_in=0.5).tolist()
 
     acc_defaults = {
-        "cruise": (0.0, 0.45), "slow": (0.0, 0.35), "brake": (-0.60, 0.25),
+        "cruise": (0.0, 0.22), "slow": (0.0, 0.35), "brake": (-0.60, 0.25),
         "brake_end": (-0.15, 0.20), "launch0": (0.10, 0.08), "launch1": (0.38, 0.18),
         "accel": (0.72, 0.28), "recoil": (0.07, 0.10), "stopped": (0.0, 0.05),
     }
     da_defaults = {
-        "cruise": (0.0, 0.28), "slow": (0.0, 0.25), "brake": (0.0, 0.25),
+        "cruise": (0.0, 0.15), "slow": (0.0, 0.25), "brake": (0.0, 0.25),
         "brake_end": (0.25, 0.22), "launch0": (0.08, 0.08), "launch1": (0.22, 0.15),
         "accel": (0.0, 0.25), "recoil": (0.40, 0.22), "stopped": (0.0, 0.06),
     }
@@ -745,17 +763,32 @@ def fit(train_rids: list[str], f10_by_rid: dict[str, dict], res1_by_rid: dict[st
         arr = np.concatenate(acc_by_grp[g]) if acc_by_grp[g] else np.empty(0)
         darr = np.concatenate(da_by_grp[g]) if da_by_grp[g] else np.empty(0)
         harr = np.concatenate(hmag_by_grp[g]) if hmag_by_grp[g] else np.empty(0)
-        mu, sd = _robust_mu_sd(arr, *acc_defaults[name], min_sd=0.05)
-        if name in ("cruise", "slow"):
-            mu, sd = 0.0, max(sd, 0.40)
+        if name == "cruise" and len(arr):
+            # Exclude mid-leg accelerating/braking (covered by MOV_ACCEL/MOV_BRAKE) so smooth
+            # coasting doesn't suffer an artificial wide-Gaussian penalty vs stopped states.
+            steady = np.isfinite(arr) & (np.abs(arr) <= 0.25)
+            arr_fit = arr[steady] if np.sum(steady) >= 50 else arr
+            darr_fit = darr[steady] if np.sum(steady) >= 50 else darr
+            harr_fit = harr[steady] if np.sum(steady) >= 50 else harr
+        else:
+            arr_fit, darr_fit, harr_fit = arr, darr, harr
+        mu, sd = _robust_mu_sd(arr_fit, *acc_defaults[name], min_sd=0.05)
+        if name == "cruise":
+            mu, sd = 0.0, max(sd, 0.25)
+        elif name == "slow":
+            mu, sd = 0.0, max(sd, 0.35)
         accel_params[name] = {"mu": mu, "sd": sd}
-        dmu, dsd = _robust_mu_sd(darr, *da_defaults[name], min_sd=0.06)
-        if name in ("cruise", "slow", "brake", "accel"):
+        dmu, dsd = _robust_mu_sd(darr_fit, *da_defaults[name], min_sd=0.06)
+        if name == "cruise":
+            dmu, dsd = 0.0, max(dsd, 0.16)
+        elif name in ("slow", "brake", "accel"):
             dmu, dsd = 0.0, max(dsd, 0.25)
         da_params[name] = {"mu": dmu, "sd": dsd}
-        hmu, hsd = _robust_mu_sd(harr, abs(acc_defaults[name][0]), max(acc_defaults[name][1], 0.08), min_sd=0.06)
-        if name in ("cruise", "slow"):
-            hmu, hsd = 0.15, max(hsd, 0.40)
+        hmu, hsd = _robust_mu_sd(harr_fit, abs(acc_defaults[name][0]), max(acc_defaults[name][1], 0.08), min_sd=0.06)
+        if name == "cruise":
+            hmu, hsd = 0.10, max(hsd, 0.20)
+        elif name == "slow":
+            hmu, hsd = 0.15, max(hsd, 0.35)
         hmag_params[name] = {"mu": hmu, "sd": hsd}
 
     def _fit_levels(by_grp: dict[int, list[np.ndarray]], default_sd: float) -> dict[str, dict[str, float]]:
@@ -826,6 +859,7 @@ def log_emissions(
     h_mag: np.ndarray,
     p_g: np.ndarray,
     p_fast: np.ndarray,
+    p_fast_chime: np.ndarray,
     p_stop: np.ndarray,
     rumble_off: np.ndarray,
     use_offline_sway: bool = False,
@@ -913,11 +947,16 @@ def log_emissions(
         ll[ok_r] += (W_RUMBLE * _level_gauss_ll(rx, mu_r, sd_r))[:, STATE_LEVEL_GROUP]
 
     # 5. 1 Hz speed context:
-    # - High-speed veto on PRE/OPEN/POST/SLOW/LAUNCH (never vetoing OPEN_CHIME / CLOSE_CHIME!)
+    # - Strong high-speed veto (`v >= V_FAST`) on PRE/OPEN/POST/SLOW/LAUNCH/BRAKE_END/CLOSE_GAP
     pf = np.clip(p_fast, 0.0, 0.999)
     ll[:, FAST_VETOED] += (W_FAST_VETO * np.log(1.0 - pf))[:, None]
 
-    # - Stopped-context gentle penalty on CRUISE/SLOW/BRAKE (never penalizing LAUNCH/ACCEL!)
+    # - Gentler high-speed penalty (`v >= V_CHIME_FAST`) on active door chimes so smooth cruising
+    #   cannot sneak into OPEN_CH/CLOSE_CH without a chime, while real chimes still break through
+    pfc = np.clip(p_fast_chime, 0.0, 0.999)
+    ll[:, CHIME_FAST_VETOED] += (W_CHIME_FAST * np.log(1.0 - pfc))[:, None]
+
+    # - Stopped-context gentle penalty on CRUISE/SLOW only (never penalizing LAUNCH/ACCEL!)
     ps = np.clip(p_stop, 0.0, 0.999)
     ll[:, STOP_CTX_PENALIZED] += (W_STOP_CTX * np.log(1.0 - ps))[:, None]
     return ll
@@ -1104,8 +1143,8 @@ def infer(
 
     # 1. Strictly causal emissions -> 0-lag filter & fixed-lag smoothers
     a_c, h_c, pg_c = project_accel_causal(f10, f1, res1)
-    pf_c, ps_c, ro_c = context_1hz_causal(res1, T10)
-    ll_c = log_emissions(p, f10, a_c, h_c, pg_c, pf_c, ps_c, ro_c, use_offline_sway=False)
+    pf_c, pfc_c, ps_c, ro_c = context_1hz_causal(res1, T10)
+    ll_c = log_emissions(p, f10, a_c, h_c, pg_c, pf_c, pfc_c, ps_c, ro_c, use_offline_sway=False)
     alpha, b_c = forward_filter(ll_c, A, prior)
 
     gamma_lag: dict[int, np.ndarray] = {}
@@ -1120,8 +1159,8 @@ def infer(
 
     # 2. Offline smoothed emissions -> full-ride marginal smoother + Viterbi
     a_s, h_s, pg_s = project_accel_smooth(f10, res1)
-    pf_s, ps_s, ro_s = context_1hz_smooth(res1, T10)
-    ll_s = log_emissions(p, f10, a_s, h_s, pg_s, pf_s, ps_s, ro_s, use_offline_sway=True)
+    pf_s, pfc_s, ps_s, ro_s = context_1hz_smooth(res1, T10)
+    ll_s = log_emissions(p, f10, a_s, h_s, pg_s, pf_s, pfc_s, ps_s, ro_s, use_offline_sway=True)
     gamma_s, path_s = full_smooth_and_viterbi(ll_s, A, prior)
     # Extract smooth events from marginal mode posteriors (avoids Viterbi phase-collapse bias
     # on Erlang sub-state chains and gives sub-0.1 s linear 0.5-crossing interpolation).
