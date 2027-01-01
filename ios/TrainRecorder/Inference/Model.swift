@@ -89,6 +89,36 @@ struct Model: Decodable {
         let declination: Double
     }
 
+    /// The 10 Hz stop-event HMM (model/stop_events.py) and the constants of the stop
+    /// instances made from it (model/stop_timeline.py).
+    struct StopEvents: Decodable {
+        struct Gauss: Decodable { let mu: [Double]; let sd: [Double] }  // per group of states
+        struct Constants: Decodable {
+            let W_OPEN_CHIME: Double; let W_CLOSE_CHIME: Double; let W_ACCEL: Double; let W_DA: Double; let W_HMAG: Double
+            let W_VIB: Double; let W_SWAY: Double; let W_RUMBLE: Double
+            let W_FAST_VETO: Double; let W_CHIME_FAST: Double; let W_STOP_CTX: Double
+            let V_FAST: Double; let V_CHIME_FAST: Double; let ACCEL_TURN_GATE: Double
+            let ACCEL_OUTLIER_EPS: Double; let ACCEL_OUTLIER_SD: Double
+            let LEVEL_OUTLIER_EPS: Double; let LEVEL_OUTLIER_FLOOR: Double
+            let SETTLE_LAG_TICKS: Double; let LOOKBACK: Double; let HOLD_CONFIRM_S: Double
+            let STATION_TOL_M: Double; let STATION_P_MIN: Double; let STATION_CHIME_MAX_M: Double
+            let FORCE_CLOSE_V: Double; let FORCE_CLOSE_S: Double; let FORCE_CLOSE_SLOW_V: Double; let FORCE_CLOSE_MIN_AGE_S: Double
+            let MERGE_DIST_M: Double; let MERGE_MAX_V: Double
+        }
+        let transitions: [[Double]]  // [from, to, probability]
+        let prior: [Double]
+        let mode: [Int]  // mode of every state, as in `Model.mode`
+        // lists of states
+        let open_chime: [Int]; let close_chime: [Int]; let close_gap: [Int]
+        let fast_vetoed: [Int]; let chime_fast_vetoed: [Int]; let stop_penalized: [Int]
+        // log-likelihood ratios of a chime, by the bins of its partials' prominences (dB)
+        let open_edges: [[Double]]; let open_llr: [[Double]]
+        let close_edges: [[Double]]; let close_llr: [[[Double]]]
+        let accel_group: [Int]; let accel: Gauss; let da: Gauss; let hmag: Gauss
+        let level_group: [Int]; let vib: Gauss; let sway_rest: Gauss; let sway_held: Gauss; let rumble: Gauss
+        let constants: Constants
+    }
+
     let n_stopped: Int
     let n_v: Int
     let n_r: Int  // regimes: moving states are n_stopped + regime * n_v + speed index
@@ -124,6 +154,7 @@ struct Model: Decodable {
     let stations: [String: Double]  // the station layer's constants, and the rule for its stops
     let patterns: [String: Double]  // model/patterns.py's: turning a schedule into stop patterns
     let pf: PF  // model/pf.py's 1 Hz Rao-Blackwellized particle filter constants
+    let stop_events: StopEvents
 
     var n: Int { n_stopped + n_r * n_v }
 
@@ -166,10 +197,20 @@ struct Belief: Sendable {
         var closed: Int?  // ... and of the door-close chime
         var station: String?  // in the most likely explanation of the stops so far; nil: not at a station
         var left: Int? = nil  // when the train was first moving again after it; nil while still there
+        var instance: StopInstance? = nil  // the same stop at 10 Hz, if it was found there too
         var id: Int { at }
     }
 
+    /// The stop at a station the train is standing at, or has just left.
+    struct Standing: Sendable {
+        let instance: StopInstance
+        let station: String?  // the likeliest; nil before there is any idea
+        let confidence: Double  // its probability
+        let number: Int  // which stop of the ride it is, 1 first
+    }
+
     var stopLog: [Stop] = []  // oldest first
+    var standing: Standing?  // from the wheels stopping at a station to 5 s after they start
     var track: Track?  // where on the line it has been
     var place: Place?  // nil until the first stop, and while no station is likely enough
     var second = 0  // recording time this belief is about: the latest second that is complete

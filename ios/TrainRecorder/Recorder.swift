@@ -288,6 +288,7 @@ final class Recorder {
                     "doors_opened_uptime_s": stop.opened.map { startedUptime + Double($0) } ?? NSNull(),
                     "doors_closed_uptime_s": stop.closed.map { startedUptime + Double($0) } ?? NSNull(),
                     "scheduled_departure_unix_s": stop.station.flatMap { scheduled[$0] } ?? NSNull(),
+                    "instance": stop.instance?.shifted(by: startedUptime).meta ?? NSNull(),
                 ] as [String: Any]
             },
             "trajectory": trajectory,

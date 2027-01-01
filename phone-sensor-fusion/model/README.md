@@ -340,3 +340,6 @@ stop-cycle events (`wheel_stop`, `open_start`, `open_end`, `close_start`, `close
 
 `stop_timeline.py` evaluates the real-time **stop / hold timeline widget** built on top
 of a rolling-horizon 2 s smoother (`docs/stop-timeline.md`).
+
+`python -m model.stop_events --final` fits it on every labelled ride into `params/all.json`
+(`stop_events`), for the app; `python -m pipeline --final` does so after the 1 Hz fit.

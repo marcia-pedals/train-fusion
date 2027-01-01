@@ -61,10 +61,12 @@ Three, behind a tab bar:
      doors' state, or "Train stopped";
   2. where it is: north- or southbound, the last station and the next with the train
      between them and the distance from each, and how sure it is in a word, with the
-     runner-up segment beside it while it isn't confident. Once the doors have opened at a
-     station the line slides to show the train at that station, between the one before and
-     the one after, without distances; when the train is clearly moving again it slides
-     back to the two-station view;
+     runner-up segment beside it while it isn't confident. From the wheels stopping at a
+     station until 5 s after they start again, the **stop widget** is there instead, the same size: the
+     station's name, a bar of time with a tick where the wheels stopped or started, where the
+     doors began to open or close (an icon under it, and the bar coloured while the chime
+     sounds) and at the scheduled departure (a clock), and how long the train has stood
+     (docs/stop-timeline.md, "In the iOS app");
   3. icons for how good the information is: the phone (lying still / held / being moved),
      the motor tone, the along-track acceleration, and the wheel vibration. Green good,
      yellow fair, red missing, grey not in play. Tap for each one's state and a number;
@@ -330,7 +332,11 @@ found (above), each with `stopped_uptime_s` (when the train started standing),
 none was heard), `station`, its best guess (null where it takes the stop for one not at a
 station), and `scheduled_departure_unix_s`, when the trip was scheduled to leave that
 station (the trip typed in over the inferred one if there is one, else the inferred trip;
-null without a trip, or for a station not on it); `direction`; `station_confidence`, the probability it gave the last station
+null without a trip, or for a station not on it), and `instance`, the stop to about 0.1 s
+(docs/stop-timeline.md; null if it wasn't found at that resolution, missing from older
+recordings): `started_uptime_s`, `ended_uptime_s` (null if the train was still there) and
+`events` (`kind`: `wheel_stop`, `open_start`, `open_end`, `close_start`, `close_end`,
+`wheel_start`; `uptime_s`); `direction`; `station_confidence`, the probability it gave the last station
 stop's station and the direction; `trip`, the scheduled trip it took the train to be
 (`status`: `found`, with its `name`, or why there is none: `missing` (no schedule for the
 day), `not_yet_known`, `unknown_pattern`, `none_fits`). Recordings from before `trip` and `scheduled_departure_unix_s` were saved

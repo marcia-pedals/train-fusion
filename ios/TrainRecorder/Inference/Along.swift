@@ -173,9 +173,10 @@ struct AlongLive {
     private let ring: [SIMD2<Double>]
 
     // gravity (g), its variance along and across the track ((m/s^2)^2), and the horizontal basis about it
-    private var gHat: SIMD3<Double>
+    private(set) var gHat: SIMD3<Double>
     private var pinned = false
-    private var P: Double, pLat: Double
+    private(set) var P: Double
+    private var pLat: Double
     private var e1: SIMD3<Double>, e2: SIMD3<Double>
     // the axis: the sway's direction as a doubled angle, accumulated, and its weight
     private var nem = SIMD2<Double>(), nemW = 0.0

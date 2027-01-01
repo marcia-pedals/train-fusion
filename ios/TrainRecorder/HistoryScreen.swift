@@ -333,7 +333,8 @@ extension Ride {
             // (older recordings have no stopped_uptime_s: from the doors)
             guard let stood = stop.firstStationary ?? stop.doorsOpened ?? stop.doorsClosed else { return nil }
             return Belief.Stop(at: second(stood), stood: second(stood), opened: stop.doorsOpened.map(second),
-                               closed: stop.doorsClosed.map(second), station: stop.station, left: stop.lastStationary.map(second))
+                               closed: stop.doorsClosed.map(second), station: stop.station, left: stop.lastStationary.map(second),
+                               instance: stop.instance?.shifted(by: -origin))
         }
         return StopsCard(stopLog: log, confidence: stationConfidence ?? 0,
                          second: ended.map(second) ?? log.last?.stood ?? 0,

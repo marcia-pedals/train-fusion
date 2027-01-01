@@ -59,6 +59,7 @@ FORCE_CLOSE_S = 3.0    # s consecutive at >= FORCE_CLOSE_V (only after seeing v 
 FORCE_CLOSE_SLOW_V = 2.0  # m/s: must observe slow/stopped speed (or >= 10 s dwell) before v_fallback arms
 FORCE_CLOSE_MIN_AGE_S = 10.0
 STATION_CHIME_MAX_M = 400.0  # beyond this distance from any station, even a spurious chime cannot make it a station stop
+LOOKBACK = 8  # ticks before the live tail that the 0.5-crossing may be looked for in
 MERGE_DIST_M = 100.0   # m travelled since wheel_start
 MERGE_MAX_V = 5.0      # m/s peak speed since wheel_start for non-chime merge
 
@@ -295,7 +296,6 @@ def simulate_timeline(
     if T10 == 0:
         return []
 
-    LOOKBACK = 8
     cur_frozen = int(np.argmax(mp_lag[min(L, T10 - 1), 0]))
     k_frozen = 0  # last tick permanently frozen into `mp_lag[L]`
 
@@ -1020,29 +1020,26 @@ def export_ride_and_table_rows(
     return ride_meta_insts, table_rows
 
 
+def causal_instances(p10: dict, f10: dict, f1: dict, res1: infer1hz.Result,
+                     hold_confirm_s: float = HOLD_CONFIRM_S) -> list[StopInstance]:
+    """The stop instances the live tracker finds in one ride, from causal features only."""
+    T10 = len(f10["open_p1"])
+    A = se.transition_matrix(p10)
+    a_c, h_c, pg_c = se.project_accel_causal(f10, f1, res1)
+    pf_c, pfc_c, ps_c, ro_c = se.context_1hz_causal(res1, T10)
+    ll_c = se.log_emissions(p10, f10, a_c, h_c, pg_c, pf_c, pfc_c, ps_c, ro_c, use_offline_sway=False)
+    alpha, b_c = se.forward_filter(ll_c, A, se.initial_prior())
+    mp_lag = rolling_mode_probs(alpha, b_c, A, lag_ticks=SETTLE_LAG_TICKS)
+    al = res1.alpha_now if res1.alpha_now is not None else res1.alpha
+    return simulate_timeline(mp_lag, al @ states1hz.V, lag_ticks=SETTLE_LAG_TICKS, hold_confirm_s=hold_confirm_s)
+
+
 def _eval_one_ride(args: tuple[str, dict, infer1hz.Result, float, float, Path | None]) -> tuple[dict, dict, list[dict]]:
     from model import ride_view
     rid, p10, res1, hold_confirm_s, station_tol_m, run = args
     f10 = frames10hz.load(rid, check=False)
     f1 = frames.load(rid, check=False, exclude=("tone_spec", "accel_spec"))
-    T10 = len(f10["open_p1"])
-
-    A = se.transition_matrix(p10)
-    prior = se.initial_prior()
-    a_c, h_c, pg_c = se.project_accel_causal(f10, f1, res1)
-    pf_c, pfc_c, ps_c, ro_c = se.context_1hz_causal(res1, T10)
-    ll_c = se.log_emissions(p10, f10, a_c, h_c, pg_c, pf_c, pfc_c, ps_c, ro_c, use_offline_sway=False)
-    alpha, b_c = se.forward_filter(ll_c, A, prior)
-    mp_lag = rolling_mode_probs(alpha, b_c, A, lag_ticks=SETTLE_LAG_TICKS)
-
-    al = res1.alpha_now if res1.alpha_now is not None else res1.alpha
-    v_1hz_causal = al @ states1hz.V
-
-    instances = simulate_timeline(
-        mp_lag, v_1hz_causal,
-        lag_ticks=SETTLE_LAG_TICKS,
-        hold_confirm_s=hold_confirm_s,
-    )
+    instances = causal_instances(p10, f10, f1, res1, hold_confirm_s)
 
     chime_win = heard_chime_window(f1)
     if chime_win is not None:

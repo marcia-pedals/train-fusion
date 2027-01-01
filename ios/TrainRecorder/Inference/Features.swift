@@ -5,6 +5,19 @@ import simd
 /// One second of measurements: what phone-sensor-fusion/features/frames.py computes,
 /// recomputed here from the live streams. Second n covers recording time [n, n+1).
 struct Frame {
+    /// A tenth of a second of measurements (features/frames10hz.py), for the stop events.
+    /// Each depends only on samples up to its end.
+    struct Tick {
+        // the strongest and second strongest partial of each chime, and the close chime's
+        // fundamental: dB over the spectrum around it, at their highest in the tick
+        var openP1: Float = 0, openP2: Float = 0, closeP1: Float = 0, closeP2: Float = 0, closeFund: Float = 0
+        var rumbleDb: Float = 0, vibDb: Float = 0
+        var swayDb: Float = 0  // 0.5-1.5 Hz acceleration, dB of (m/s^2)^2
+        var gyroRms: Float = 0  // log10 rad/s, over the last 0.5 s
+        var acc = SIMD3<Double>()  // mean specific force in the gyro frame, g
+    }
+    var ticks: [Tick] = []  // ten
+
     var second = 0
     var openChime: Float = 0, closeChime: Float = 0  // fraction of the second each chime is present
     var toneSpec: [Float] = []  // audio line spectrum, dB over the local floor
@@ -52,7 +65,9 @@ final class FeatureExtractor {
     private var fed48 = 0  // 48 kHz samples received so far (including padding)
     private var rumble: SOSFilter
     private var rumbleSum: [Double] = []  // per second, sum of filtered^2
+    private var rumbleTicks: [Double] = []  // the same per 0.1 s
     private var rumbleCount = 0  // 16 kHz samples filtered so far
+    private var hops: [Int: ChimeHop] = [:]  // the chimes' spectrum frames that a later second may need again
     private let chimeSpec: SegmentSpectrum
     private let toneSpec: SegmentSpectrum
     private var chimeDb: [Float]
@@ -79,6 +94,9 @@ final class FeatureExtractor {
     private var firstMag: Float?
     private var vib: SOSFilter
     private var vibSum: [Double] = []
+    private var vibTicks: [Double] = []  // the same per 0.1 s, filtered from the first reading on rather than from 0
+    private var vibFromFirst: SOSFilter
+    private var recentGyro: [SIMD3<Double>] = []  // the last 0.5 s, low-passed
     private let accelSpec: SegmentSpectrum
     private var accDb: [Float], accMed: [Float], accSeg: [Float]
     /// The accelerometer's power spectrum (dB) behind the latest `makeAccelSpec`, before
@@ -112,6 +130,7 @@ final class FeatureExtractor {
         decimator = Decimator(taps: d.decimate_taps)
         rumble = SOSFilter(d.rumble_sos)
         vib = SOSFilter(d.vib_sos)
+        vibFromFirst = vib
         gyroLow = [SOSFilter](repeating: SOSFilter(d.gyro_sos), count: 3)
         sway = [SOSFilter](repeating: SOSFilter(d.sway_sos), count: 3)
         chimeSpec = SegmentSpectrum(window: d.chime.window, nfft: d.chime.nwin, fs: Float(d.fs))
@@ -164,6 +183,8 @@ final class FeatureExtractor {
             let sec = rumbleCount / fs
             if sec >= rumbleSum.count { rumbleSum.append(0) }
             rumbleSum[sec] += y * y
+            if rumbleCount / (fs / 10) >= rumbleTicks.count { rumbleTicks.append(0) }
+            rumbleTicks[rumbleCount / (fs / 10)] += y * y
             rumbleCount += 1
         }
     }
@@ -180,6 +201,9 @@ final class FeatureExtractor {
             let y = vib.step(m)
             if k / 100 >= vibSum.count { vibSum.append(0) }
             vibSum[k / 100] += y * y
+            if k / 10 >= vibTicks.count { vibTicks.append(0) }
+            let yTick = vibFromFirst.step(m - Double(firstMag!))
+            vibTicks[k / 10] += yTick * yTick
         }
     }
 
@@ -215,13 +239,18 @@ final class FeatureExtractor {
     /// Everything but the accelerometer line spectrum (`accelSpec` is left empty).
     func makePromptFrame() -> Frame {
         let n = nextPrompt
-        var f = Frame(second: n)
+        var f = Frame(ticks: [Frame.Tick](repeating: .init(), count: 10), second: n)
         a16.withUnsafeBufferPointer { audio in
             chimes(n, audio, &f)
             tone(n, audio, &f)
         }
         f.rumbleDb = Float(10 * log10(rumbleSum[n] / Double(fs) + 1e-16))
         f.vibDb = Float(10 * log10(vibSum[n] / 100 + 1e-16))
+        for i in 0..<10 {
+            f.ticks[i].rumbleDb = Float(10 * log10(rumbleTicks[10 * n + i] / Double(fs / 10) + 1e-16))
+            f.ticks[i].vibDb = Float(10 * log10(vibTicks[10 * n + i] / 10 + 1e-16))
+        }
+        var swayTicks = [Double](repeating: 0, count: 10)
 
         // the gyro frame (features/frames.py, gyro_frame): each accelerometer sample turned
         // back by the rotation integrated up to it
@@ -241,6 +270,8 @@ final class FeatureExtractor {
             if k == 100 * n + 50 { f.liveQ = single(frameQ) }
             let acc = quatRotate(frameQ, accel[k])
             f.accLive += acc
+            let tick = (k - 100 * n) / 10
+            f.ticks[tick].acc += acc / 10
             if deviceMotion {
                 gyroSum += gyro[k]
                 rotSum += rot[k]
@@ -249,7 +280,9 @@ final class FeatureExtractor {
             let rate = deviceMotion ? liveBias.map { gyro[k] - $0 } ?? rot[k] : gyro[k] - stillBias
             // the carbody's sway (features/frames.py, sway_cov)
             if firstAcc == nil { firstAcc = acc }
-            addSquare(filtered(&sway, acc - firstAcc!) * g, &f.swayCov)
+            let swayed = filtered(&sway, acc - firstAcc!) * g
+            addSquare(swayed, &f.swayCov)
+            swayTicks[tick] += simd_length_squared(swayed)
             let ang = rate / 100
             let th = simd_length(ang)
             let half = th > 1e-12 ? sin(th / 2) / th : 0.5
@@ -269,7 +302,13 @@ final class FeatureExtractor {
         }
         let raw = ((100 * n)..<(100 * n + 100)).map { gyro[$0] }
         if firstGyro == nil { firstGyro = raw[0] }
-        f.gyroRms = Float(0.5 * log10(variance(raw.map { filtered(&gyroLow, $0 - firstGyro!) }) + 1e-12))
+        let low = raw.map { filtered(&gyroLow, $0 - firstGyro!) }
+        f.gyroRms = Float(0.5 * log10(variance(low) + 1e-12))
+        for i in 0..<10 {
+            recentGyro = (recentGyro + low[(10 * i)..<(10 * i + 10)]).suffix(50)
+            f.ticks[i].gyroRms = Float(0.5 * log10(variance(recentGyro) + 1e-12))
+            f.ticks[i].swayDb = Float(10 * log10(max(swayTicks[i] / 10, 1e-12)))
+        }
         if deviceMotion {
             // from the next second on: after two quiet seconds running the bias moves towards
             // what this second shows, a little at most, and not at all if that is a jump;
@@ -379,23 +418,46 @@ final class FeatureExtractor {
         var on = [0, 0], total = 0
         if hi >= lo {
             for i in lo...hi {
-                let s = i * c.hop - a16Base
-                chimeSpec.db(UnsafeBufferPointer(rebasing: audio[s..<(s + c.nwin)]), into: &chimeDb)
+                let h = hop(i, audio)
                 total += 1
-                for (which, partials) in [c.open, c.close].enumerated() {
-                    var present = 0
-                    for p in partials where prominence(p) > c.db { present += 1 }
-                    guard present >= c.min_partials else { continue }
-                    // not the door-open chime: a tone an octave below, whose even harmonics land on its partials
-                    if which == 0, !c.open_veto.isEmpty, c.open_veto.allSatisfy({ prominence($0) > c.db }) { continue }
-                    // not the door-close chime: a horn, which has its partials but not its fundamental
-                    if which == 1, prominence(c.close_fundamental) <= c.fundamental_db { continue }
-                    on[which] += 1
-                }
+                if h.open.filter({ $0 > c.db }).count >= c.min_partials { on[0] += 1 }
+                // not the door-close chime: a horn, which has its partials but not its fundamental
+                if h.close.filter({ $0 > c.db }).count >= c.min_partials, h.closeFund > c.fundamental_db { on[1] += 1 }
             }
         }
+        // the ticks: the frames that end in each (by the last sample: none from after it)
+        for i in 0..<10 {
+            let end = fs / 10 * (10 * n + i)
+            let first = max(0, (end - c.nwin + c.hop - 1) / c.hop), last = (end + fs / 10 - c.nwin - 1) / c.hop
+            guard end + fs / 10 > c.nwin, first <= last else { continue }
+            var t = (o1: -Float.infinity, o2: -Float.infinity, c1: -Float.infinity, c2: -Float.infinity, f: -Float.infinity)
+            for k in first...last {
+                let h = hop(k, audio), o = h.open.sorted(by: >), cl = h.close.sorted(by: >)
+                t = (max(t.o1, o[0]), max(t.o2, o[1]), max(t.c1, cl[0]), max(t.c2, cl[1]), max(t.f, h.closeFund))
+            }
+            (f.ticks[i].openP1, f.ticks[i].openP2, f.ticks[i].closeP1, f.ticks[i].closeP2, f.ticks[i].closeFund) = (t.o1, t.o2, t.c1, t.c2, t.f)
+        }
+        let done = (fs * (n + 1) - c.nwin) / c.hop  // the next second's start after this
+        hops = hops.filter { $0.key >= done }
         f.openChime = Float(on[0]) / Float(max(total, 1))
         f.closeChime = Float(on[1]) / Float(max(total, 1))
+    }
+
+    /// How far each of the chimes' partials stands out in one frame of their spectrum, dB.
+    private struct ChimeHop {
+        var open: [Float]  // all 0 if it is no door-open chime: a tone an octave below, whose even harmonics land on its partials
+        let close: [Float]
+        let closeFund: Float
+    }
+
+    private func hop(_ i: Int, _ audio: UnsafeBufferPointer<Float>) -> ChimeHop {
+        if let h = hops[i] { return h }
+        let c = d.chime, s = i * c.hop - a16Base
+        chimeSpec.db(UnsafeBufferPointer(rebasing: audio[s..<(s + c.nwin)]), into: &chimeDb)
+        var h = ChimeHop(open: c.open.map(prominence), close: c.close.map(prominence), closeFund: prominence(c.close_fundamental))
+        if !c.open_veto.isEmpty, c.open_veto.allSatisfy({ prominence($0) > c.db }) { h.open = h.open.map { _ in 0 } }
+        hops[i] = h
+        return h
     }
 
     /// dB of the strongest bin at a partial over the median of the bins to either side.
