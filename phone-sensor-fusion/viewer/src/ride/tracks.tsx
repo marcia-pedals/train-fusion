@@ -3,12 +3,22 @@
 import {useMemo, type ReactNode} from "react";
 import {stationCode} from "../lib/stations";
 import {
-  DOOR_CLOSE, DOOR_OPEN, HOLD_COLOR, MODE_SHORT, WHEEL_MANUAL, drawBand, drawCrosses, drawEvents,
-  drawGrid, drawLabelRegions, drawLine, drawLoading, drawStrip, drawTiles, drawWheelAndHoldEvents,
-  makeStackTiles, type Tiles,
+  DOOR_CLOSE, DOOR_OPEN, HOLD_COLOR, MODE_SHORT, WHEEL_MANUAL, drawBand, drawCrosses,
+  drawDetectedStopEvents, drawEvents, drawGrid, drawLabelRegions, drawLine, drawLoading,
+  drawStopInstances, drawStrip, drawTiles, drawWheelAndHoldEvents, makeStackTiles, type Tiles,
 } from "./draw";
 import {BLUES, BLUES_DARK, DIVERGING, DIVERGING_DARK, MAGMA, MODE_COLORS, cssVar, xOf} from "./timeline";
-import type {LevelCurve, Ride, View} from "./types";
+import type {DetectedStopEventKind, LevelCurve, Ride, View} from "./types";
+
+export type StopEventFreq = "1hz" | "10hz";
+export type StopEventLag = "filt" | "lag1s" | "lag2s" | "lag3s" | "smooth";
+
+export interface StopEventControls {
+  freq: StopEventFreq;
+  setFreq: (f: StopEventFreq) => void;
+  lag: StopEventLag;
+  setLag: (l: StopEventLag) => void;
+}
 
 export interface Track {
   key: string;
@@ -17,7 +27,7 @@ export interface Track {
   group: GroupKey;  // tracks of a group sit together; a gap between groups
   height: number;
   draw: (ctx: CanvasRenderingContext2D, width: number, height: number, view: View) => void;
-  value?: (i: number) => ReactNode;  // at second i
+  value?: (i: number, t?: number) => ReactNode;  // at second i (exact time t when hovering/cursor)
   // in the gutter, under the name; `sharedLegend`: the group's legend, shown on the first of
   // its tracks that is on
   legend?: ReactNode;
@@ -46,7 +56,7 @@ export type GroupKey = keyof typeof GROUPS;
 export const PRESETS: {name: string; on: string[] | null}[] = [
   {name: "All", on: null},
   {name: "Speed", on: ["labels", "comb-tone", "comb-wheel", "rumble", "rumble-ar", "rumble-offset", "vib", "sway", "speed-smooth"]},
-  {name: "Stops", on: ["audio", "labels", "mode-label", "mode-filt", "mode-smooth", "mode-path"]},
+  {name: "Stops", on: ["audio", "labels", "stop-events", "stop-instances", "mode-label", "mode-filt", "mode-smooth", "mode-path"]},
 ];
 
 const GUESS_H = 24;  // px: the localiser's best-guess row, under its probabilities
@@ -65,7 +75,8 @@ export interface RideTiles {
 /** The tracks, top to bottom, built once per ride (independent of pan/zoom `view`). */
 export function useTracks(ride: Ride, tiles: RideTiles,
                           combLabel: boolean, setCombLabel: (on: boolean) => void,
-                          expandedPatterns: Set<string>, togglePattern: (key: string) => void): Track[] {
+                          expandedPatterns: Set<string>, togglePattern: (key: string) => void,
+                          seCtrl?: StopEventControls): Track[] {
   const {meta} = ride;
   const s = meta.series;
   const T = meta.T;
@@ -373,7 +384,7 @@ export function useTracks(ride: Ride, tiles: RideTiles,
           freqAxis(ctx, w, h, meta.accel.fmax, [0, 10, 20, 30, 40], unitOnTop([0, 10, 20, 30, 40], "Hz"));
           drawEvents(ctx, w, h, view, meta.events);
         }},
-      {key: "labels", name: "Labels", short: "Labels", group: "labels", height: 120, below: labelsLegend,
+      {key: "labels", name: "Labels", short: "Labels", group: "labels", height: 120, below: labelsLegend, sharedBelow: true,
         value: (i) => {
           if (i >= T) return null;
           const v = s.v_label[i];
@@ -398,6 +409,147 @@ export function useTracks(ride: Ride, tiles: RideTiles,
           drawLine(ctx, w, view, s.v_label, yy, {color: labelColor + "55", width: 1.25, dash: [3, 3]});
           drawLine(ctx, w, view, s.v_label, yy, {color: labelColor, width: 1.75, where: (i) => s.v_label_confident[i] > 0});
         }},
+      ...(meta.stop_events && seCtrl ? [(() => {
+        const seMap = meta.stop_events!;
+        const freq = seCtrl.freq;
+        const effLag: StopEventLag = freq === "1hz" && seCtrl.lag !== "smooth" ? "filt" : seCtrl.lag;
+        const methodKey = `${freq}_${effLag}`;
+        const detected = seMap[methodKey] ?? seMap["10hz_smooth"] ?? seMap["1hz_smooth"] ?? [];
+        const lagOptions: {id: StopEventLag; label: string}[] = [
+          {id: "filt", label: "0 s (filt)"},
+          {id: "lag1s", label: "1 s"},
+          {id: "lag2s", label: "2 s"},
+          {id: "lag3s", label: "3 s"},
+          {id: "smooth", label: "Smooth"},
+        ];
+        const kindLabel: Record<DetectedStopEventKind, string> = {
+          wheel_stop: "wheel stop",
+          open_start: "open start",
+          open_end: "open end",
+          close_start: "close start",
+          close_end: "close end",
+          wheel_start: "wheel start",
+        };
+        const refTimes: Record<DetectedStopEventKind, number[]> = {
+          wheel_stop: [], open_start: [], open_end: [], close_start: [], close_end: [], wheel_start: [],
+        };
+        for (const st of meta.stops) {
+          if (st.t_arrive != null) refTimes.wheel_stop.push(st.t_arrive);
+          if (st.t_open != null) refTimes.open_start.push(st.t_open);
+          if (st.t_open_end != null) refTimes.open_end.push(st.t_open_end);
+          if (st.t_close != null) refTimes.close_start.push(st.t_close);
+          if (st.t_close_end != null) refTimes.close_end.push(st.t_close_end);
+          if (st.t_depart != null) refTimes.wheel_start.push(st.t_depart);
+        }
+        for (const hd of holds) {
+          refTimes.wheel_stop.push(hd.t_start);
+          refTimes.wheel_start.push(hd.t_end);
+        }
+        for (const ev of meta.events) {
+          const mapK: Record<string, DetectedStopEventKind> = {
+            open: "open_start", open_end: "open_end", close: "close_start", close_end: "close_end",
+          };
+          const k = mapK[ev.kind];
+          if (k && !refTimes[k].some((x) => Math.abs(x - ev.t) < 0.5)) refTimes[k].push(ev.t);
+        }
+        const activeLabel = `${freq === "10hz" ? "10 Hz" : "1 Hz"} · ${
+          effLag === "smooth" ? "smooth" : effLag === "filt" ? "filter" : `lag ${effLag.slice(3)}`
+        }`;
+        const stopEventsBar = (
+          <div className="stop-events-bar" onPointerDown={(e) => e.stopPropagation()}>
+            <span className="se-label">Rate</span>
+            <div className="segmented" role="group" aria-label="Stop-event rate">
+              {(["1hz", "10hz"] as StopEventFreq[]).map((f) => (
+                <button key={f} aria-pressed={freq === f} onClick={() => seCtrl.setFreq(f)}>
+                  {f === "10hz" ? "10 Hz" : "1 Hz"}
+                </button>
+              ))}
+            </div>
+            <span className="se-label">Lag</span>
+            <div className="segmented" role="group" aria-label="Stop-event lag">
+              {lagOptions.map((opt) => {
+                const key = `${freq}_${opt.id}`;
+                const available = key in seMap;
+                return (
+                  <button key={opt.id} disabled={!available} aria-pressed={effLag === opt.id}
+                          onClick={() => seCtrl.setLag(opt.id)}>
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+        const stopEventsBelow = meta.stop_instances
+          ? stopEventsBar
+          : <div className="stop-events-below">{stopEventsBar}{labelsLegend}</div>;
+        return {
+          key: "stop-events", name: "Stop events", short: "Events", group: "labels", height: 56,
+          legend: <span className="muted">{activeLabel} ({detected.length})</span>,
+          below: stopEventsBelow, sharedBelow: !meta.stop_instances,
+          value: (i: number, tExact?: number) => {
+            const tNow = tExact ?? (i + 0.5);
+            let best: (typeof detected)[number] | null = null;
+            let bestD = 1.5;
+            for (const e of detected) {
+              const d = Math.abs(e.t - tNow);
+              if (d < bestD) { bestD = d; best = e; }
+            }
+            if (!best) return <span className="muted">–</span>;
+            let errStr: string | null = null;
+            let nearD = 5.0;
+            for (const rt of refTimes[best.k]) {
+              const d = Math.abs(best.t - rt);
+              if (d < nearD) {
+                nearD = d;
+                const diff = best.t - rt;
+                errStr = `${diff >= 0 ? "+" : "−"}${Math.abs(diff).toFixed(2)} s`;
+              }
+            }
+            const lat = best.td - best.t;
+            return <>
+              <span><b>{kindLabel[best.k]}</b>{errStr != null && <span className="muted"> ({errStr})</span>}</span>
+              {lat > 0.05 && <span className="muted">detect +{lat.toFixed(2)} s</span>}
+            </>;
+          },
+          draw: (ctx, w, h, view) => drawDetectedStopEvents(ctx, w, h, view, detected),
+        } satisfies Track;
+      })()] : []),
+      ...(meta.stop_instances ? [(() => {
+        const insts = meta.stop_instances!;
+        const nSt = insts.filter((x) => x.status !== "outside" && x.kind === "station").length;
+        const nHd = insts.filter((x) => x.status !== "outside" && x.kind === "hold").length;
+        const nFp = insts.filter((x) => x.status === "fp").length;
+        const fmtErr = (x: number | null) => (x == null ? null : `${x >= 0 ? "+" : "−"}${Math.abs(x).toFixed(2)} s`);
+        return {
+          key: "stop-instances", name: "Stop instances", short: "Instances", group: "labels", height: 48,
+          legend: <span className="muted">{nSt} st · {nHd} hold{nFp > 0 ? ` · ${nFp} FP` : ""}</span>,
+          below: labelsLegend, sharedBelow: true,
+          value: (i: number, tExact?: number) => {
+            const tNow = tExact ?? (i + 0.5);
+            const hit = insts.find((x) => x.lo != null && x.hi != null && tNow >= x.lo - 1.0 && tNow <= x.hi + 1.0);
+            if (!hit) return <span className="muted">–</span>;
+            const sErr = fmtErr(hit.start_err_settled);
+            const eErr = fmtErr(hit.end_err_settled);
+            return <>
+              <span>
+                <b>{hit.kind}</b>
+                {hit.status === "fp" && <span style={{color: colors.bad}}> · FP</span>}
+                {hit.status === "outside" && <span className="muted"> · outside</span>}
+                {hit.place ? <span className="muted"> · {stationCode(hit.place)}</span> : null}
+              </span>
+              <span className="muted">
+                {sErr != null ? `start ${sErr}` : ""}
+                {sErr != null && eErr != null ? " · " : ""}
+                {eErr != null ? `end ${eErr}` : ""}
+                {sErr == null && eErr == null && hit.dist_m != null ? `${Math.round(hit.dist_m)} m` : ""}
+                {hit.merges > 0 ? ` · ${hit.merges}m` : ""}
+              </span>
+            </>;
+          },
+          draw: (ctx, w, h, view) => drawStopInstances(ctx, w, h, view, insts),
+        } satisfies Track;
+      })()] : []),
       combTrack("comb-tone", "Motor tone says", "Tone", ride.combTone, tiles.combTone),
       combTrack("comb-wheel", "Wheel lines say", "Wheel", ride.combWheel, tiles.combWheel),
       ...(s.open_chime && s.close_chime ? [chimeTrack(s.open_chime, s.close_chime)] : []),
@@ -635,7 +787,8 @@ export function useTracks(ride: Ride, tiles: RideTiles,
       })()] : []),
     ];
     return tracksOut;
-  }, [ride, meta, tiles, vMax, speedBins, s, T, combLabel, setCombLabel, expandedPatterns, togglePattern]);
+  }, [ride, meta, tiles, vMax, speedBins, s, T, combLabel, setCombLabel, expandedPatterns, togglePattern,
+      seCtrl?.freq, seCtrl?.lag, seCtrl?.setFreq, seCtrl?.setLag]);
 }
 
 /** A level curve's mean at speed v (0: standing, optional mode 1..5 for stopped_mean),

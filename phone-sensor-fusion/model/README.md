@@ -329,3 +329,14 @@ up to 15 s past it, and the yaw rate's bias is its median over the resting stret
 `ride_view.py` writes, from the same inference, what the viewer's ride page shows
 (`data/phone-sensor-fusion/rides/<id>/`). `model/plot.py` draws speed, mode and phone state
 against the labels.
+
+## 10 Hz stop-event HMM & stop-timeline widget (`stop_events.py`, `stop_timeline.py`)
+
+`stop_events.py` couples a 37-state 10 Hz phase-structured HMM to Layer 1's gyro frame,
+gravity/axis tracker, rumble offset, and high-speed/stopped context to detect the six
+stop-cycle events (`wheel_stop`, `open_start`, `open_end`, `close_start`, `close_end`,
+`wheel_start`) at 0.1 s resolution across causal filter, short fixed-lag smoothers
+(1–3 s), and full-ride smoother.
+
+`stop_timeline.py` evaluates the real-time **stop / hold timeline widget** built on top
+of a rolling-horizon 2 s smoother (`docs/stop-timeline.md`).
