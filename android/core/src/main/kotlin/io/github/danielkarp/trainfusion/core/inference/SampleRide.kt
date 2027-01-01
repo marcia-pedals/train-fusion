@@ -83,7 +83,10 @@ class SampleRide(model: Model) : ReplaySource {
 
         private val OPEN_PARTIALS = doubleArrayOf(2203.0, 4398.0, 6602.0)  // Hz, inside the model's bands
         private val CLOSE_PARTIALS = doubleArrayOf(3516.0, 5281.0, 7039.0, 1758.0)  // with its fundamental, which the model wants too
-        private const val CHIME_LENGTH = 2.6  // s
+        // s: when each chime's parts sound (the door-close chime has two)
+        private val OPEN_PARTS = listOf(0.0 to 5.8)
+        private val CLOSE_PARTS = listOf(0.0 to 5.0, 5.7 to 8.3)
+        private const val CLOSE_LEAD = 13.0  // s from the doors beginning to close to the wheels starting
 
         /**
          * The speed limit at map position x (m): the line's, a curve's (the sharpest within
@@ -152,6 +155,8 @@ class SampleRide(model: Model) : ReplaySource {
     override val startedUnix: Double? = null  // made up: no schedule applies
     /** The stops: station and when (s into the sample) the doors open and close. */
     val stops: List<Stop>
+    private val arrivals: List<Double>  // when the wheels stop and start at each
+    private val departures: List<Double>
 
     private val track = model.track.profiles[model.track.south]  // the southbound track: the sample runs south
     private val declination = model.track.declination
@@ -184,7 +189,9 @@ class SampleRide(model: Model) : ReplaySource {
             while (t < until) { gs.add(sNow); gv.add(0.0); ga.add(0.0); t += GRID_STEP }
         }
         val departure = ORIGIN_OPEN + ORIGIN_DWELL
-        val stops = arrayListOf(Stop(ORIGIN, ORIGIN_OPEN, departure - 9))
+        val stops = arrayListOf(Stop(ORIGIN, ORIGIN_OPEN, departure - CLOSE_LEAD))
+        val arrivals = arrayListOf(0.0)
+        val departures = arrayListOf(departure)
         stand(departure)
         for ((station, dwell) in legs) {
             val target = at(station)
@@ -195,7 +202,9 @@ class SampleRide(model: Model) : ReplaySource {
             }
             sNow = target
             val leaves = t + dwell
-            stops.add(Stop(station, t + 2, leaves - 9))
+            arrivals.add(t)
+            departures.add(leaves)
+            stops.add(Stop(station, t + 2, leaves - CLOSE_LEAD))
             stand(leaves)
         }
 
@@ -206,6 +215,8 @@ class SampleRide(model: Model) : ReplaySource {
 
         s = gs.toDoubleArray(); v = gv.toDoubleArray(); a = ga.toDoubleArray()
         this.stops = stops
+        this.arrivals = arrivals
+        this.departures = departures
         duration = floor(t)
         openChimes = stops.map { it.opened }
         closeChimes = stops.dropLast(1).map { it.closed }  // the sample ends with the doors open
@@ -272,24 +283,25 @@ class SampleRide(model: Model) : ReplaySource {
             }
             x[k] = y.toFloat()
         }
-        openStart?.let { addChime(x, OPEN_PARTIALS, it, 3 * noise) }
-        closeStart?.let { addChime(x, CLOSE_PARTIALS, it, 3 * noise) }
+        openStart?.let { addChime(x, OPEN_PARTIALS, OPEN_PARTS, it, 3 * noise) }
+        closeStart?.let { addChime(x, CLOSE_PARTIALS, CLOSE_PARTS, it, 3 * noise) }
         f.addAudio16k(x)
     }
 
     /** When, relative to the second starting at `t0`, a door chime sounding in it started. */
     private fun chimeEnvelope(t0: Double): Pair<Double?, Double?> {
-        fun find(times: List<Double>) = times.firstOrNull { it < t0 + 1 && it + CHIME_LENGTH > t0 }?.let { it - t0 }
-        return find(openChimes) to find(closeChimes)
+        fun find(times: List<Double>, parts: List<Pair<Double, Double>>) =
+            times.firstOrNull { it < t0 + 1 && it + parts.last().second > t0 }?.let { it - t0 }
+        return find(openChimes, OPEN_PARTS) to find(closeChimes, CLOSE_PARTS)
     }
 
-    /** Two "dings", the second a little softer, each decaying, with these partials. */
-    private fun addChime(x: FloatArray, partials: DoubleArray, start: Double, amplitude: Double) {
+    /** A "ding" every 1.3 s while one of its parts sounds, each decaying, with these partials. */
+    private fun addChime(x: FloatArray, partials: DoubleArray, parts: List<Pair<Double, Double>>, start: Double, amplitude: Double) {
         val fs = x.size.toDouble()
         for (k in x.indices) {
             val tc = k / fs - start  // s into the chime
-            if (tc < 0 || tc >= CHIME_LENGTH) continue
-            val ding = if (tc < 1.3) exp(-tc * 0.5) else 0.8 * exp(-(tc - 1.3) * 0.5)
+            if (parts.none { tc >= it.first && tc < it.second }) continue
+            val ding = exp(-(tc % 1.3) * 0.5)
             var y = 0.0
             for ((i, p) in partials.withIndex()) y += sin(2 * PI * p * tc) * (if (i == 0) 1.0 else 0.8)
             x[k] += (amplitude * ding * y).toFloat()
@@ -359,9 +371,18 @@ class SampleRide(model: Model) : ReplaySource {
             put("direction", "southbound")
             put("station_confidence", 1.0)
             put("stops", buildJsonArray {
-                stops.forEach {
+                stops.forEachIndexed { i, it ->
+                    val instance = StopInstance(0, arrivals[i], departures[i], listOf(
+                        StopInstance.Event(StopInstance.Kind.WHEEL_STOP, arrivals[i]),
+                        StopInstance.Event(StopInstance.Kind.OPEN_START, it.opened),
+                        StopInstance.Event(StopInstance.Kind.OPEN_END, it.opened + OPEN_PARTS.last().second),
+                        StopInstance.Event(StopInstance.Kind.CLOSE_START, it.closed),
+                        StopInstance.Event(StopInstance.Kind.CLOSE_END, it.closed + CLOSE_PARTS.last().second),
+                        StopInstance.Event(StopInstance.Kind.WHEEL_START, departures[i]),
+                    ))
                     add(buildJsonObject {
                         put("station", it.station); put("doors_opened_uptime_s", it.opened); put("doors_closed_uptime_s", it.closed)
+                        put("instance", instance.meta())
                     })
                 }
             })

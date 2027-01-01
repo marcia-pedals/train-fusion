@@ -210,7 +210,7 @@ struct Belief: Sendable {
     }
 
     var stopLog: [Stop] = []  // oldest first
-    var standing: Standing?  // from the wheels stopping at a station to 5 s after they start
+    var standing: Standing?  // from the wheels stopping at a station to 10 s after they start
     var track: Track?  // where on the line it has been
     var place: Place?  // nil until the first stop, and while no station is likely enough
     var second = 0  // recording time this belief is about: the latest second that is complete

@@ -33,14 +33,14 @@ real time:
   3. **Hold**: chimeless stop away from any served station (e.g. signal hold). Uses the
      hold layout with no scheduled departure tick.
 
-### In the iOS app
+### In the apps
 
-The app (`ios/TrainRecorder/Inference/StopEvents.swift`, `StopWidget.swift`) has a simpler
-widget than the one above:
+The iOS app (`ios/TrainRecorder/Inference/StopEvents.swift`, `StopWidget.swift`) and the
+Android app (`StopEvents.kt`, `StopWidget.kt`) have a simpler widget than the one above:
 
 - Only stops at stations are shown; holds are found but ignored. The widget takes the place of
   the Trip tab's line between two stations while the train stands at one, and stays, as it
-  ended, until 5 s after the wheels start.
+  ended, until 10 s after the wheels start.
 - The bar is max(1 minute, scheduled departure - start + 15 s) wide, and grows once the stop
   outlasts it. The wheels stopping and starting are bare ticks; the doors beginning to open or
   close and the scheduled departure are ticks with an icon under them; the bar is coloured from
@@ -53,7 +53,7 @@ widget than the one above:
 
 The model's parameters are `stop_events` in `params/all.json`, fitted on every labelled ride by
 `python -m model.stop_events --final` (`python -m pipeline --final` does it too) and exported
-to the app by `python -m app.export`. `python -m app.compare` checks the app's ticks and stop
+to the apps by `python -m app.export`. `python -m app.compare` checks an app's ticks and stop
 instances against `stop_timeline.causal_instances`.
 
 ## 2. Rolling-horizon 10 Hz posterior (replacing 3-list splicing)

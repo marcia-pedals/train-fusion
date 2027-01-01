@@ -119,6 +119,10 @@ class FinishRideTest {
         assertEquals(started.second, ride.trajectory!!.startedUnixS, 1e-6)
         assertEquals(speeds.size, ride.trajectory!!.speedMps.size)
         assertTrue(ride.stops.isNotEmpty() && ride.stops.all { it.firstStationary != null })
+        // each stop as it unfolded, in clock time
+        val instance = ride.stops[1].instance!!
+        assertEquals(ride.stops[1].firstStationary!!, instance.start, 3.0)
+        assertTrue(instance.lastClose!! in instance.start..instance.end!!)
         val body2 = ride.apiBody()
         assertEquals(hash, body2["model_hash"]!!.jsonPrimitive.content)
         val sent = body2["trajectory"]!!.jsonObject

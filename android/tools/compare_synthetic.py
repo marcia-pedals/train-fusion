@@ -20,9 +20,8 @@ paths.RECORDINGS = Path(root)
 paths.DERIVED = Path(derived)
 paths.LABELS = Path(derived) / "no-labels"
 from app import compare, export  # noqa: E402
-from common.recording import Recording  # noqa: E402
 from features import comb, frames  # noqa: E402
-from model import infer, patterns  # noqa: E402
+from model import patterns  # noqa: E402
 
 g = json.loads((repo / "ios" / "TrainRecorder" / "gtfs.json").read_text())
 feed = patterns._ParsedFeed(
@@ -34,25 +33,9 @@ feed = patterns._ParsedFeed(
 patterns._load_feed = lambda zp: feed
 patterns.zip_for_date = lambda day, gtfs_dir=None: Path("gtfs.json")
 
-# the reference, as app/export.py makes it
-r = export.r
-frames.extract(Recording(rid))
-f = frames.load(rid)
-p = json.loads((paths.PARAMS / "all.json").read_text())
-ref = {"sway_cov": export.sig_all(f["sway_cov_live"]),
-       "open_chime": r(f["open_chime"], 3), "close_chime": r(f["close_chime"], 3), "rumble_db": r(f["rumble_db"], 2),
-       "vib_db": r(f["vib_db"], 2), "gyro_rms": r(f["gyro_rms"], 3),
-       "acc_mean": r(f["acc_mean"], 4), "acc_live": r(f["acc_live"], 5), "live_q": r(f["live_q"], 5),
-       "tone_spec": {str(b): r(f["tone_spec"][:, b], 2) for b in (150, 300, 475, 700)},
-       "accel_spec": {str(b): r(f["accel_spec"][:, b], 2) for b in (100, 250, 500)}}
-tone, acc = comb.steady_removed(f, "tone_spec"), comb.steady_removed(f, "accel_spec")
-ref["tone_steady"] = {str(b): r(tone[:, b], 2) for b in (150, 300, 475, 700)}
-ref["accel_steady"] = {str(b): r(acc[:, b], 2) for b in (100, 250, 500)}
-pats = export.ride_patterns(rid)
-ref["full"], ref["causal"], ref["exact"] = (export.beliefs(p, f, "full", pats=pats),
-                                            export.beliefs(p, f, "causal", pats=pats),
-                                            export.beliefs(p, f, "exact", pats=pats))
-paths.derived("app", f"{rid}.ref.json").write_text(json.dumps(ref, separators=(",", ":")))
+frames.build(rid)
+comb.build_steady(rid)
+export.export_recording(rid, json.loads((paths.PARAMS / "all.json").read_text()))
 
 flag = None
 for a in sys.argv[4:]:

@@ -434,6 +434,7 @@ class ReplayDump(folder: File, id: String) : Closeable {
     private val tone: OutputStream
     private val accel: OutputStream
     private var first = true
+    private var instancesWritten = 0  // of the finished ones
 
     init {
         folder.mkdirs()
@@ -485,6 +486,30 @@ class ReplayDump(folder: File, id: String) : Closeable {
             put("live_q", nums(f.liveQ.x, f.liveQ.y, f.liveQ.z, f.liveQ.w))
             put("sway_cov", entries(f.swayCov))
             put("tone_spec", picks(f.toneSpec, 150, 300, 475, 700))
+            fun ticks(x: (Frame.Tick) -> Float) = nums(DoubleArray(10) { x(f.ticks[it]).toDouble() })
+            put("ticks", buildJsonObject {
+                put("open_p1", ticks { it.openP1 }); put("open_p2", ticks { it.openP2 })
+                put("close_p1", ticks { it.closeP1 }); put("close_p2", ticks { it.closeP2 }); put("close_fund", ticks { it.closeFund })
+                put("rumble_db", ticks { it.rumbleDb }); put("vib_db", ticks { it.vibDb })
+                put("sway_db_live", ticks { it.swayDb }); put("gyro_rms", ticks { it.gyroRms })
+            })
+            // the stop instances that may have changed: those finished since the last line, and the one going on
+            val stops = engine.stopTimeline
+            put("instances", buildJsonArray {
+                for (e in stops.finished.drop(instancesWritten) + listOfNotNull(stops.current)) add(buildJsonObject {
+                    put("id", e.instance.id); put("station", e.isStation); put("visible", e.isVisible)
+                    put("start", e.instance.start); put("end", e.instance.end?.let(::JsonPrimitive) ?: JsonNull)
+                    put("events", buildJsonArray {
+                        e.instance.events.forEach { add(buildJsonArray { add(JsonPrimitive(it.kind.raw)); add(JsonPrimitive(it.t)) }) }
+                    })
+                })
+            })
+            instancesWritten = stops.finished.size
+            b.standing?.let { s ->
+                put("standing", buildJsonObject {
+                    put("id", s.instance.id); put("station", s.station?.let(::JsonPrimitive) ?: JsonNull); put("p", s.confidence)
+                })
+            }
             // the settled belief (all measurements of its second) is for an earlier second
             // than the rest of the line; so are the accelerometer spectrum and the tracker's belief
             engine.lastSettled?.let { s ->

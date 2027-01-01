@@ -171,9 +171,11 @@ class AlongLive private constructor(
     private var ring = emptyList<Vec2>()
 
     // gravity (g), its variance along and across the track ((m/s^2)^2), and the horizontal basis about it
-    private var gHat = Vec3()
+    var gHat = Vec3()  // the zero's estimate, in the gyro frame, g
+        private set
     private var pinned = false
-    private var P = 0.0
+    var P = 0.0
+        private set
     private var pLat = 0.0
     private var e1 = Vec3()
     private var e2 = Vec3()

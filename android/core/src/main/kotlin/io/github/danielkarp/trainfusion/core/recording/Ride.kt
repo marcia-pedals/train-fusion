@@ -2,6 +2,7 @@ package io.github.danielkarp.trainfusion.core.recording
 
 import io.github.danielkarp.trainfusion.core.inference.Belief
 import io.github.danielkarp.trainfusion.core.inference.Model
+import io.github.danielkarp.trainfusion.core.inference.StopInstance
 import io.github.danielkarp.trainfusion.core.inference.Track
 import io.github.danielkarp.trainfusion.core.inference.roundHalfAway
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -77,6 +78,8 @@ data class Ride(
         val doorsOpened: Double? = null,  // unix seconds, NTP-corrected
         val doorsClosed: Double? = null,
         val scheduledDeparture: Double? = null,  // unix seconds: when the trip was scheduled to leave its station
+        /** The stop as it unfolded, in unix seconds (not shared; null for stops from before it was saved). */
+        val instance: StopInstance? = null,
     )
 
     /** Seconds since `startedUnixS`, every `stepS`: speed in m/s, position along the line in m (null where unknown). */
@@ -268,6 +271,7 @@ data class Ride(
                         doorsOpened = s.num("doors_opened_uptime_s")?.let(unix),
                         doorsClosed = s.num("doors_closed_uptime_s")?.let(unix),
                         scheduledDeparture = s.num("scheduled_departure_unix_s"),
+                        instance = (s["instance"] as? JsonObject)?.let(StopInstance::from)?.shifted(offset),
                     )
                 }
                 trajectory = (inferred["trajectory"] as? JsonObject)?.let { Trajectory.from(it) { t -> t.num("started_uptime_s")?.let(unix) } }

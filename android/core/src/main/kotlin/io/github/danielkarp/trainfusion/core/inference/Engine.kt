@@ -184,6 +184,13 @@ class InferenceEngine(
     private var stopCkpt: StopCkpt? = null
     private var pendingRewind: PendingRewind? = null
 
+    // The stops at 10 Hz (StopEvents.kt), and what this model believed a second ago, which is
+    // all of it that they may use
+    private class SecondAgo(val context: StopEventFilter.Context, val speed: Double, val served: Double, val liveOK: Boolean)
+    private val stopEvents = StopEventFilter(model)
+    val stopTimeline = StopTimeline(model)
+    private var secondAgo = SecondAgo(StopEventFilter.Context(), 0.0, 0.0, false)
+
     companion object {
         private const val EVIDENCE_SPAN = 5
         private const val REANCHOR_OPEN = 1
@@ -361,6 +368,8 @@ class InferenceEngine(
         if (openArmed && pOpen > 0.5) { openArmed = false; openEdges.add(tWall) } else if (pOpen < 0.1) openArmed = true
         if (closeArmed && pClose > 0.5) { closeArmed = false; closeEdges.add(tWall) } else if (pClose < 0.1) closeArmed = true
 
+        followStop(frame, now, b, pfSum)
+
         b.phoneState = prepared.phoneState
         b.accelInUse = pendingSteps.lastOrNull()?.known ?: false
         b.accelReading = if (b.accelInUse) reading else null
@@ -374,7 +383,8 @@ class InferenceEngine(
         }
         b.pReal = pfSum.pReal
         b.place = pfSum.place
-        b.stopLog = stopLog(pfSum.pathNames)
+        b.stopLog = stopLog(pfSum.pathNames, tWall)
+        b.standing = standing(b)
         b.track = Track(
             1.0, trackPos?.asList(),
             pfSum.pathDirection?.let { model.track.stationM(southbound = it == 0) } ?: emptyList(),
@@ -402,6 +412,48 @@ class InferenceEngine(
         )
         b.wheel = lastWheel
         return b
+    }
+
+    /**
+     * Take the second's ten ticks into the stop events and instances, and tell those where the
+     * train is. now: the filter after this second; b: its belief.
+     */
+    private fun followStop(frame: Frame, now: Filter, b: Belief, where: OnlinePF.Summary) {
+        var c = secondAgo.context
+        // gravity and the heading as the step out of the second before left them
+        val k = now.tracker
+        if (k != null && secondAgo.liveOK) c = c.copy(gravity = k.gHat, gravityVar = k.P, forward = if (k.locked) k.uFrame else null)
+        for (tick in frame.ticks) {
+            val tail = stopEvents.step(tick, c)
+            stopTimeline.step(stopEvents.tick, tail, secondAgo.speed, secondAgo.served)
+        }
+        val known = pf.active && (where.sSd ?: Double.POSITIVE_INFINITY) < 200
+        stopTimeline.locate(where.served, if (known) where.near else null, where.nearest)
+
+        val q = model.stop_events.constants
+        var fast = 0.0
+        var chimeFast = 0.0
+        var stopped = 0.0
+        for (s in 0 until n) {
+            if (model.v[s] >= q.V_FAST) fast += now.alpha[s]
+            if (model.v[s] >= q.V_CHIME_FAST) chimeFast += now.alpha[s]
+            if (s < nSt) stopped += now.alpha[s]
+        }
+        val next = StopEventFilter.Context(pFast = fast, pChimeFast = chimeFast, pStopped = stopped,
+            rumbleOffset = if (now.seenDoor) now.rumble?.delta else null)
+        secondAgo = SecondAgo(next, b.speedMean, where.served, frame.liveOK)
+    }
+
+    /** The stop the train is standing at or has just left, named as the stop log has it if it is in there yet. */
+    private fun standing(b: Belief): Belief.Standing? {
+        val s = stopTimeline.shown((b.second + 1).toDouble()) ?: return null
+        val i = b.stopLog.indexOfLast { it.instance?.id == s.instance.id }
+        val station = b.stopLog.getOrNull(i)?.station
+        val place = b.place
+        if (station != null && place != null && place.last == station) {
+            return Belief.Standing(s.instance, station, place.confidence, i + 1)
+        }
+        return Belief.Standing(s.instance, s.place?.station, s.place?.p ?: 0.0, if (i >= 0) i + 1 else b.stopLog.size + 1)
     }
 
     private fun frameAttitude(t: Int): Quat? {
@@ -1146,13 +1198,19 @@ class InferenceEngine(
         return Belief.Trip.Named(trip.name) to trip.stops.indices.map { Belief.Scheduled(stations[trip.stops[it]], trip.departures[it]) }
     }
 
-    private fun stopLog(pathNames: List<String?>): List<Belief.Stop> {
+    private fun stopLog(pathNames: List<String?>, second: Int): List<Belief.Stop> {
+        val instances = stopTimeline.finished + listOfNotNull(stopTimeline.current).filter { it.isVisible }
         return stopTimes.indices.map { k ->
             val lo = stopStood[k] - 5
             val hi = if (k + 1 < stopTimes.size) stopStood[k + 1] - 5 else Int.MAX_VALUE
             val opened = openEdges.firstOrNull { it in lo until hi }
             val closed = closeEdges.firstOrNull { it in (opened ?: lo) until hi }
-            Belief.Stop(stopTimes[k], stopStood[k], opened, closed, if (k < pathNames.size) pathNames[k] else null, stopLeft[k])
+            val station = if (k < pathNames.size) pathNames[k] else null
+            // the instance at a station that it has most in common with
+            fun shared(i: StopInstance) = min(i.end ?: Double.POSITIVE_INFINITY, min(hi, second + 1).toDouble()) - max(i.start, lo.toDouble())
+            val instance = instances.filter { (it.isStation || station != null) && shared(it.instance) > 0 }
+                .maxByOrNull { shared(it.instance) }?.instance
+            Belief.Stop(stopTimes[k], stopStood[k], opened, closed, station, stopLeft[k], instance)
         }
     }
 

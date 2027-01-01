@@ -11,6 +11,27 @@ import kotlin.math.sqrt
  * recomputed here from the live streams. Second n covers recording time [n, n+1).
  */
 class Frame(val second: Int) {
+    /**
+     * A tenth of a second of measurements (features/frames10hz.py), for the stop events. Each
+     * depends only on samples up to its end.
+     */
+    class Tick {
+        // the strongest and second strongest partial of each chime, and the close chime's
+        // fundamental: dB over the spectrum around it, at their highest in the tick
+        var openP1 = 0f
+        var openP2 = 0f
+        var closeP1 = 0f
+        var closeP2 = 0f
+        var closeFund = 0f
+        var rumbleDb = 0f
+        var vibDb = 0f
+        var swayDb = 0f  // 0.5-1.5 Hz acceleration, dB of (m/s^2)^2
+        var gyroRms = 0f  // log10 rad/s, over the last 0.5 s
+        var acc = Vec3()  // mean specific force in the gyro frame, g
+    }
+
+    val ticks = List(10) { Tick() }
+
     var openChime = 0f
     var closeChime = 0f  // fraction of the second each chime is present
     var toneSpec = FloatArray(0)  // audio line spectrum, dB over the local floor
@@ -68,7 +89,9 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
     private var fed48 = 0L  // 48 kHz samples received so far (including padding)
     private val rumble = SOSFilter(d.rumble_sos)
     private val rumbleSum = ArrayList<Double>()  // per second, sum of filtered^2
+    private val rumbleTicks = ArrayList<Double>()  // the same per 0.1 s
     private var rumbleCount = 0  // 16 kHz samples filtered so far
+    private val hops = HashMap<Int, ChimeHop>()  // the chimes' spectrum frames that a later second may need again
     private val chimeSpec = SegmentSpectrum(d.chime.window, d.chime.nwin, d.fs.toFloat())
     private val toneSpec = SegmentSpectrum(d.tone.window, d.tone.nfft, d.fs.toFloat())
     private val chimeDb = FloatArray(d.chime.nwin / 2 + 1)
@@ -98,6 +121,9 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
     private var firstMag: Float? = null
     private val vib = SOSFilter(d.vib_sos)
     private val vibSum = ArrayList<Double>()
+    private val vibFromFirst = SOSFilter(d.vib_sos)  // filtered from the first reading on rather than from 0
+    private val vibTicks = ArrayList<Double>()  // that per 0.1 s
+    private var recentGyro = emptyList<Vec3>()  // the last 0.5 s, low-passed
     private val accelSpec = SegmentSpectrum(d.accel.window, d.accel.nfft, 100f)
     private val accDb = FloatArray(d.accel.bins)
     private val accMed = FloatArray(d.accel.bins)
@@ -178,6 +204,9 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
             val sec = rumbleCount / fs
             if (sec >= rumbleSum.size) rumbleSum.add(0.0)
             rumbleSum[sec] = rumbleSum[sec] + y * y
+            val tick = rumbleCount / (fs / 10)
+            if (tick >= rumbleTicks.size) rumbleTicks.add(0.0)
+            rumbleTicks[tick] = rumbleTicks[tick] + y * y
             rumbleCount += 1
         }
     }
@@ -194,6 +223,9 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
             val y = vib.step(m)
             if (k / 100 >= vibSum.size) vibSum.add(0.0)
             vibSum[k / 100] = vibSum[k / 100] + y * y
+            val yTick = vibFromFirst.step(m - firstMag!!)
+            if (k / 10 >= vibTicks.size) vibTicks.add(0.0)
+            vibTicks[k / 10] = vibTicks[k / 10] + yTick * yTick
         }
     }
 
@@ -237,6 +269,11 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
         tone(n, f)
         f.rumbleDb = (10 * log10(rumbleSum[n] / fs + 1e-16)).toFloat()
         f.vibDb = (10 * log10(vibSum[n] / 100 + 1e-16)).toFloat()
+        for (i in 0 until 10) {
+            f.ticks[i].rumbleDb = (10 * log10(rumbleTicks[10 * n + i] / (fs / 10) + 1e-16)).toFloat()
+            f.ticks[i].vibDb = (10 * log10(vibTicks[10 * n + i] / 10 + 1e-16)).toFloat()
+        }
+        val swayTicks = DoubleArray(10)
 
         // the gyro frame (features/frames.py, gyro_frame): each accelerometer sample turned
         // back by the rotation integrated up to it
@@ -256,6 +293,8 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
             if (k == 100 * n + 50) f.liveQ = single(frameQ)
             val acc = frameQ.rotate(a)
             liveSum += acc
+            val tick = (k - 100 * n) / 10
+            f.ticks[tick].acc += acc / 10.0
             val rate: Vec3
             if (deviceMotion) {
                 val r = rot[k]
@@ -268,6 +307,7 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
             // the carbody's sway (features/frames.py, sway_cov)
             val shake = filtered(sway, acc - (firstAcc ?: acc.also { firstAcc = it })) * gravity
             f.swayCov.addOuter(shake, shake)
+            swayTicks[tick] += shake.lengthSquared
             val ang = rate / 100.0
             val th = ang.length
             val half = if (th > 1e-12) sin(th / 2) / th else 0.5
@@ -283,7 +323,13 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
         // doesn't (features/frames.py, gyro_ac_rms)
         val raw = List(100) { gyro[100 * n + it] }
         val start = firstGyro ?: raw[0].also { firstGyro = it }
-        f.gyroRms = (0.5 * log10(variance(raw.map { filtered(gyroLow, it - start) }) + 1e-12)).toFloat()
+        val low = raw.map { filtered(gyroLow, it - start) }
+        f.gyroRms = (0.5 * log10(variance(low) + 1e-12)).toFloat()
+        for (i in 0 until 10) {
+            recentGyro = (recentGyro + low.subList(10 * i, 10 * i + 10)).takeLast(50)
+            f.ticks[i].gyroRms = (0.5 * log10(variance(recentGyro) + 1e-12)).toFloat()
+            f.ticks[i].swayDb = (10 * log10(maxOf(swayTicks[i] / 10, 1e-12))).toFloat()
+        }
         if (deviceMotion) {
             // from the next second on: after two quiet seconds running the bias moves towards
             // what this second shows, a little at most, and not at all if that is a jump;
@@ -412,23 +458,48 @@ class FeatureExtractor(model: Model, val deviceMotion: Boolean = true) {
         var total = 0
         if (hi >= lo) {
             for (i in lo..hi) {
-                val s = i * c.hop - a16Base
-                chimeSpec.db(a16.data, s, chimeDb)
+                val h = hop(i)
                 total += 1
-                for ((which, partials) in listOf(c.open, c.close).withIndex()) {
-                    var present = 0
-                    for (p in partials) if (prominence(p) > c.db) present += 1
-                    if (present < c.min_partials) continue
-                    // not the door-open chime: a tone an octave below, whose even harmonics land on its partials
-                    if (which == 0 && c.open_veto.isNotEmpty() && c.open_veto.all { prominence(it) > c.db }) continue
-                    // not the door-close chime: a horn, which has its partials but not its fundamental
-                    if (which == 1 && prominence(c.close_fundamental) <= c.fundamental_db) continue
-                    on[which] += 1
-                }
+                if (h.open.count { it > c.db } >= c.min_partials) on[0] += 1
+                // not the door-close chime: a horn, which has its partials but not its fundamental
+                if (h.close.count { it > c.db } >= c.min_partials && h.closeFund > c.fundamental_db) on[1] += 1
             }
         }
+        // the ticks: the frames that end in each (by the last sample: none from after it)
+        for (i in 0 until 10) {
+            val end = fs / 10 * (10 * n + i)
+            val first = maxOf(0, (end - c.nwin + c.hop - 1) / c.hop)
+            val last = (end + fs / 10 - c.nwin - 1) / c.hop
+            if (end + fs / 10 <= c.nwin || first > last) continue
+            val t = f.ticks[i]
+            t.openP1 = Float.NEGATIVE_INFINITY; t.openP2 = Float.NEGATIVE_INFINITY
+            t.closeP1 = Float.NEGATIVE_INFINITY; t.closeP2 = Float.NEGATIVE_INFINITY; t.closeFund = Float.NEGATIVE_INFINITY
+            for (k in first..last) {
+                val h = hop(k)
+                val o = h.open.sortedDescending()
+                val cl = h.close.sortedDescending()
+                t.openP1 = maxOf(t.openP1, o[0]); t.openP2 = maxOf(t.openP2, o[1])
+                t.closeP1 = maxOf(t.closeP1, cl[0]); t.closeP2 = maxOf(t.closeP2, cl[1]); t.closeFund = maxOf(t.closeFund, h.closeFund)
+            }
+        }
+        val done = (fs * (n + 1) - c.nwin) / c.hop  // the next second's start after this
+        hops.keys.removeAll { it < done }
         f.openChime = on[0].toFloat() / maxOf(total, 1)
         f.closeChime = on[1].toFloat() / maxOf(total, 1)
+    }
+
+    /** How far each of the chimes' partials stands out in one frame of their spectrum, dB. */
+    private class ChimeHop(
+        val open: List<Float>,  // all 0 if it is no door-open chime: a tone an octave below, whose even harmonics land on its partials
+        val close: List<Float>,
+        val closeFund: Float,
+    )
+
+    private fun hop(i: Int): ChimeHop = hops.getOrPut(i) {
+        val c = d.chime
+        chimeSpec.db(a16.data, i * c.hop - a16Base, chimeDb)
+        val vetoed = c.open_veto.isNotEmpty() && c.open_veto.all { prominence(it) > c.db }
+        ChimeHop(c.open.map { if (vetoed) 0f else prominence(it) }, c.close.map(::prominence), prominence(c.close_fundamental))
     }
 
     /** dB of the strongest bin at a partial over the median of the bins to either side. */
