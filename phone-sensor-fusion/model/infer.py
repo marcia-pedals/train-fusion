@@ -973,7 +973,8 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
 
     D = len(dv_u)
     live = along.LiveTrace(np.ones((T, D)), np.zeros((T, 2)), np.zeros(T, bool),
-                           np.zeros((T, 2)), np.full((T, 3), np.nan))
+                           np.zeros((T, 2)), np.full((T, 3), np.nan),
+                           np.full((T, 3), np.nan), np.full(T, along.ZERO_START_SD ** 2))
     yaw_cross_filt = np.full(T, np.nan)
     is_stop_live = np.zeros(T, bool)
     u_nem_live = np.full((T, 3), np.nan)
@@ -1005,6 +1006,8 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
             elif not use_ar_rumble:
                 log_b_live[s_now], b[s_now] = lb_n, b_n
         if cal_obj is not None:
+            live.g_frame[st, 0], live.g_frame[st, 1], live.g_frame[st, 2] = cal_obj._gx, cal_obj._gy, cal_obj._gz
+            live.p_g[st] = cal_obj.P
             if cal_obj._has_lu:
                 live.u[st, 0], live.u[st, 1] = cal_obj._lu0, cal_obj._lu1
                 live.u_frame[st, 0], live.u_frame[st, 1], live.u_frame[st, 2] = (
@@ -1661,11 +1664,12 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
         still_off = (along.still_hold_mask(
             is_stop_off, alpha[:, :states.N_STOPPED].sum(axis=1), v_f, sd_f, C3_a_off, phone, turning_1s,
         ) if "sway_cov_frame" in f else None)
-        a_smooth, sd_smooth, u3_off, lat_a = along.smooth_along(
+        a_smooth, sd_smooth, u3_off, lat_a, g_off, b_res_off = along.smooth_along(
             acc_off, turning_1s, turning, turn_off, is_stop_off, u3_off,
             v_f, sd_f, p_mov_s,
             still_hold=still_off,
             sign_threshold=0.0,
+            return_bias=True,
         )
         used_smooth = np.ones(T, bool)
         used_smooth[-1] = False
@@ -1677,8 +1681,11 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
         factors_smooth = None
         u3_off = np.full((T, 3), np.nan)
         lat_a = np.full(T, np.nan)
+        g_off = np.full((T, 3), np.nan)
+        b_res_off = np.zeros(T)
 
-    al_obj = along.Along(a=a_smooth, sd=sd_smooth, used=used_smooth, u_frame=u3_off)
+    al_obj = along.Along(a=a_smooth, sd=sd_smooth, used=used_smooth, u_frame=u3_off,
+                         g_frame=g_off, b_res=b_res_off)
 
     rumble_offset = None
     log_b_smooth, ar_smooth_arg = log_b_base, None

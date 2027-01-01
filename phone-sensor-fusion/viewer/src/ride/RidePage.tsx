@@ -16,7 +16,10 @@ import {drawLine, drawStrip, makeTiles} from "./draw";
 import {
   BLUES, BLUES_DARK, DIVERGING, DIVERGING_DARK, MAGMA, clampView, clock, cssVar, tOf, ticks, xOf, zoomView,
 } from "./timeline";
-import {GROUPS, PRESETS, useTracks, type GroupKey, type RideTiles, type Track} from "./tracks";
+import {
+  GROUPS, PRESETS, useTracks,
+  type GroupKey, type RideTiles, type StopEventFreq, type StopEventLag, type Track,
+} from "./tracks";
 import type {Ride, RideMeta, View} from "./types";
 
 const GUTTER = 168;  // px: the track names and their values at the cursor
@@ -65,6 +68,8 @@ export default function RidePage({id}: {id: string}) {
 
 const OFF_KEY = "psf-ride-tracks-off";
 const COMB_LABEL_KEY = "psf-ride-comb-label";
+const SE_FREQ_KEY = "psf-ride-se-freq";
+const SE_LAG_KEY = "psf-ride-se-lag";
 
 /** The tracks switched off: from the address if it says, else as last time. */
 function initialOff(): Set<string> {
@@ -105,6 +110,14 @@ function RideView({ride}: {ride: Ride}) {
   // the labelled speed over the line-spectrum tracks; remembered
   const [combLabel, setCombLabel] = useState(() => localStorage.getItem(COMB_LABEL_KEY) !== "0");
   useEffect(() => localStorage.setItem(COMB_LABEL_KEY, combLabel ? "1" : "0"), [combLabel]);
+  const [seFreq, setSeFreq] = useState<StopEventFreq>(() =>
+    localStorage.getItem(SE_FREQ_KEY) === "1hz" ? "1hz" : "10hz");
+  useEffect(() => localStorage.setItem(SE_FREQ_KEY, seFreq), [seFreq]);
+  const [seLag, setSeLag] = useState<StopEventLag>(() => {
+    const raw = localStorage.getItem(SE_LAG_KEY);
+    return raw === "filt" || raw === "lag1s" || raw === "lag2s" || raw === "lag3s" || raw === "smooth" ? raw : "smooth";
+  });
+  useEffect(() => localStorage.setItem(SE_LAG_KEY, seLag), [seLag]);
   const [expandedPatterns, setExpandedPatterns] = useState<Set<string>>(() => new Set());
   const togglePattern = useCallback((key: string) => {
     setExpandedPatterns((prev) => {
@@ -140,7 +153,10 @@ function RideView({ride}: {ride: Ride}) {
   }), [ride, meta, T, dark]);
   const tiles = useMemo((): RideTiles => ({spec: specTiles, accel: accelTiles, ...beliefTiles}), [specTiles, accelTiles, beliefTiles]);
 
-  const allTracks = useTracks(ride, tiles, combLabel, setCombLabel, expandedPatterns, togglePattern);
+  const allTracks = useTracks(
+    ride, tiles, combLabel, setCombLabel, expandedPatterns, togglePattern,
+    {freq: seFreq, setFreq: setSeFreq, lag: seLag, setLag: setSeLag},
+  );
   const tracks = allTracks.filter((t) => !off.has(t.key));
   const axis = useAxis(meta, view, hide, cursor, hover);
 
@@ -343,7 +359,7 @@ function RideView({ride}: {ride: Ride}) {
             <div className={prev && prev.group !== t.group ? "track new-group" : "track"} key={t.key}>
               <div className={t.height < 30 ? "gutter compact" : "gutter"}>
                 <span className="name">{t.name}</span>
-                {t.value && at != null && <span className="value">{t.value(at)}</span>}
+                {t.value && at != null && <span className="value">{t.value(at, atT!)}</span>}
                 {legend && <span className="legend-in">{t.legend}</span>}
               </div>
               {t.overlay ? (

@@ -1,5 +1,5 @@
 // Drawing the ride page's tracks on a canvas, for a view of recording time.
-import type {DoorEvent, LabelHold, LabelStop, View} from "./types";
+import type {DetectedStopEvent, DetectedStopEventKind, DoorEvent, LabelHold, LabelStop, View} from "./types";
 import {cssVar, xOf} from "./timeline";
 
 type Ctx = CanvasRenderingContext2D;
@@ -158,6 +158,78 @@ export function drawWheelAndHoldEvents(ctx: Ctx, w: number, h: number, v: View, 
   for (const hd of holds) {
     vline(hd.t_start, wheelColor, [], 1.35);
     vline(hd.t_end, wheelColor, [4, 3], 1.35);
+  }
+  ctx.restore();
+}
+
+/** Detected stop events (wheel stop/start, open/close chime start/end) matching the Labels
+ *  track's colour and dash conventions, plus a subtle bottom bar from t_est to t_detect for
+ *  causal methods. */
+export function drawDetectedStopEvents(ctx: Ctx, w: number, h: number, v: View, events: DetectedStopEvent[]) {
+  ctx.save();
+  const wheelColor = cssVar("--accent");
+  // Shade detected stop intervals between wheel_stop and the next wheel_start
+  ctx.fillStyle = wheelColor + "1a";
+  let stopStart: number | null = null;
+  for (const e of events) {
+    if (e.k === "wheel_stop" && stopStart == null) {
+      stopStart = e.t;
+    } else if (e.k === "wheel_start" && stopStart != null) {
+      if (e.t >= v.t0 && stopStart <= v.t1) {
+        const x0 = Math.max(xOf(stopStart, v, w), 0);
+        const x1 = Math.min(xOf(e.t, v, w), w);
+        ctx.fillRect(x0, 0, Math.max(x1 - x0, 1), h);
+      }
+      stopStart = null;
+    }
+  }
+  if (stopStart != null && stopStart <= v.t1) {
+    const x0 = Math.max(xOf(stopStart, v, w), 0);
+    ctx.fillRect(x0, 0, Math.max(w - x0, 1), h);
+  }
+
+  const styleOf = (k: DetectedStopEventKind): [string, number[], number] => {
+    if (k === "wheel_stop") return [wheelColor, [], 1.5];
+    if (k === "wheel_start") return [wheelColor, [4, 3], 1.5];
+    if (k === "open_start") return [DOOR_OPEN, [], 1.35];
+    if (k === "open_end") return [DOOR_OPEN, [4, 3], 1.35];
+    if (k === "close_start") return [DOOR_CLOSE, [], 1.35];
+    return [DOOR_CLOSE, [4, 3], 1.35];
+  };
+
+  for (const e of events) {
+    const tMax = Math.max(e.t, e.td);
+    if (tMax < v.t0 || e.t > v.t1) continue;
+    const [color, dash, width] = styleOf(e.k);
+    if (e.t >= v.t0 && e.t <= v.t1) {
+      const x = Math.round(xOf(e.t, v, w)) + 0.5;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.setLineDash(dash);
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h);
+      ctx.stroke();
+    }
+    // Subtle bottom latency indicator from t_est to t_detect when causal detection lags t_est
+    if (e.td > e.t + 0.05) {
+      const x0 = Math.max(xOf(e.t, v, w), 0);
+      const x1 = Math.min(xOf(e.td, v, w), w);
+      if (x1 > x0 + 1) {
+        ctx.setLineDash([]);
+        ctx.fillStyle = color + "55";
+        ctx.fillRect(x0, h - 4, x1 - x0, 4);
+        if (e.td <= v.t1) {
+          const xd = Math.round(xOf(e.td, v, w)) + 0.5;
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.moveTo(xd, h - 6);
+          ctx.lineTo(xd, h);
+          ctx.stroke();
+        }
+      }
+    }
   }
   ctx.restore();
 }

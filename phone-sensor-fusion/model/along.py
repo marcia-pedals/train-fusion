@@ -98,6 +98,8 @@ class Along:
     sd: np.ndarray  # [T] its sd
     used: np.ndarray  # [T] bool: whether the model may use it
     u_frame: np.ndarray  # [T, 3] unit heading vector in the gyro frame (nan when not used)
+    g_frame: np.ndarray | None = None  # [T, 3] smoothed gravity vector in the gyro frame (g)
+    b_res: np.ndarray | None = None  # [T] smoothed residual along-track drift (m/s^2)
 
 
 @dataclass
@@ -107,6 +109,8 @@ class LiveTrace:
     known: np.ndarray  # [T] bool
     y: np.ndarray  # [T, 2] the reading of step t on that basis, m/s^2 (about the zero believed)
     u_frame: np.ndarray = None  # [T, 3] unit heading vector in the live gyro frame (nan when not known)
+    g_frame: np.ndarray | None = None  # [T, 3] causal gravity estimate in the live gyro frame (g)
+    p_g: np.ndarray | None = None  # [T] causal along-track gravity variance (m/s^2)^2
 
 
 def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -984,8 +988,9 @@ def smooth_along(acc: np.ndarray, turning_1s: np.ndarray, turning: np.ndarray,
                  v: np.ndarray, v_sd: np.ndarray, p_mov: np.ndarray,
                  ok: np.ndarray | None = None, *,
                  still_hold: np.ndarray | None = None,
-                 sign_threshold: float = 0.0
-                 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+                 sign_threshold: float = 0.0,
+                 return_bias: bool = False
+                 ):
     """One-pass gravity + residual-drift + lateral-zero smoother shared by causal stop-time
     prefix re-projection (`M = t1` steps on frames `0..t1`) and full-ride hindsight (`M = T`).
 
@@ -1061,4 +1066,6 @@ def smooth_along(acc: np.ndarray, turning_1s: np.ndarray, turning: np.ndarray,
     lat_raw = ((acc_mid - g_step) * G * c3).sum(axis=1)
     r_lat = np.where(calm_step | hold_step, 0.03 ** 2, 0.25 ** 2 + (ZERO_SD_PER_RAD_S * turning) ** 2)
     lat_a = lat_raw - smooth_walk(lat_raw, r_lat, q_res)
+    if return_bias:
+        return a_sm, sd_sm, u3_out, lat_a, g_step, b_res
     return a_sm, sd_sm, u3_out, lat_a

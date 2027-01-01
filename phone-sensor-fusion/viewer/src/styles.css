@@ -165,6 +165,12 @@ tfoot td.label { text-transform: uppercase; font-size: 10px; letter-spacing: .06
 .legend-in { display: flex; flex-direction: column; gap: 1px; font-size: 11px; color: var(--muted); margin-top: 3px; }
 .below { padding: 3px 8px 4px; border-top: 1px solid var(--line); }
 .legend-row { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 11px; color: var(--muted); }
+.stop-events-below { display: flex; flex-direction: column; gap: 4px; }
+.stop-events-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.stop-events-bar .se-label { font-size: 10px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
+.stop-events-bar .segmented { height: 22px; }
+.stop-events-bar .segmented button { font-size: 11px; padding: 0 7px; text-transform: none; }
+.stop-events-bar .segmented button:disabled { opacity: .35; cursor: default; }
 
 .track { display: grid; grid-template-columns: 168px 1fr; border-bottom: 1px solid var(--line); }
 .track .gutter {

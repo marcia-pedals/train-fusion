@@ -26,6 +26,16 @@ export interface LabelHold {
   leg: string;
 }
 
+export type DetectedStopEventKind =
+  | "wheel_stop" | "open_start" | "open_end"
+  | "close_start" | "close_end" | "wheel_start";
+
+export interface DetectedStopEvent {
+  k: DetectedStopEventKind;
+  t: number;   // estimated event timestamp (s)
+  td: number;  // causal detection timestamp (s; == t for smooth)
+}
+
 /** A level the model expects to follow speed (model/emissions.py _level_ll): mean at each
  *  speed knot (knots[0] = 0 is standing), sd, and the weight its log-likelihood gets. */
 export interface LevelCurve {
@@ -58,6 +68,9 @@ export interface RideMeta {
   stops: LabelStop[];
   holds?: LabelHold[];  // verified non-station holds (holds.csv); absent in older runs
   events: DoorEvent[];
+  // cross-validated detected stop events keyed by method ("1hz_filt", "1hz_smooth",
+  // "10hz_filt", "10hz_lag1s", "10hz_lag2s", "10hz_lag3s", "10hz_smooth"); absent in older runs
+  stop_events?: Record<string, DetectedStopEvent[]>;
   series: {
     v_smooth: (number | null)[]; v_smooth_sd: (number | null)[];
     v_filt: (number | null)[]; v_filt_sd: (number | null)[];

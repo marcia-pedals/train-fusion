@@ -51,10 +51,10 @@ import polars as pl
 
 from common import parallel, paths
 from common.recording import Recording
-from features import comb, frames
+from features import comb, frames, frames10hz
 from labels import load as label_load
 from labels.frames import FrameLabels, frame_labels
-from model import comb_view, dynamics_view, emissions, evaluate, fit, infer, patterns, pf, ride_view, schemas
+from model import comb_view, dynamics_view, emissions, evaluate, fit, infer, patterns, pf, ride_view, schemas, stop_events
 
 DEFAULT_FOLDS = 10
 
@@ -200,10 +200,10 @@ def _load_params(path: Path) -> dict:
 
 
 def run_ride(test: str, param_path: Path, n_train: int, run: Path, ablate: bool,
-             ride_patterns: tuple[patterns.StopPattern, ...] | None = None) -> tuple[list, list, list[str]]:
+             ride_patterns: tuple[patterns.StopPattern, ...] | None = None) -> tuple[list, list, list[str], infer.Result | None]:
     """Infer and evaluate `test` using the model in `param_path`, writing its files.
     Loads only `test`'s features and labels (no full-dataset worker init). Returns its leg
-    rows, ride rows and lines to print."""
+    rows, ride rows, lines to print, and slim 1 Hz Result for 10 Hz stop-event inference."""
     p = _load_params(param_path)
     f = frames.load(test, check=False, exclude=("tone_spec", "accel_spec"))
     comb.preload_steady(f, test)
@@ -211,10 +211,12 @@ def run_ride(test: str, param_path: Path, n_train: int, run: Path, ablate: bool,
     stops = label_load.stops(test)
     out = [f"\n## test {test} ({label_load.describe(test)})   (trained on {n_train} others)"]
     leg_rows, ride_rows = [], []
+    slim_res = None
     for name, use in variants(ablate).items():
         res = infer.infer(p, f, use, localise=True, patterns=ride_patterns)
         if name == "all measurements":
             save_result(test, "cv", res)
+            slim_res = stop_events.slim_1hz(res)
         key = {"ride": test, "variant": name}
         legs = evaluate.legs(res, lab, stops, key)
         trace = {}
@@ -224,7 +226,7 @@ def run_ride(test: str, param_path: Path, n_train: int, run: Path, ablate: bool,
         leg_rows += legs
         ride_rows.append(r)
         out.append(evaluate.summary_line(r))
-    return leg_rows, ride_rows, out
+    return leg_rows, ride_rows, out, slim_res
 
 
 def run_rides(ids: list[str], params_by_ride: dict[str, tuple[Path, int]], run: Path, ablate: bool, jobs: int,
@@ -271,6 +273,7 @@ def main():
         print(f"leaving out {len(waiting)} recording(s) not labelled yet: {', '.join(waiting)}")
     frames.build_all(ids, args.features, args.jobs)
     comb.build_steady_all(ids, args.features, args.jobs)
+    frames10hz.build_all(ids, args.features, args.jobs)
     L = {rid: frame_labels(rid) for rid in ids}
 
     if args.final:
@@ -309,10 +312,16 @@ def main():
     del F, F_list, L, L_list, pre_comb  # workers load only the single test ride they are running
 
     leg_rows, ride_rows = [], []
-    for legs, rides, lines in run_rides(ids, params_by_ride, run, args.ablate, jobs, pats_by_ride):
+    res1_by_rid: dict[str, infer.Result] = {}
+    for rid, (legs, rides, lines, slim_res) in zip(ids, run_rides(ids, params_by_ride, run, args.ablate, jobs, pats_by_ride)):
         leg_rows += legs
         ride_rows += rides
+        if slim_res is not None:
+            res1_by_rid[rid] = slim_res
         print("\n".join(lines), flush=True)
+    if len(res1_by_rid) == len(ids):
+        print(f"\n10 Hz stop-event CV: fitting {n_folds} fold(s), inferring {len(ids)} rides ({jobs} at a time)", flush=True)
+        stop_events.run_cv_for_run(ids, folds, res1_by_rid, run=run, jobs=jobs, by_phone=True)
     for table, rows in ((schemas.legs, leg_rows), (schemas.rides, ride_rows)):
         df = pl.DataFrame(rows, schema=table.polars_schema(), strict=False)
         table.write(df, schemas.path(table, run))
