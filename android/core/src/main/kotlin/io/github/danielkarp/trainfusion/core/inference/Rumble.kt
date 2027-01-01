@@ -49,27 +49,36 @@ class RumbleLive private constructor(
     val phi: Double get() = q.ar_phi ?: 0.0
     val usesAR: Boolean get() = phi > 0
 
-    private val offsetVar: Double get() = q.sd * q.sd / max(recent.size, 1)
+    val offsetVar: Double get() = q.sd * q.sd / max(recent.size, 1)
+
+    /** Per state, the log-likelihood of reading `x` at a given `offset` and `offsetVar`. */
+    fun emit(x: Double, offset: Double, offsetVar: Double): DoubleArray? {
+        if (!x.isFinite()) return null
+        val sd = sqrt(q.sd * q.sd + offsetVar)
+        return DoubleArray(q.mu.size) {
+            val z = (x - offset - q.mu[it]) / sd
+            q.weight * ln((1 - outlier) * exp(-0.5 * z * z) + outlier * floor)
+        }
+    }
 
     /** Per state, the log-likelihood of reading `x` (null before locking on). */
     fun emit(x: Double): DoubleArray? {
         val delta = delta ?: return null
-        if (!x.isFinite()) return null
-        val sd = sqrt(q.sd * q.sd + offsetVar)
-        return DoubleArray(q.mu.size) {
-            val z = (x - delta - q.mu[it]) / sd
-            q.weight * ln((1 - outlier) * exp(-0.5 * z * z) + outlier * floor)
-        }
+        return emit(x, delta, offsetVar)
     }
 
     /** The AR(1) innovation of the step from reading `prev` to `cur`, and its sd (null before locking on). */
     class Obs(val y: Double, val sd: Double)
 
-    fun arObs(prev: Double, cur: Double): Obs? {
-        val delta = delta ?: return null
+    fun arObs(prev: Double, cur: Double, offset: Double, offsetVar: Double): Obs? {
         if (phi <= 0 || !prev.isFinite() || !cur.isFinite()) return null
         val sd = sqrt(q.ar_sd!! * q.ar_sd + (1 - phi) * (1 - phi) * offsetVar)
-        return Obs((cur - delta) - phi * (prev - delta), sd)
+        return Obs((cur - offset) - phi * (prev - offset), sd)
+    }
+
+    fun arObs(prev: Double, cur: Double): Obs? {
+        val delta = delta ?: return null
+        return arObs(prev, cur, delta, offsetVar)
     }
 
     /** The weight of an AR(1) observation on a transition whose expected innovation is `dmu` (mu[to] - phi mu[from]). */

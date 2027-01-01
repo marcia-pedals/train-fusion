@@ -40,6 +40,7 @@ class Model(
     val level: Map<String, Level?>,
     val level_outlier: Double,
     val level_floor: Double,
+    val power_gates: PowerGates,
     val rumble_live: Map<String, Double>,  // model/emissions.py's RUMBLE_LIVE_*
     val accel: Accel,
     val along: Map<String, Double>,  // model/along.py's constants
@@ -50,6 +51,7 @@ class Model(
     val track: Track,
     val stations: Map<String, Double>,  // the station layer's constants, and the rule for its stops
     val patterns: Map<String, Double>,  // model/patterns.py's: turning a schedule into stop patterns
+    val pf: PF,  // model/pf.py's 1 Hz Rao-Blackwellized particle filter constants
 ) {
     @Serializable class Chime(val log_in: DoubleArray, val log_out: DoubleArray)
 
@@ -73,6 +75,35 @@ class Model(
     )
 
     @Serializable class Accel(val outlier: Double, val sd_outlier: Double)
+
+    @Serializable
+    class PowerGates(
+        val wheel_vib_db: DoubleArray,
+        val wheel_sway_db: DoubleArray,
+        val tone_rumble_db: DoubleArray,
+    )
+
+    @Serializable
+    class PF(
+        val N_TOTAL: Double, val K_INIT: Double, val K_MAX_CLUSTER: Double,
+        val CLUSTER_PRUNE_NATS: Double, val ONLINE_CHILD_PRUNE_NATS: Double,
+        val ESS_RATIO: Double, val PF_P_SKIP_KNOWN: Double,
+        val DELTA_MAX_M: Double, val DELTA_RESAMPLE_JITTER_M: Double, val DELTA_HANDLED_WALK_SD_M: Double,
+        val POS_STEP_NOISE_M: Double, val SCALE_SD: Double, val SCALE_TAU_S: Double, val VSD_POS_FACTOR: Double,
+        val MIN_LEG_M: Double, val PASS_MARGIN_M: Double, val SPOT_SNAP_SD_M: Double,
+        val STOP_CORE_WEIGHT: Double, val STOP_CORE_MIN_SD_M: Double, val STOP_CORE_REL_SD: Double,
+        val STOP_TAIL_MIN_B_M: Double, val STOP_TAIL_REL_B: Double,
+        val P_CHIME_OFF_STATION: Double, val P_UNEXPLAINED_STOP: Double, val P_UNSERVED_STOP: Double,
+        val SILENT_STOP_MIN_S: Double, val SILENT_STOP_TOL_M: Double, val P_SILENT_STOP: Double,
+        val TERMINUS_OVERSHOOT_M: Double, val REWIND_DELAY_S: Double,
+        val YAW_SPREAD_SCALE: Double, val YAW_SD: Double, val YAW_CROSS_SD: Double,
+        val YAW_OUTLIER: Double, val YAW_OUTLIER_SD: Double,
+        val YAW_WEIGHT: Double, val YAW_CROSS_WEIGHT: Double,
+        val YAW_FEEDBACK_MIN_CURV: Double, val MIN_YAW_CROSS_V: Double,
+        val MIN_MAG_ACCURACY: Double, val HEADING_SD: Double, val HEADING_P_BAD: Double,
+        val HEADING_VS_ANY: Double, val HEADING_EMA_MAX_N: Double,
+        val sigma_levels_m: DoubleArray,
+    )
 
     /**
      * The phone's state from each second's log10 gyro RMS: resting below `resting_max`,
@@ -187,7 +218,13 @@ data class Belief(
     var speedP: DoubleArray = DoubleArray(0),  // P(speed = k dv), standing at k = 0 (with nothing moving that slowly)
     var speedStep: Double = 0.25,  // m/s between entries of speedP
     var speedMoving: Double = 0.0,  // m/s, mean speed given moving
-    var levels: List<Level> = emptyList(),  // the vibration (2..10 Hz), the rumble
+    /** Belief over where along the train the phone is, from its north end to its south end (+-trainPositionMaxM m about its middle). */
+    var trainPositionP: DoubleArray = DoubleArray(0),
+    var trainPositionMean: Double? = null, // m towards the front
+    var trainPositionSd: Double? = null,
+    var trainPositionMaxM: Double = 85.0,
+    var trackPositionM: Double? = null,  // m along track (PF s_mean, null before active)
+    var levels: List<Level> = emptyList(),  // Vib, Sway, Rumble
     var tone: Spectrum? = null,
     var wheel: Spectrum? = null,
 ) {

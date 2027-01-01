@@ -887,6 +887,7 @@ class OnlinePF:
         pats: tuple[patmod.StopPattern, ...] | list[patmod.StopPattern] | None = None,
         *,
         use_yaw: bool = True,
+        use_gyro_yaw: bool = True,
         use_heading: bool = True,
         yaw_feedback: bool = True,
         n_total: int = N_TOTAL,
@@ -910,7 +911,7 @@ class OnlinePF:
             scale_sd=scale_sd, track_history=False, seed=seed,
         )
         self.phone_list = phone[:T].tolist()
-        self.yaw_gyro = causal_yaw_rate(f, phone, T) if use_yaw else np.full(T, np.nan, dtype=np.float64)
+        self.yaw_gyro = causal_yaw_rate(f, phone, T) if (use_yaw and use_gyro_yaw) else np.full(T, np.nan, dtype=np.float64)
         self.has_att = use_heading and ("att_q" in f) and ("live_q" in f)
         self.att_q = f["att_q"][:T].astype(np.float64) if self.has_att else None
         self.lq = f["live_q"][:T].astype(np.float64) if self.has_att else None

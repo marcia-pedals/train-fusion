@@ -19,6 +19,14 @@ enum TravelHeading {
         var uFrame: SIMD3<Double>?
     }
 
+    /// Compass heading (degrees true in [0, 360)) for one second, or nil when unavailable.
+    static func compass(_ u: SIMD3<Double>, liveQ: Quat, attitude: Quat?, magAccuracy: Int?, model: Model) -> Double? {
+        guard let attitude, (magAccuracy ?? 0) >= Int(model.pf.MIN_MAG_ACCURACY), u.x.isFinite else { return nil }
+        let world = quatRotate(attitude, quatRotate(quatConj(liveQ), u))
+        let deg = (atan2(-world.y, world.x) * 180 / .pi + model.track.declination).truncatingRemainder(dividingBy: 360)
+        return deg < 0 ? deg + 360 : deg
+    }
+
     /// Degrees true per second of `s` (nan: not known), or nil if there is nothing usable.
     static func measure(_ s: ArraySlice<Second>, model: Model) -> [Double]? {
         let s = Array(s)

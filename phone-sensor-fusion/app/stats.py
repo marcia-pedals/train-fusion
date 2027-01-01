@@ -93,7 +93,7 @@ def rebuild(st: Stats, model: dict) -> tuple[np.ndarray, np.ndarray]:
     dv_index = {d: k for k, d in enumerate(h["dvs"])}
     edge_dv = np.array([dv_index[0.0] if (i < nS and j < nS) else dv_index[V[j] - V[i]] for i, j in zip(fr, to)])
     re_dv = np.array([dv_index[-x] for x in V])
-    pr, chime = model["p_reanchor"], model["open_chime_state"]
+    pr, open_chime, close_chime = model["p_reanchor"], model["open_chime_state"], model["close_chime_state"]
     q = model["level"].get("rumble") or {}
     mu = np.asarray(q.get("mu", np.zeros(n)))
     dmu = mu[to] - q.get("ar_phi", 0.0) * mu[fr]
@@ -119,11 +119,17 @@ def rebuild(st: Stats, model: dict) -> tuple[np.ndarray, np.ndarray]:
     alpha[0] = a / a.sum()
     for t in range(1, T):
         a = np.bincount(to, weights(t) * alpha[t - 1][fr], minlength=n)
-        if st.flags[t] & 0x08:
+        ho = bool(st.flags[t] & 0x08)
+        hc = bool(st.flags[t] & 0x40)
+        if ho or hc:
+            n_t = int(ho) + int(hc)
             f = st.factor[t]
             into = float(alpha[t - 1] @ (f[re_dv] if f is not None else np.ones(n)))
-            a = (1 - pr) * a
-            a[chime] += pr * into
+            a = (1 - n_t * pr) * a
+            if ho:
+                a[open_chime] += pr * into
+            if hc:
+                a[close_chime] += pr * into
         a = a * b_of(t)
         alpha[t] = a / a.sum() if a.sum() > 0 else np.asarray(model["prior"])
     v_filt = alpha @ V
@@ -133,9 +139,13 @@ def rebuild(st: Stats, model: dict) -> tuple[np.ndarray, np.ndarray]:
         if t < T - 1:
             nx = b_of(t + 1) * beta
             beta = np.bincount(fr, weights(t + 1) * nx[to], minlength=n)
-            if st.flags[t + 1] & 0x01:
+            ho = bool(st.flags[t + 1] & 0x01)
+            hc = bool(st.flags[t + 1] & 0x20)
+            if ho or hc:
+                n_t = int(ho) + int(hc)
                 f = st.factor[t + 1]
-                beta = (1 - pr) * beta + pr * nx[chime] * (f[re_dv] if f is not None else 1.0)
+                ys = (nx[open_chime] if ho else 0.0) + (nx[close_chime] if hc else 0.0)
+                beta = (1 - n_t * pr) * beta + pr * ys * (f[re_dv] if f is not None else 1.0)
             beta /= beta.max()
         g = alpha[t] * beta
         v_smooth[t] = (g / g.sum()) @ V

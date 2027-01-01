@@ -25,6 +25,14 @@ object TravelHeading {
         var uFrame: Vec3? = null,
     )
 
+    /** Compass heading (degrees true in [0, 360)) for one second, or null when unavailable. */
+    fun compass(u: Vec3, liveQ: Quat, attitude: Quat?, magAccuracy: Int?, model: Model): Double? {
+        if (attitude == null || (magAccuracy ?: 0) < model.pf.MIN_MAG_ACCURACY.toInt() || !u.x.isFinite()) return null
+        val world = attitude.rotate(liveQ.conjugate.rotate(u))
+        val deg = (atan2(-world.y, world.x) * 180 / PI + model.track.declination) % 360.0
+        return if (deg < 0) deg + 360 else deg
+    }
+
     /** Degrees true per second of `s` (NaN: not known), or null if there is nothing usable. */
     fun measure(s: List<Second>, model: Model): DoubleArray? {
         val L = s.size

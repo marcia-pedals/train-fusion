@@ -418,7 +418,8 @@ def _cov_array(f: dict, key: str, T: int) -> np.ndarray:
 
 
 def infer(p: dict, f: dict, use=emissions.ALL, *, localise: bool = False,
-          patterns=None, pf_seed: int = 0, pf_p_skip_known: float | None = None) -> Result:
+          patterns=None, pf_seed: int = 0, pf_p_skip_known: float | None = None,
+          pf_use_gyro_yaw: bool = True) -> Result:
     phone = phone_state.classify(f)
     T = len(phone)
     parts: dict = {}
@@ -481,6 +482,7 @@ def infer(p: dict, f: dict, use=emissions.ALL, *, localise: bool = False,
             has_wheel, gate_chime, heard, heard_smooth, prior,
             q_rmb, use_rumble, use_ar_rumble, rumble_x, ar_dmu, ar_u_dmu, ar_inv, ar_w, _rumble_inputs,
             localise=localise, patterns=patterns, pf_seed=pf_seed, pf_p_skip_known=pf_p_skip_known,
+            pf_use_gyro_yaw=pf_use_gyro_yaw,
         )
 
     # ---- inference without accelerometer (ablations / minimal sensor sets) ----
@@ -747,7 +749,8 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
                       has_wheel, gate_chime, heard, heard_smooth, prior,
                       q_rmb, use_rumble, use_ar_rumble, rumble_x, ar_dmu, ar_u_dmu, ar_inv, ar_w,
                       rumble_inputs, *, localise: bool = False, patterns=None,
-                      pf_seed: int = 0, pf_p_skip_known: float | None = None) -> Result:
+                      pf_seed: int = 0, pf_p_skip_known: float | None = None,
+                      pf_use_gyro_yaw: bool = True) -> Result:
     dv_u = base["dv_u"]
     dv_rate = dv_u / states.DT
     Aq_csc, Aq_dv_at = base["Aq_csc"], base["Aq_dv_at"]
@@ -1168,7 +1171,8 @@ def _infer_with_accel(f, phone, T, parts, log_b_base, b_base, log_b_prompt, b_pr
         from model import pf as pfmod
 
         pf_skip = pfmod.PF_P_SKIP_KNOWN if pf_p_skip_known is None else pf_p_skip_known
-        pf_filt = pfmod.OnlinePF(f, phone, T, patterns, seed=pf_seed, p_skip_known=pf_skip)
+        pf_filt = pfmod.OnlinePF(f, phone, T, patterns, seed=pf_seed, p_skip_known=pf_skip,
+                                 use_gyro_yaw=pf_use_gyro_yaw)
         has_wheel_eff = has_wheel and bool(parts["wheel"].any())
         W_LAG = WHEEL_LAG if has_wheel_eff else 0
 

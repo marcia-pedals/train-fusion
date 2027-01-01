@@ -7,6 +7,7 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.ln
+import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -104,6 +105,13 @@ class AlongConstants(c: Map<String, Double>) {
     val zeroSdPerRad = c.getValue("ZERO_SD_PER_RAD_S")
     val zeroStartSd = c.getValue("ZERO_START_SD")
     val maxDv = c.getValue("MAX_DV")
+    val maxBrakeDv = c.getValue("MAX_BRAKE_DV")
+    val ringMaxBrakeDv = c.getValue("RING_MAX_BRAKE_DV")
+    val holdAnchorSd = c.getValue("HOLD_ANCHOR_SD")
+    val holdAnchorMinS = c.getValue("HOLD_ANCHOR_MIN_S").toInt()
+    val holdAnchorTrimS = c.getValue("HOLD_ANCHOR_TRIM_S").toInt()
+    val holdSwayMaxDbRest = c.getValue("HOLD_SWAY_MAX_DB_REST")
+    val holdSwayMaxDbHeld = c.getValue("HOLD_SWAY_MAX_DB_HELD")
     val calmTurning = c.getValue("CALM_TURNING")
     val fastV = c.getValue("FAST_V")
     val ringDirs = c.getValue("RING_DIRS").toInt()
@@ -157,7 +165,8 @@ class AlongLive private constructor(
     private val dv: DoubleArray,  // the distinct speed changes of a step, m/s^2
     private val eps: Double, private val outVar: Double,  // share and variance of readings that say nothing
 ) {
-    private var realIdx = IntArray(0)  // the speed changes a train can make (|dv| <= MAX_DV)
+    private var realIdx = IntArray(0)  // the speed changes a train can make (-MAX_BRAKE_DV <= dv <= MAX_DV)
+    private var ringIdx = IntArray(0)  // pre-lock 2-D ring (-RING_MAX_BRAKE_DV <= dv <= MAX_DV)
     private var allIdx = IntArray(0)
     private var ring = emptyList<Vec2>()
 
@@ -214,7 +223,7 @@ class AlongLive private constructor(
 
     fun copy(): AlongLive {
         val o = AlongLive(c, dv, eps, outVar)
-        o.realIdx = realIdx; o.allIdx = allIdx; o.ring = ring
+        o.realIdx = realIdx; o.ringIdx = ringIdx; o.allIdx = allIdx; o.ring = ring
         o.gHat = gHat; o.pinned = pinned; o.P = P; o.pLat = pLat; o.e1 = e1; o.e2 = e2
         o.nem = nem; o.nemW = nemW; o.axis = axis; o.sign = sign; o.early = early
         o.inStop = inStop;
@@ -230,7 +239,8 @@ class AlongLive private constructor(
         /** dv: the distinct speed changes of a step. first: the first second's reading (g, in the gyro frame). */
         operator fun invoke(constants: AlongConstants, outlier: Double, sdOutlier: Double, dv: DoubleArray, first: Vec3): AlongLive {
             val o = AlongLive(constants, dv, outlier, sdOutlier * sdOutlier)
-            o.realIdx = dv.indices.filter { abs(dv[it]) <= constants.maxDv }.toIntArray()
+            o.realIdx = dv.indices.filter { dv[it] >= -constants.maxBrakeDv && dv[it] <= constants.maxDv }.toIntArray()
+            o.ringIdx = dv.indices.filter { dv[it] >= -constants.ringMaxBrakeDv && dv[it] <= constants.maxDv }.toIntArray()
             o.allIdx = IntArray(dv.size) { it }
             o.ring = List(constants.ringDirs) {
                 val a = 2 * PI * it / constants.ringDirs
@@ -506,7 +516,7 @@ class AlongLive private constructor(
         // 7. how likely the reading is under each speed change
         val noise = square(c.accelSd) + square(c.accelSdPerRad * turning)
         val iso = 0.5 * (P + pLat)
-        val use = if (allDv) allIdx else realIdx
+        val use = if (allDv) allIdx else if (locked) realIdx else ringIdx
         val hh = h dot h
         val logs: DoubleArray  // per speed change (known), or per direction and speed change
         if (locked) {
@@ -609,12 +619,18 @@ class AlongLive private constructor(
  * again with the heading and gravity as they are known by now.
  */
 object AlongPrefix {
-    /**
-     * The posterior mean of a random walk (steps of variance q[t], from 0 with variance 1)
-     * given y[t] = it + noise of variance r[t]: Kalman filter, then Rauch-Tung-Striebel.
-     */
-    fun smoothWalk(y: DoubleArray, r: DoubleArray, q: DoubleArray): DoubleArray {
+    /** Total 0.5-1.5 Hz acceleration power in dB of (m/s^2)^2 from `swayCov` (features/frames.py, sway_db). */
+    fun swayDb(cov: Mat3): Double {
+        val tr = max(cov.m[0] + cov.m[4] + cov.m[8], 1e-12)
+        return (10.0 * log10(tr)).toFloat().toDouble()
+    }
+
+    class WalkResult(val mean: DoubleArray, val variance: DoubleArray)
+
+    /** Posterior (mean, variance) of a random walk (Kalman filter + RTS smoother). */
+    fun smoothWalkVar(y: DoubleArray, r: DoubleArray, q: DoubleArray): WalkResult {
         val n = y.size
+        if (n == 0) return WalkResult(DoubleArray(0), DoubleArray(0))
         val m = DoubleArray(n)
         val p = DoubleArray(n)
         val mPred = DoubleArray(n)
@@ -631,8 +647,40 @@ object AlongPrefix {
             p[t] = variance
             variance += q[t]
         }
-        for (t in n - 2 downTo 0) m[t] += p[t] / pPred[t + 1] * (m[t + 1] - mPred[t + 1])
-        return m
+        val ps = p.copyOf()
+        for (t in n - 2 downTo 0) {
+            val c = if (pPred[t + 1] > 0.0) p[t] / pPred[t + 1] else 0.0
+            m[t] += c * (m[t + 1] - mPred[t + 1])
+            ps[t] = max(p[t] + c * c * (ps[t + 1] - pPred[t + 1]), 0.0)
+        }
+        return WalkResult(m, ps)
+    }
+
+    fun smoothWalk(y: DoubleArray, r: DoubleArray, q: DoubleArray): DoubleArray = smoothWalkVar(y, r, q).mean
+
+    /** Verified long calm non-chime stands safe to anchor gravity/drift on (model/along.py, still_hold_mask). */
+    fun stillHoldMask(
+        c: AlongConstants, s: List<AlongSecond>, isStop: BooleanArray,
+        pStopped: DoubleArray, v: DoubleArray, vSd: DoubleArray,
+    ): BooleanArray {
+        val L = s.size
+        val cand = BooleanArray(L) { t ->
+            val maxDb = if (s[t].phone == 0) c.holdSwayMaxDbRest else c.holdSwayMaxDbHeld
+            !isStop[t] && pStopped[t] > 0.9 && v[t] < 0.25 && vSd[t] < 0.5 &&
+                swayDb(s[t].sway) <= maxDb && s[t].phone != 2 && s[t].turning < c.calmTurning && s[t].liveOK
+        }
+        val out = BooleanArray(L)
+        var t = 0
+        while (t < L) {
+            if (!cand[t]) { t += 1; continue }
+            var end = t
+            while (end < L && cand[end]) end += 1
+            if (end - t >= c.holdAnchorMinS) {
+                for (k in (t + c.holdAnchorTrimS) until (end - c.holdAnchorTrimS)) out[k] = true
+            }
+            t = end
+        }
+        return out
     }
 
     /**
@@ -668,7 +716,7 @@ object AlongPrefix {
      * readings and the believed speed changes agree by less than this.
      */
     fun smooth(
-        c: AlongConstants, s: List<AlongSecond>, isStop: BooleanArray, u: List<Vec3>,
+        c: AlongConstants, s: List<AlongSecond>, isStop: BooleanArray, stillHold: BooleanArray, u: List<Vec3>,
         v: DoubleArray, vSd: DoubleArray, pMoving: DoubleArray, flipBelow: Double,
     ): Smoothed {
         val L = s.size
@@ -678,15 +726,17 @@ object AlongPrefix {
         val turning = DoubleArray(M) { max(s[it].turning, s[it + 1].turning) }
         val turn = DoubleArray(M) { turnBetween(s[it].liveQ, s[it + 1].liveQ) }
 
-        // gravity: a random walk pinned at the stops
+        // gravity: a random walk pinned at the stops (and verified non-chime holds)
         val rG = DoubleArray(L) { t ->
-            if (few) {
+            var r = if (few) {
                 if (isStop[t] && s[t].liveOK) square(0.07 / c.g) + square(c.zeroSdPerRad * s[t].turning / c.g) else 1e6
             } else {
                 if (calmStop[t]) square(0.03 / c.g) + square(0.2 * s[t].turning / c.g) else 1e6
             }
+            if (stillHold[t]) r = min(r, square(c.holdAnchorSd / c.g) + square(0.2 * s[t].turning / c.g))
+            r
         }
-        val qG = DoubleArray(L) { square(c.zeroWalk / c.g) + square(c.zeroWalkPerRad * (if (it < M) turn[it] else 0.0) / c.g) }
+        val qG = DoubleArray(L) { square(c.zeroWalk / c.g) }
         val g = List(3) { k -> smoothWalk(DoubleArray(L) { s[it].acc[k] }, rG, qG) }
         val h = List(M) { ((s[it].acc + s[it + 1].acc) * 0.5 - Vec3(g[0][it], g[1][it], g[2][it])) * c.g }
 
@@ -708,17 +758,20 @@ object AlongPrefix {
         val sure = BooleanArray(M) { usable[it] && pMoving[it] > 0.85 && pMoving[it + 1] > 0.85 && vSd[it] < 2 && vSd[it + 1] < 2 }
         val q = DoubleArray(M) { square(c.zeroWalk) + square(c.zeroWalkPerRad * turn[it]) }
         val loose = DoubleArray(M) { square(0.25) + square(c.zeroSdPerRad * turning[it]) }
-        val rest = smoothWalk(
-            DoubleArray(M) { if (!calmStop[it] && sure[it]) a[it] - dv[it] else 0.0 },
-            DoubleArray(M) { if (calmStop[it]) square(0.03) else if (sure[it]) loose[it] else 1e6 }, q,
+        val restRes = smoothWalkVar(
+            DoubleArray(M) { if (!(calmStop[it] || stillHold[it]) && sure[it]) a[it] - dv[it] else 0.0 },
+            DoubleArray(M) { if (calmStop[it]) square(0.03) else if (stillHold[it]) square(c.holdAnchorSd) else if (sure[it]) loose[it] else 1e6 }, q,
         )
+        val rest = restRes.mean
+        val pRes = restRes.variance
         val side = DoubleArray(M) {
             val up = Vec3(g[0][it], g[1][it], g[2][it])
             h[it] dot ((up / max(up.length, 1e-9)) cross signed[it])
         }
-        val sideRest = smoothWalk(side, DoubleArray(M) { if (calmStop[it]) square(0.03) else loose[it] }, q)
+        val sideRest = smoothWalk(side, DoubleArray(M) { if (calmStop[it] || stillHold[it]) square(0.03) else loose[it] }, q)
         return Smoothed(
-            DoubleArray(M) { a[it] - rest[it] }, DoubleArray(M) { hypot(c.accelSd, c.accelSdPerRad * turning[it]) },
+            DoubleArray(M) { a[it] - rest[it] },
+            DoubleArray(M) { sqrt(square(c.accelSd) + square(c.accelSdPerRad * turning[it]) + pRes[it]) },
             signed, DoubleArray(M) { side[it] - sideRest[it] },
         )
     }

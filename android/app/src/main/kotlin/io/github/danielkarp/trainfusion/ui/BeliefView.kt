@@ -184,8 +184,8 @@ fun BeliefView(
                 SensorsCard(b, dial, raw, onRawSpectra ?: { ownRaw = it })
             }
             BeliefTab.BELIEF -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatesChart(b)
-                SpeedChart(b, units)
+                StateSpeedChart(b, units)
+                TrainPositionChart(b)
                 LocaliserCard(b)
                 PatternsCard(b)
             }
@@ -251,14 +251,19 @@ private fun StatusCard(belief: Belief, waiting: String?, units: Units) {
         mode == 4 -> Look("Doors closing", Icons.Filled.DoorFront, Palette.orange)
         else -> Look("Train stopped", Icons.Filled.Tram, Palette.teal)
     }
-    // what the train is doing with its speed, the most likely of braking, coasting and
-    // accelerating, as an arrow
+    // what the train is doing with its speed, the most likely of braking (including emergency
+    // braking), coasting and accelerating, as an arrow
     val p = belief.regimeP
-    val regime = if (p.size != 3) null else listOf(
-        Look("Braking", Icons.Filled.SouthEast, Palette.red) to p[0],
-        Look("Coasting", Icons.Filled.East, Palette.blue) to p[1],
-        Look("Accelerating", Icons.Filled.NorthEast, Palette.green) to p[2],
-    ).let { options -> options[DoubleArray(options.size) { options[it].second }.argmax()].first }
+    val regime = if (p.size < 3) null else {
+        val ebrake = if (p.size > 3) p[3] else 0.0
+        val braking = p[0] + ebrake
+        val brakeName = if (ebrake > p[0]) "Emergency braking" else "Braking"
+        listOf(
+            Look(brakeName, Icons.Filled.SouthEast, Palette.red) to braking,
+            Look("Coasting", Icons.Filled.East, Palette.blue) to p[1],
+            Look("Accelerating", Icons.Filled.NorthEast, Palette.green) to p[2],
+        ).let { options -> options[DoubleArray(options.size) { options[it].second }.argmax()].first }
+    }
     Card {
         // the same height whatever it says, so nothing below jumps
         Row(Modifier.fillMaxWidth().height(32.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -817,7 +822,7 @@ private fun AccelDialView(dial: AccelDial, live: LiveDial?) {
     }
 }
 
-private val DIAL_SIZE = 200.dp
+private val DIAL_SIZE = 184.dp
 private const val DIAL_FULL = 1.5  // m/s^2 at the rim
 
 private class DialColors(val background: Color, val secondary: Color, val blue: Color, val orange: Color, val teal: Color, val primary: Color)
@@ -886,15 +891,15 @@ private fun DrawScope.drawDial(belief: DoubleArray, on: AccelDial.Screen, readin
 
 /**
  * What the sensors measure: the acceleration dial (once its tracker runs), and beside it the
- * accelerometer's vibration level and the audio's rumble, each in a card; then the two line
- * spectra the combs read: the motor tone's (audio) and the wheel lines' (accelerometer), raw
- * or as the combs read them (`raw`, a switch).
+ * vibration, sway, and rumble levels in a card; then the two line spectra the combs read: the
+ * motor tone's (audio) and the wheel lines' (accelerometer), raw or as the combs read them
+ * (`raw`, a switch).
  */
 @Composable
 private fun SensorsCard(belief: Belief, live: LiveDial?, raw: Boolean, onRaw: (Boolean) -> Unit) {
     val shape = RoundedCornerShape(14.dp)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // three cards in a row: the dial, the accelerometer's level, the audio's rumble
+        // two cards in a row: the dial, and the vibration / sway / rumble levels
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.background(Palette.card, shape).padding(8.dp), contentAlignment = Alignment.Center) {
                 val dial = belief.accelDial
@@ -906,9 +911,7 @@ private fun SensorsCard(belief: Belief, live: LiveDial?, raw: Boolean, onRaw: (B
                     }
                 }
             }
-            for (levels in listOf(belief.levels.filter { it.name != "Rumble" }, belief.levels.filter { it.name == "Rumble" })) {
-                LevelBars(levels, Modifier.weight(1f).fillMaxHeight().background(Palette.card, shape).padding(vertical = 10.dp, horizontal = 6.dp))
-            }
+            LevelBars(belief.levels, Modifier.weight(1f).fillMaxHeight().background(Palette.card, shape).padding(vertical = 10.dp, horizontal = 8.dp))
         }
         // the spectra as the combs read them, or before the steady lines were taken out
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -923,8 +926,8 @@ private fun SensorsCard(belief: Belief, live: LiveDial?, raw: Boolean, onRaw: (B
     }
 }
 
-/** The Belief tab's cards say nothing until a leg has been run: at the first stop all they have is the prior (any station, the timetable's patterns). */
-private fun waitingForLeg(belief: Belief) = belief.stops < 2
+/** The Belief tab's localiser cards wait until the first stop starts the particle filter. */
+private fun waitingForLeg(belief: Belief) = belief.stops < 1
 
 private class ProbabilityRow(val id: String, val name: String, val p: Double, val bold: Boolean)
 
@@ -955,7 +958,7 @@ private fun ProbabilityTable(title: String, waiting: Boolean, rows: List<Probabi
                 Text("Probability", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Palette.secondary)
             }
             if (waiting) {
-                Text("Waiting for at least 1 leg", fontSize = 15.sp, color = Palette.secondary)
+                Text("Waiting for the first stop…", fontSize = 15.sp, color = Palette.secondary)
             } else {
                 for (r in rows) key(r.id) {
                     Row(Modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -975,7 +978,7 @@ private fun ProbabilityTable(title: String, waiting: Boolean, rows: List<Probabi
  * row, their probabilities added. Northbound first; within a direction, routes in
  * alphabetical order, then Unknown (the all-stations fallback, for a train the timetable
  * doesn't have). A row the most likely one beats by [StopPattern.RULED_OUT] to 1 or more is
- * probably not it, and is not in bold.
+ * probably not it, and is not in bold; one that would read 0.0 % is left out.
  */
 @Composable
 private fun PatternsCard(belief: Belief) {
@@ -987,7 +990,7 @@ private fun PatternsCard(belief: Belief) {
         if (i >= 0) out[i].p += pat.p else out.add(PatternRow(id, name, pat.isUnknown, !pat.southbound, pat.p))
     }
     val collator = java.text.Collator.getInstance()
-    val rows = out.sortedWith { a, b ->
+    val rows = out.filter { it.p >= 0.0005 }.sortedWith { a, b ->
         when {
             a.northbound != b.northbound -> if (a.northbound) -1 else 1
             a.unknown != b.unknown -> if (!a.unknown) -1 else 1

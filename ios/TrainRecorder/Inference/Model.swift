@@ -20,6 +20,31 @@ struct Model: Decodable {
         let ar_phi: Double?; let ar_sd: Double?; let ar_weight: Double?
     }
     struct Accel: Decodable { let outlier: Double; let sd_outlier: Double }
+    struct PowerGates: Decodable {
+        let wheel_vib_db: [Double]
+        let wheel_sway_db: [Double]
+        let tone_rumble_db: [Double]
+    }
+    struct PF: Decodable {
+        let N_TOTAL: Double; let K_INIT: Double; let K_MAX_CLUSTER: Double
+        let CLUSTER_PRUNE_NATS: Double; let ONLINE_CHILD_PRUNE_NATS: Double
+        let ESS_RATIO: Double; let PF_P_SKIP_KNOWN: Double
+        let DELTA_MAX_M: Double; let DELTA_RESAMPLE_JITTER_M: Double; let DELTA_HANDLED_WALK_SD_M: Double
+        let POS_STEP_NOISE_M: Double; let SCALE_SD: Double; let SCALE_TAU_S: Double; let VSD_POS_FACTOR: Double
+        let MIN_LEG_M: Double; let PASS_MARGIN_M: Double; let SPOT_SNAP_SD_M: Double
+        let STOP_CORE_WEIGHT: Double; let STOP_CORE_MIN_SD_M: Double; let STOP_CORE_REL_SD: Double
+        let STOP_TAIL_MIN_B_M: Double; let STOP_TAIL_REL_B: Double
+        let P_CHIME_OFF_STATION: Double; let P_UNEXPLAINED_STOP: Double; let P_UNSERVED_STOP: Double
+        let SILENT_STOP_MIN_S: Double; let SILENT_STOP_TOL_M: Double; let P_SILENT_STOP: Double
+        let TERMINUS_OVERSHOOT_M: Double; let REWIND_DELAY_S: Double
+        let YAW_SPREAD_SCALE: Double; let YAW_SD: Double; let YAW_CROSS_SD: Double
+        let YAW_OUTLIER: Double; let YAW_OUTLIER_SD: Double
+        let YAW_WEIGHT: Double; let YAW_CROSS_WEIGHT: Double
+        let YAW_FEEDBACK_MIN_CURV: Double; let MIN_YAW_CROSS_V: Double
+        let MIN_MAG_ACCURACY: Double; let HEADING_SD: Double; let HEADING_P_BAD: Double
+        let HEADING_VS_ANY: Double; let HEADING_EMA_MAX_N: Double
+        let sigma_levels_m: [Double]
+    }
     /// The phone's state from each second's log10 gyro RMS: resting below `resting_max`,
     /// held below `held_max`, else handled (features/phone_state.py).
     struct Phone: Decodable { let resting_max: Double; let held_max: Double }
@@ -87,6 +112,7 @@ struct Model: Decodable {
     let level: [String: Level?]
     let level_outlier: Double
     let level_floor: Double
+    let power_gates: PowerGates
     let rumble_live: [String: Double]  // model/emissions.py's RUMBLE_LIVE_*
     let accel: Accel
     let along: [String: Double]  // model/along.py's constants
@@ -97,6 +123,7 @@ struct Model: Decodable {
     let track: Track
     let stations: [String: Double]  // the station layer's constants, and the rule for its stops
     let patterns: [String: Double]  // model/patterns.py's: turning a schedule into stop patterns
+    let pf: PF  // model/pf.py's 1 Hz Rao-Blackwellized particle filter constants
 
     var n: Int { n_stopped + n_r * n_v }
 
@@ -191,6 +218,14 @@ struct Belief: Sendable {
     var speedP: [Double] = []
     var speedStep = 0.25  // m/s between entries of speedP
     var speedMoving = 0.0  // m/s, mean speed given moving
+    /// Belief over where along the train the phone is, from its north end to its south end
+    /// (+-trainPositionMaxM m about its middle), binned into equal-width cells summing to 1 once
+    /// the particle filter is active.
+    var trainPositionP: [Double] = []
+    var trainPositionMean: Double?  // m towards the front, posterior mean car offset (nil before active)
+    var trainPositionSd: Double?  // m, posterior sd
+    var trainPositionMaxM = 85.0
+    var trackPositionM: Double?  // m along track (PF s_mean, nil before active)
 
     /// A level measurement of the latest second (dB) and the level the belief expects.
     struct Level: Sendable {

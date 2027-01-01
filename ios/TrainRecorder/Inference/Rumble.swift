@@ -31,25 +31,36 @@ struct RumbleLive {
 
     var phi: Double { q.ar_phi ?? 0 }
     var usesAR: Bool { phi > 0 }
+    var offsetVar: Double { q.sd * q.sd / Double(max(recent.count, 1)) }
 
-    private var offsetVar: Double { q.sd * q.sd / Double(max(recent.count, 1)) }
+    /// Per state, the log-likelihood of reading `x` at a given `offset` and `offsetVar`.
+    func emit(_ x: Double, offset: Double, offsetVar: Double) -> [Double]? {
+        guard x.isFinite else { return nil }
+        let sd = (q.sd * q.sd + offsetVar).squareRoot()
+        return q.mu.map { m in
+            let z = (x - offset - m) / sd
+            return q.weight * log((1 - outlier) * exp(-0.5 * z * z) + outlier * floor)
+        }
+    }
 
     /// Per state, the log-likelihood of reading `x` (nil before locking on).
     func emit(_ x: Double) -> [Double]? {
-        guard let delta, x.isFinite else { return nil }
-        let sd = (q.sd * q.sd + offsetVar).squareRoot()
-        return q.mu.map { m in
-            let z = (x - delta - m) / sd
-            return q.weight * log((1 - outlier) * exp(-0.5 * z * z) + outlier * floor)
-        }
+        guard let delta else { return nil }
+        return emit(x, offset: delta, offsetVar: offsetVar)
+    }
+
+    /// The AR(1) innovation of the step from `prev` to `cur` at a given `offset` and `offsetVar`.
+    func arObs(_ prev: Double, _ cur: Double, offset: Double, offsetVar: Double) -> (y: Double, sd: Double)? {
+        guard phi > 0, prev.isFinite, cur.isFinite else { return nil }
+        let sd = (q.ar_sd! * q.ar_sd! + (1 - phi) * (1 - phi) * offsetVar).squareRoot()
+        return ((cur - offset) - phi * (prev - offset), sd)
     }
 
     /// The AR(1) innovation of the step from reading `prev` to `cur`, and its sd (nil
     /// before locking on).
     func arObs(_ prev: Double, _ cur: Double) -> (y: Double, sd: Double)? {
-        guard let delta, phi > 0, prev.isFinite, cur.isFinite else { return nil }
-        let sd = (q.ar_sd! * q.ar_sd! + (1 - phi) * (1 - phi) * offsetVar).squareRoot()
-        return ((cur - delta) - phi * (prev - delta), sd)
+        guard let delta else { return nil }
+        return arObs(prev, cur, offset: delta, offsetVar: offsetVar)
     }
 
     /// The weight of an AR(1) observation on a transition whose expected innovation is
