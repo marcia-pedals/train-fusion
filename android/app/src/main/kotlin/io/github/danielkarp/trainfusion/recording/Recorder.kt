@@ -350,6 +350,7 @@ class Recorder(private val app: TrainFusionApp) {
                             put("doors_opened_uptime_s", stop.opened?.let { JsonPrimitive(startedUptime + it) } ?: JsonNull)
                             put("doors_closed_uptime_s", stop.closed?.let { JsonPrimitive(startedUptime + it) } ?: JsonNull)
                             put("scheduled_departure_unix_s", stop.station?.let { scheduled[it] }?.let(::JsonPrimitive) ?: JsonNull)
+                            put("instance", stop.instance?.shifted(startedUptime)?.meta() ?: JsonNull)
                         })
                     }
                 })

@@ -39,6 +39,11 @@ class OnlinePF(
         val deltaMean: Double?,
         val deltaSd: Double?,
         val deltaHist: DoubleArray, // over the train from its north end to its south end, whichever way it runs
+        // where the train is, among the stations (for the stop widget): P(within STATION_TOL_M of
+        // one it calls at), P(within STATION_CHIME_MAX_M of any), and the likeliest of those
+        val served: Double = 0.0,
+        val near: Double = 0.0,
+        val nearest: StopTimeline.Place? = null,
     )
 
     class Snapshot(
@@ -304,6 +309,10 @@ class OnlinePF(
         val dMax = c.DELTA_MAX_M
         val inv2Max = 1.0 / (2.0 * dMax)
         val wCk = DoubleArray(C * K)
+        val servedTol = model.stop_events.constants.STATION_TOL_M
+        val nearTol = model.stop_events.constants.STATION_CHIME_MAX_M
+        var served = 0.0
+        val nearGrid = DoubleArray(2 * nSt)
 
         for (ci in 0 until C) {
             val d = cloud.seqD[ci]
@@ -314,6 +323,7 @@ class OnlinePF(
             val uStandC = tbl.uStand[d][o]
             val sign = if (d == 0) 1.0 else -1.0
             var uMeanC = 0.0
+            val stands = tbl.uStand[d]
             for (ki in 0 until K) {
                 val idx = ci * K + ki
                 val wRel = exp(cloud.logWRel[idx])
@@ -328,6 +338,13 @@ class OnlinePF(
                 deltaHist[b] += w
                 val pBase = idx * M
                 for (m in 0 until M) pp[m] += w * exp(cloud.logWPat[pBase + m])
+                var at = 0
+                for (o2 in stands.indices) if (abs(stands[o2] - u) < abs(stands[at] - u)) at = o2
+                val off = abs(stands[at] - u)
+                if (off <= nearTol) nearGrid[2 * tbl.stOf[d][at] + d] += w
+                if (off <= servedTol) {
+                    for (m in 0 until M) if (tbl.patServesOrd[m][at]) served += w * exp(cloud.logWPat[pBase + m])
+                }
             }
             distGrid[key] += sp[ci] * max(uMeanC - uStandC, 0.0)
         }
@@ -383,11 +400,14 @@ class OnlinePF(
         val pathNames = bestPath.map { if (it >= 0) model.track.stations[it] else null }
         val pathDir = if (bestPath.any { it >= 0 }) cloud.seqD[bestC] else null
 
+        val nearest = nearGrid.indices.maxByOrNull { nearGrid[it] }?.takeIf { nearGrid[it] > 0 }
+            ?.let { StopTimeline.Place(model.track.stations[it / 2], it % 2 == 0, nearGrid[it]) }
         return Summary(
             topStations, patternP, place, cloud.lastPReal,
             pathNames, pathDir,
             sMean, sqrt(max(sVar, 0.0)),
             dMean, sqrt(max(dVar, 0.0)), deltaHist,
+            served, nearGrid.sum(), nearest,
         )
     }
 

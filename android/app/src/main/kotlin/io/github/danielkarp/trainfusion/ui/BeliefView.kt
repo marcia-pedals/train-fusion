@@ -1,9 +1,5 @@
 package io.github.danielkarp.trainfusion.ui
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,7 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,7 +50,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -171,10 +165,10 @@ fun BeliefView(
         }
         when (tab) {
             BeliefTab.TRIP -> {
-                PlaceCard(b, units)
-                HorizontalDivider(color = Palette.separator, thickness = 0.5.dp)
                 // the belief's schedule, or the trip override's
                 val overridden = remember(tripOverride, start) { tripOverride?.let { scheduled(context, it, start) ?: emptyList() } }
+                PlaceCard(b, units, start, overridden ?: b.schedule)
+                HorizontalDivider(color = Palette.separator, thickness = 0.5.dp)
                 StopsCard(
                     b.stopLog, b.place?.confidence ?: 0.0, b.second, b.trip, overridden ?: b.schedule, start, Modifier.weight(1f),
                     tripOverride = tripOverride, onSetTrip = onSetTrip, editingTrip = editingTrip,
@@ -277,22 +271,15 @@ private fun StatusCard(belief: Belief, waiting: String?, units: Units) {
 }
 
 /**
- * How the position card draws the line: on the way between two stations (which includes
- * pulling in: the train at the leg's far end until the stop is counted); or standing at a
- * station, shown between the one before and the one after.
+ * What the position card shows on the way between two stations (which includes pulling in): the
+ * stops at the ends of the line, as labelled, and where the train is between them.
  */
-private enum class PlacePhase { BETWEEN, STATION }
-
-/** What the position card shows: the stops at the ends of the line, as labelled, and where the train is between them. */
-private data class Line(
-    val previous: End? = null,  // the stop before `last`, shown when standing at `last`
+private class Line(
     val last: End,
     val next: End?,  // null at the end of the line
     val progress: Double,  // 0 at `last` ... 1 at `next`
-    val phase: PlacePhase = PlacePhase.BETWEEN,
 ) {
-    data class End(
-        val id: String,  // what it is, for animating a change of phase
+    class End(
         val name: String,
         val distance: String? = null,  // from `last`, to `next`
     )
@@ -307,45 +294,27 @@ private fun counted(b: Belief, u: Units): Line {
     val n = max(b.stops, 1)
     val metres = if (b.stops > 0) b.distanceSinceStop else 0.0
     return Line(
-        last = Line.End("stop $n", "Stop $n", u.distance(metres)),
-        next = Line.End("stop ${n + 1}", "Stop ${n + 1}", "? ${u.distanceName}"),
+        last = Line.End("Stop $n", u.distance(metres)),
+        next = Line.End("Stop ${n + 1}", "? ${u.distanceName}"),
         progress = 1 - 2.0.pow(-metres / 2000),
     )
-}
-
-/** The station of the real stop before the last one, if it can stand on the line next to the others. */
-private fun previous(b: Belief, p: Belief.Place): String? {
-    val real = b.stopLog.mapNotNull { it.station }
-    if (real.size < 2 || real.last() != p.last) return null
-    val name = real[real.size - 2]
-    return if (name != p.last && name != p.next) name else null
-}
-
-private fun phase(b: Belief, p: Belief.Place): PlacePhase {
-    if (previous(b, p) == null || b.modeP.isEmpty()) return PlacePhase.BETWEEN
-    // Only once the latest stop has been counted (the train has stood for 5 s or so) and
-    // taken to be at this station: until then `p` is still the leg being finished.
-    if (b.stopLog.lastOrNull()?.station != p.last || b.distanceSinceStop >= 50) return PlacePhase.BETWEEN
-    // standing, and after that until the train is clearly moving
-    return if (b.modeP[0] < 0.8) PlacePhase.STATION else PlacePhase.BETWEEN
 }
 
 private fun line(b: Belief, u: Units): Line {
     val p = b.place
     if (p == null || p.confidence <= 0.6) return counted(b, u)
     val mark = if (p.confidence > 0.9) "" else "?"
-    fun end(station: String, metres: Double? = null) = Line.End(station, stationShortName(station) + mark, metres?.let(u::distance))
+    fun end(station: String, metres: Double? = null) = Line.End(stationShortName(station) + mark, metres?.let(u::distance))
     return Line(
-        previous = previous(b, p)?.let { end(it) },
         last = end(p.last, p.metresFromLast),
         next = p.next?.let { end(it, p.metresToNext ?: 0.0) },
         progress = if (p.next == null) 0.0 else p.progress,
-        phase = phase(b, p),
     )
 }
 
 /**
- * Where the train is: the stop it last stood at, the next one, and how far along it has got.
+ * Where the train is: while it stands at a station and for 10 s after, that stop as it unfolds
+ * ([StopWidget]); else the stop it last stood at, the next one, and how far along it has got.
  * How it names them depends on how sure the model is of the station:
  *  - not fairly sure (or no door chime heard yet): stops are only counted, "Stop n" →
  *    "Stop n+1", with the distance since stop n and none to the next;
@@ -353,69 +322,40 @@ private fun line(b: Belief, u: Units): Line {
  *  - confident: station names as they are.
  */
 @Composable
-private fun PlaceCard(belief: Belief, units: Units) {
-    TripSection { StationBar(line(belief, units), (belief.modeP.firstOrNull() ?: 0.0) > 0.5) }
+private fun PlaceCard(belief: Belief, units: Units, start: Long?, schedule: List<Belief.Scheduled>) {
+    TripSection {
+        val s = belief.standing
+        if (s == null) {
+            StationBar(line(belief, units), (belief.modeP.firstOrNull() ?: 0.0) > 0.5)
+        } else {
+            val station = if (s.confidence > 0.6) s.station else null
+            val due = station?.let { name -> schedule.firstOrNull { it.station == name }?.time }
+            StopWidget(
+                station?.let { stationShortName(it) + if (s.confidence > 0.9) "" else "?" } ?: "Stop ${s.number}",
+                s.instance, now = belief.second + 1.0, scheduled = sinceStart(due, start),
+            )
+        }
+    }
 }
 
-private val NAME_HEIGHT = 20.dp
-private val DISTANCE_HEIGHT = 18.dp
+/** A Unix time (s) in seconds into a recording that started at `start` (ms). */
+private fun sinceStart(unix: Double?, start: Long?): Double? = if (unix == null || start == null) null else unix - start / 1000.0
 
-/**
- * The line with its stops and the train. Stops are placed along it by a number: 0 the left
- * end, 1 the right end, outside that off the card. The two phases differ only in those
- * numbers, so a change of phase slides the stops to their new places (and nothing else is
- * animated: the train's own progress, or a jump to another station, is not).
- */
+internal val NAME_HEIGHT = 20.dp
+internal val DISTANCE_HEIGHT = 18.dp
+
+/** The line with its two stops and the train. */
 @Composable
 private fun StationBar(line: Line, moving: Boolean) {
-    data class Node(val id: String, val name: String, val x: Float, val distance: String? = null)
-    val phase = line.phase
-    val nodes = buildList {
-        when (phase) {
-            PlacePhase.BETWEEN -> {
-                line.previous?.let { add(Node(it.id, it.name, -1f)) }
-                add(Node(line.last.id, line.last.name, 0f, line.last.distance))
-                line.next?.let { add(Node(it.id, it.name, 1f, it.distance)) }
-            }
-            PlacePhase.STATION -> {
-                line.previous?.let { add(Node(it.id, it.name, 0f)) }
-                add(Node(line.last.id, line.last.name, 0.5f))
-                line.next?.let { add(Node(it.id, it.name, 1f)) }
-            }
-        }
-    }
-    val trainTarget = when (phase) {
-        PlacePhase.BETWEEN -> line.progress.toFloat()
-        PlacePhase.STATION -> 0.5f
-    }
-    // animate only what a change of phase moves
-    val lastPhase = remember { mutableStateOf(phase) }
-    val phaseChanged = lastPhase.value != phase
-    SideEffect { lastPhase.value = phase }
-
-    @Composable
-    fun animated(target: Float): Float {
-        val a = remember { Animatable(target) }
-        LaunchedEffect(target) {
-            if (phaseChanged) a.animateTo(target, tween(700, easing = FastOutSlowInEasing)) else a.snapTo(target)
-        }
-        return a.value
-    }
-
-    val trainX = animated(trainTarget)
-    val xs = HashMap<String, Float>()
-    for (node in nodes) key(node.id) { xs[node.id] = animated(node.x) }
-    fun visible(x: Float) = x >= -0.01f && x <= 1.01f
+    val trainX = line.progress.toFloat()
     val blue = Palette.blue
     val gray2 = Palette.gray2
     val gray4 = Palette.gray4
     val bg = Palette.background
-    val teal = Palette.teal
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         // the names above the line, the distances to them under it
-        Labels(nodes.map { LabelNode(it.id, xs[it.id] ?: it.x, it.x) }, phase, NAME_HEIGHT) { i, side, align ->
-            FitText(nodes[i].name, if (side) 13.sp else 15.sp, Modifier.fillMaxWidth(), weight = if (side) null else FontWeight.SemiBold,
-                color = if (side) Palette.secondary else LocalContentColor.current, textAlign = align, minScale = 0.6f)
+        Labels(line, NAME_HEIGHT) { end, align ->
+            FitText(end.name, 15.sp, Modifier.fillMaxWidth(), weight = FontWeight.SemiBold, textAlign = align, minScale = 0.6f)
         }
         BoxWithConstraints(Modifier.fillMaxWidth().height(28.dp)) {
             val w = maxWidth - 28.dp
@@ -424,30 +364,26 @@ private fun StationBar(line: Line, moving: Boolean) {
                 val inset = 14.dp.toPx()
                 drawRoundRect(gray4, Offset(inset, y - 3.dp.toPx()), Size(size.width - 2 * inset, 6.dp.toPx()), CornerRadius(3.dp.toPx()))
                 drawRoundRect(blue, Offset(inset, y - 3.dp.toPx()), Size(max(w.toPx() * trainX, 0f), 6.dp.toPx()), CornerRadius(3.dp.toPx()))
-                for (node in nodes) {
-                    val x = xs[node.id] ?: node.x
-                    if (!visible(x)) continue
-                    val cx = 14.dp.toPx() + w.toPx() * x
-                    if (x <= trainX + 0.001f) {
-                        drawCircle(blue, 6.dp.toPx(), Offset(cx, y))
+                for (x in if (line.next == null) listOf(0f) else listOf(0f, 1f)) {
+                    val at = Offset(inset + w.toPx() * x, y)
+                    if (x <= trainX) {
+                        drawCircle(blue, 6.dp.toPx(), at)
                     } else {
-                        drawCircle(bg, 6.dp.toPx(), Offset(cx, y))
-                        drawCircle(gray2, 4.5.dp.toPx(), Offset(cx, y), style = Stroke(3.dp.toPx()))
+                        drawCircle(bg, 6.dp.toPx(), at)
+                        drawCircle(gray2, 4.5.dp.toPx(), at, style = Stroke(3.dp.toPx()))
                     }
                 }
             }
-            Box(Modifier.offset(x = w * trainX).size(28.dp).background(if (moving) blue else teal, CircleShape), contentAlignment = Alignment.Center) {
+            Box(Modifier.offset(x = w * trainX).size(28.dp).background(if (moving) blue else Palette.teal, CircleShape), contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.Tram, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
             }
         }
         Box {
-            Labels(nodes.map { LabelNode(it.id, xs[it.id] ?: it.x, it.x) }, phase, DISTANCE_HEIGHT) { i, _, align ->
-                val d = nodes[i].distance
-                val shown by animateFloatAsState(if (d != null) 1f else 0f, tween(300), label = "distance")
-                if (d != null) Text(d, fontSize = 13.sp, style = Mono, color = Palette.secondary, maxLines = 1, textAlign = align,
-                    modifier = Modifier.fillMaxWidth().alpha(shown))
+            Labels(line, DISTANCE_HEIGHT) { end, align ->
+                if (end.distance != null) Text(end.distance, fontSize = 13.sp, style = Mono, color = Palette.secondary, maxLines = 1, textAlign = align,
+                    modifier = Modifier.fillMaxWidth())
             }
-            if (line.next == null && phase == PlacePhase.BETWEEN) {
+            if (line.next == null) {
                 Text("end of the line", fontSize = 15.sp, color = Palette.secondary, textAlign = TextAlign.End, maxLines = 1,
                     modifier = Modifier.fillMaxWidth())
             }
@@ -455,32 +391,12 @@ private fun StationBar(line: Line, moving: Boolean) {
     }
 }
 
-private class LabelNode(val id: String, val x: Float, val target: Float)
-
-/**
- * A row of labels, one for each stop on the line, each over (or under) its place: left-aligned
- * at 0, centred at 0.5, right-aligned at 1; a stop off the card laid out at the edge and then
- * pushed out. Each gets its own share of the width, so labels never overlap.
- */
+/** A row of labels, one for each end of the line, each with half the width. */
 @Composable
-private fun Labels(nodes: List<LabelNode>, phase: PlacePhase, height: androidx.compose.ui.unit.Dp,
-                   label: @Composable (Int, Boolean, TextAlign) -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth().height(height)) {
-        val total = maxWidth
-        nodes.forEachIndexed { i, node ->
-            key(node.id) {
-                val edge = node.x.coerceIn(0f, 1f)
-                val targetEdge = node.target.coerceIn(0f, 1f)
-                val side = phase == PlacePhase.STATION && node.target != 0.5f
-                // when standing at a station a little more for it than for its neighbours
-                val share = if (phase == PlacePhase.STATION) (if (node.target == 0.5f) 0.4f else 0.3f) else 0.5f
-                val labelWidth = total * share - 4.dp
-                val left = (total - labelWidth) * edge + total * ((node.x - edge) * 0.5f)
-                val align = when (targetEdge) { 0f -> TextAlign.Start; 1f -> TextAlign.End; else -> TextAlign.Center }
-                val visible = node.x >= -0.01f && node.x <= 1.01f
-                Box(Modifier.offset(x = left).width(labelWidth).alpha(if (visible) 1f else 0f)) { label(i, side, align) }
-            }
-        }
+private fun Labels(line: Line, height: androidx.compose.ui.unit.Dp, label: @Composable (Line.End, TextAlign) -> Unit) {
+    Row(Modifier.fillMaxWidth().height(height), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.weight(1f)) { label(line.last, TextAlign.Start) }
+        Box(Modifier.weight(1f)) { line.next?.let { label(it, TextAlign.End) } }
     }
 }
 
@@ -517,20 +433,13 @@ private sealed interface StopRow {
     data class Upcoming(val k: Int, val station: String, val time: Double) : StopRow { override val id get() = "u$k" }  // its place in the trip, its station, scheduled Unix s
 }
 
-/**
- * A cell of a fixed width (that of `template`, in the cell's font, and a "?"), its content
- * against the right edge and the "?" after it when `guess`, so values line up whether marked
- * or not.
- */
+/** A cell of a fixed width (that of `template`, in the cell's font), its content against the right edge. */
 @Composable
-private fun Cell(template: String, size: TextUnit, modifier: Modifier = Modifier, guess: Boolean = false, content: @Composable () -> Unit = {}) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Box(contentAlignment = Alignment.CenterEnd) {
-            Text(template, fontSize = size, style = Mono, color = Color.Transparent, maxLines = 1, softWrap = false)
-            // (as wide and as tall as its content needs: a header's label is in a bigger font than its column)
-            Box(Modifier.matchParentSize().wrapContentSize(Alignment.CenterEnd, unbounded = true), contentAlignment = Alignment.CenterEnd) { content() }
-        }
-        Text("?", fontSize = size, style = Mono, color = if (guess) Palette.secondary else Color.Transparent, maxLines = 1)
+private fun Cell(template: String, size: TextUnit, modifier: Modifier = Modifier, content: @Composable () -> Unit = {}) {
+    Box(modifier, contentAlignment = Alignment.CenterEnd) {
+        Text(template, fontSize = size, style = Mono, color = Color.Transparent, maxLines = 1, softWrap = false)
+        // (as wide and as tall as its content needs: a header's label is in a bigger font than its column)
+        Box(Modifier.matchParentSize().wrapContentSize(Alignment.CenterEnd, unbounded = true), contentAlignment = Alignment.CenterEnd) { content() }
     }
 }
 
@@ -542,41 +451,37 @@ private fun delay(seconds: Double): String {
 }
 
 /**
- * A stop's departure and dwell, in seconds into the recording, each marked when it is a guess
- * from when the train stood and moved rather than from the door chimes:
- *  - doors heard closing: it left then; it dwelt from the doors opening (else, a guess, from
- *    when it stopped);
- *  - still there, the doors not heard closing: as if it left now, so the times count up;
- *  - gone, the doors not heard closing: it left (a guess) when it was first moving, and dwelt
- *    (a guess) from the doors opening, else from when it stopped.
+ * A stop's departure and dwell, in seconds into the recording. It left when the doors last began
+ * to close, or, if they weren't heard to, when the wheels started; it dwelt from the wheels
+ * stopping to their starting. Still there, both count up to now. (A stop with no instance, as in
+ * a ride from before there were any: the same from the 1 Hz times.)
  */
-private class Timing(val dep: Int, val depGuess: Boolean, val dwell: Int, val dwellGuess: Boolean)
+private class Timing(val dep: Double, val dwell: Double)
 
 private fun timing(stop: Belief.Stop, second: Int): Timing {
-    val closed = stop.closed
-    if (closed != null) return Timing(closed, false, closed - (stop.opened ?: stop.stood), stop.opened == null)
-    val left = stop.left
-    if (left == null) {  // still there
-        val now = max(second, stop.stood)
-        return Timing(now, false, now - (stop.opened ?: stop.stood), stop.opened == null)
+    val i = stop.instance
+    if (i != null) {
+        val end = i.end ?: max(second + 1.0, i.start)
+        return Timing(i.lastClose ?: end, end - i.start)
     }
-    return Timing(left, true, left - (stop.opened ?: stop.stood), true)
+    val end = stop.left ?: max(second, stop.stood)
+    return Timing((stop.closed ?: end).toDouble(), (end - stop.stood).toDouble())
 }
 
 /** The three cells of a row: departure, delay and dwell. */
 @Composable
 private fun RowScope.Cells(
-    template: String, dep: String?, depGuess: Boolean = false, depGrey: Boolean = false,
-    delay: String? = null, dwell: String? = null, dwellGuess: Boolean = false,
+    template: String, dep: String?, depGrey: Boolean = false,
+    delay: String? = null, dwell: String? = null,
 ) {
-    Cell(template, 15.sp, Modifier.padding(start = 6.dp), depGuess) {
+    Cell(template, 15.sp, Modifier.padding(start = 6.dp)) {
         Text(dep ?: "–", fontSize = 15.sp, style = Mono, maxLines = 1, softWrap = false,
             color = if (depGrey || dep == null) Palette.secondary else LocalContentColor.current)
     }
-    Cell(DELAY_TEMPLATE, 13.sp, guess = depGuess) {
+    Cell(DELAY_TEMPLATE, 13.sp, Modifier.padding(start = 8.dp)) {
         if (delay != null) Text(delay, fontSize = 13.sp, style = Mono, color = Palette.secondary, maxLines = 1, softWrap = false)
     }
-    Cell(DWELL_TEMPLATE, 13.sp, Modifier.padding(start = 6.dp), dwellGuess) {
+    Cell(DWELL_TEMPLATE, 13.sp, Modifier.padding(start = 12.dp)) {
         if (dwell != null) Text(dwell, fontSize = 13.sp, style = Mono, color = Palette.secondary, maxLines = 1, softWrap = false)
     }
 }
@@ -590,8 +495,8 @@ private fun RowScope.Cells(
  * heard are in grey.
  *
  * Columns: when the train left (departure, a clock time as the phone shows them), how far that
- * was off the schedule (delay; only with a trip) and how long it stood with its doors open
- * (dwell), as [timing] makes them. A stop still to come shows only when it is scheduled to
+ * was off the schedule (delay; only with a trip) and how long it stood (dwell), as [timing]
+ * makes them. A stop's row brings up its [StopWidget]. A stop still to come shows only when it is scheduled to
  * leave, in grey. The trip ([short], or the override) heads the stops' column, with onSetTrip
  * a button to the trip sheet.
  *
@@ -619,13 +524,17 @@ internal fun StopsCard(
     editingTrip: Boolean = false,  // (the trip sheet open at first, for screenshots)
 ) {
     var editingTrip by remember { mutableStateOf(editingTrip && onSetTrip != null) }
+    var shown by remember { mutableStateOf<Int?>(null) }  // the stop whose widget is up (1 first)
     val context = LocalContext.current
     val clock = rememberClock()
     val template = remember(clock) { depTemplate(clock) }
-    fun clockTime(s: Int): String =
-        if (start == null) String.format(Locale.US, "%d:%02d", s / 60, s % 60) else clock.format(Date(start + s * 1000L))
+    fun clockTime(t: Double): String =
+        if (start == null) String.format(Locale.US, "%d:%02d", t.toInt() / 60, t.toInt() % 60) else clock.format(Date(start + (t * 1000).toLong()))
     val named = confidence > 0.6
     val mark = if (confidence > 0.9) "" else "?"
+    /** How the n-th stop is called. */
+    fun name(n: Int, stop: Belief.Stop?): String =
+        if (!named || stop == null) "Stop $n" else (stop.station?.let(::stationShortName) ?: "Not a station") + mark
     val whenAt = HashMap<String, Double>()
     for (s in schedule) whenAt.putIfAbsent(s.station, s.time)
     val rows = ArrayList<StopRow>()
@@ -656,34 +565,33 @@ internal fun StopsCard(
                 }
                 // (each label in the header's size, over a column as wide as the rows')
                 Cell(template, 15.sp, Modifier.padding(start = 6.dp)) { HeaderLabel("departure") }
-                Cell(DELAY_TEMPLATE, 13.sp) { HeaderLabel("delay") }
-                Cell(DWELL_TEMPLATE, 13.sp, Modifier.padding(start = 6.dp)) { HeaderLabel("dwell") }
+                Cell(DELAY_TEMPLATE, 13.sp, Modifier.padding(start = 8.dp)) { HeaderLabel("delay") }
+                Cell(DWELL_TEMPLATE, 13.sp, Modifier.padding(start = 12.dp)) { HeaderLabel("dwell") }
             }
             HorizontalDivider(color = Palette.separator, thickness = 0.5.dp)
             // only the rows scroll, under the header
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 for (row in rows) key(row.id) {
-                    Row(Modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    // (a stop with an instance: a button to its widget)
+                    val widget = (row as? StopRow.Observed)?.takeIf { it.stop?.instance != null }
+                    Row(Modifier.fillMaxWidth().let { m -> if (widget == null) m else m.clickable { shown = widget.n } }.height(28.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         when (row) {
                             is StopRow.Observed -> {
                                 val stop = row.stop
                                 val heard = stop?.opened != null || stop?.closed != null
                                 val station = stop?.station
-                                when {
-                                    !named || stop == null -> Text("Stop ${row.n}", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
-                                        modifier = Modifier.weight(1f))
-                                    station != null -> FitText(stationShortName(station) + mark, 15.sp, Modifier.weight(1f), minScale = 0.7f,
-                                        weight = FontWeight.SemiBold, color = if (heard) LocalContentColor.current else Palette.secondary)
-                                    else -> FitText("Not a station$mark", 15.sp, Modifier.weight(1f), minScale = 0.7f, color = Palette.secondary)
-                                }
+                                val place = named && stop != null
+                                FitText(name(row.n, stop), 15.sp, Modifier.weight(1f), minScale = 0.7f,
+                                    weight = if (place && station == null) null else FontWeight.SemiBold,
+                                    color = if (place && (!heard || station == null)) Palette.secondary else LocalContentColor.current)
                                 if (stop != null) {
                                     val t = timing(stop, second)
                                     val scheduled = station?.let { whenAt[it] }
                                     val at = start?.let { it / 1000.0 + t.dep }
                                     Cells(
-                                        template, clockTime(t.dep), t.depGuess,
+                                        template, clockTime(t.dep),
                                         delay = if (at != null && scheduled != null) delay(at - scheduled) else null,
-                                        dwell = String.format(Locale.US, "%d:%02d", t.dwell / 60, t.dwell % 60), dwellGuess = t.dwellGuess,
+                                        dwell = String.format(Locale.US, "%d:%02d", t.dwell.toInt() / 60, t.dwell.toInt() % 60),
                                     )
                                 } else {
                                     Cells(template, null)
@@ -698,6 +606,12 @@ internal fun StopsCard(
                     }
                 }
             }
+        }
+    }
+    shown?.let { n ->
+        val stop = stopLog.getOrNull(n - 1)
+        stop?.instance?.let {
+            StopSheet(name(n, stop), it, now = second + 1.0, scheduled = sinceStart(stop.station?.let(whenAt::get), start), onDismiss = { shown = null })
         }
     }
     if (editingTrip && onSetTrip != null) {

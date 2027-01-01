@@ -62,7 +62,7 @@ Three, behind a tab bar:
   2. where it is: north- or southbound, the last station and the next with the train
      between them and the distance from each, and how sure it is in a word, with the
      runner-up segment beside it while it isn't confident. From the wheels stopping at a
-     station until 5 s after they start again, the **stop widget** is there instead, the same size: the
+     station until 10 s after they start again, the **stop widget** is there instead, the same size: the
      station's name, a bar of time with a tick where the wheels stopped or started, where the
      doors began to open or close (an icon under it, and the bar coloured while the chime
      sounds) and at the scheduled departure (a clock), and how long the train has stood

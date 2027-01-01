@@ -28,7 +28,7 @@ How the iOS files map:
 | iOS (`ios/TrainRecorder/`) | Android |
 |---|---|
 | `Inference/Model, DSP, Features, Engine` | `core/…/inference/Model, Dsp, Features, Engine` |
-| `Inference/Along, Heading, Rumble, Patterns, Stations, LiveDial` | `core/…/inference/Along, Heading, Rumble, Patterns, Stations, LiveDial` |
+| `Inference/Along, Heading, Rumble, Patterns, Stations, StopEvents, LiveDial` | `core/…/inference/Along, Heading, Rumble, Patterns, Stations, StopEvents, LiveDial` |
 | `Inference/Drivers` (replay), `Inference/ReplaySources` | `core/…/inference/Replay` (with `FileSource`, `ReplayDump`) + `app/…/replay/ReplayPlayer` |
 | `replay-cli` (`bin/ios-replay-cli`) | `core/…/tools/ReplayTool` (`./gradlew :core:replay`) |
 | `Inference/SampleRide` | `core/…/inference/SampleRide` (the same ride from the same seed) |
@@ -37,7 +37,7 @@ How the iOS files map:
 | `RecordingStore` | `core/…/recording/Ride` + `app/…/store/RideStore` |
 | `Uploader, Backend` | `core/…/backend/Uploads, Api` + `app/…/store/Uploader` (WorkManager) |
 | `Account, Keychain, AppSettings` | `core/…/backend/Identity` + `app/…/store/Account`, `app/…/platform/Platform` |
-| `ContentView, BeliefView, BeliefCharts, HistoryScreen, SettingsScreen, UploadConsent` | `app/…/ui/MainScreen, BeliefView, BeliefCharts, HistoryScreen, SettingsScreen, Consent` (+ `Form`: the grouped-list pieces an iOS `Form` gives for free) |
+| `ContentView, BeliefView, StopWidget, BeliefCharts, HistoryScreen, SettingsScreen, UploadConsent` | `app/…/ui/MainScreen, BeliefView, StopWidget, BeliefCharts, HistoryScreen, SettingsScreen, Consent` (+ `Form`: the grouped-list pieces an iOS `Form` gives for free) |
 
 As on iOS, the model's port is a re-implementation and shares nothing with the Python code
 but `model.json` ([AGENTS.md](../AGENTS.md)): the build copies `../ios/TrainRecorder/model.json`
@@ -309,7 +309,7 @@ written so the Python pipeline reads them unchanged:
 ```
 
 - `core`: the features and engine on made-up sensor data; the sample ride through the
-  engine (every stop heard, every station named); the recording format (gzip files cut
+  engine (every stop heard, every station named, every stop's wheels and doors found at 10 Hz); the recording format (gzip files cut
   short, rides from meta.json and NTP, recording ids, sizes, trip and car numbers, the
   API's numbers with two decimals); looking a
   trip up by its name in the timetable the app is built with; the .m4a writer checked with
@@ -337,7 +337,7 @@ written so the Python pipeline reads them unchanged:
     `inferred` (the model's hash, the trajectory), the `.psf1.gz` record by record, the ride
     made from them and what sharing it sends, its statistics pending upload when it ends
     with sharing on, and gone when it's deleted;
-  - the Measure screen's tabs (and a trip override) and idle screen, the car and trip sheets,
+  - the Measure screen's tabs (and a trip override) and idle screen, the car, trip and stop sheets,
     the consent questions, History (with rides only shared, and a ride's screen, both tabs) and
     Settings (on a phone with a barometer, and Delete Shared Data) rendered from made-up
     beliefs and rides into

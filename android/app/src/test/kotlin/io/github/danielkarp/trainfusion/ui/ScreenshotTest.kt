@@ -11,10 +11,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import io.github.danielkarp.trainfusion.core.inference.AccelDial
 import io.github.danielkarp.trainfusion.core.inference.Belief
+import io.github.danielkarp.trainfusion.core.inference.StopInstance
 import io.github.danielkarp.trainfusion.core.inference.Quat
 import io.github.danielkarp.trainfusion.core.inference.Track
 import io.github.danielkarp.trainfusion.core.inference.Vec2
@@ -149,9 +155,48 @@ class ScreenshotTest {
     @Test
     fun atAStation() = shot("measure-station") {
         BeliefView(moving.copy(modeP = doubleArrayOf(0.02, 0.0, 0.0, 0.95, 0.03, 0.0), distanceSinceStop = 5.0, speedMean = 0.0, stops = 4,
-            stopLog = moving.stopLog + Belief.Stop(1225, 1214, 1218, null, "Redwood City"),
+            stopLog = moving.stopLog + Belief.Stop(1225, 1214, 1218, null, "Redwood City", instance = standing),
+            standing = Belief.Standing(standing, "Redwood City", 0.97, 4),
             place = moving.place!!.copy(last = "Redwood City", next = "Menlo Park", progress = 0.0, metresFromLast = 5.0, metresToNext = 3000.0)),
             started, null, "Listening…", Units(true))
+    }
+
+    /** At Redwood City, scheduled to leave at 1230: the doors opened, and still open. */
+    private val standing = instance(1214.3, null, StopInstance.Kind.WHEEL_STOP to 0.0, StopInstance.Kind.OPEN_START to 2.4, StopInstance.Kind.OPEN_END to 8.1)
+
+    private fun instance(start: Double, end: Double?, vararg events: Pair<StopInstance.Kind, Double>) =
+        StopInstance(1, start, end, events.map { StopInstance.Event(it.first, start + it.second) })
+
+    /** A stop whose doors closed twice, the second time around when it was scheduled to leave. */
+    private val longStop = instance(894.2, 1007.0,
+        StopInstance.Kind.WHEEL_STOP to 0.0, StopInstance.Kind.OPEN_START to 2.5, StopInstance.Kind.OPEN_END to 8.2,
+        StopInstance.Kind.CLOSE_START to 29.0, StopInstance.Kind.CLOSE_END to 37.0,
+        StopInstance.Kind.OPEN_START to 41.0, StopInstance.Kind.OPEN_END to 46.5,
+        StopInstance.Kind.CLOSE_START to 98.0, StopInstance.Kind.CLOSE_END to 106.1, StopInstance.Kind.WHEEL_START to 112.8)
+
+    @Test
+    fun stopSheet() = shot("sheet-stop") {
+        Column(Modifier.background(Palette.groupedBackground)) { StopSheetContent("San Carlos", longStop, 1235.0, 925.0) {} }
+    }
+
+    /** A row of the stops table brings up its stop's widget, and Done puts it away; a stop without one does nothing. */
+    @Test
+    fun aRowBringsUpItsStop() {
+        val stops = listOf(moving.stopLog[1], moving.stopLog[2].copy(instance = longStop))
+        compose.setContent {
+            TrainFusionTheme {
+                StopsCard(stops, 0.97, 1234, moving.trip, moving.schedule, started, Modifier)
+            }
+        }
+        compose.onNodeWithText("1:52").assertExists()  // its dwell: the instance's length
+        compose.onNodeWithText("Belmont").performClick()
+        compose.onNodeWithText("Done").assertDoesNotExist()
+        compose.onNodeWithText("San Carlos").performClick()
+        compose.onNodeWithText("Done").assertExists()
+        compose.onAllNodesWithContentDescription("Doors closing").assertCountEquals(2)
+        compose.onNodeWithContentDescription("Scheduled departure").assertExists()
+        compose.onNodeWithText("Done").performClick()
+        compose.onNodeWithText("Done").assertDoesNotExist()
     }
 
     @Test

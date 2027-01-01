@@ -305,7 +305,8 @@ private fun RideStops(ride: Ride, modifier: Modifier) {
         // (older recordings have no stopped_uptime_s: from the doors)
         val stood = stop.firstStationary ?: stop.doorsOpened ?: stop.doorsClosed ?: return@mapNotNull null
         Belief.Stop(at = second(stood), stood = second(stood), opened = stop.doorsOpened?.let(::second),
-            closed = stop.doorsClosed?.let(::second), station = stop.station, left = stop.lastStationary?.let(::second))
+            closed = stop.doorsClosed?.let(::second), station = stop.station, left = stop.lastStationary?.let(::second),
+            instance = stop.instance?.shifted(-origin))
     }
     StopsCard(
         log, ride.stationConfidence ?: 0.0, second = ride.ended?.let(::second) ?: log.lastOrNull()?.stood ?: 0,

@@ -256,7 +256,7 @@ struct StopTimeline {
     var current: Entry? { working.map { entry($0, end: nil) } }
 
     /// How long a stop is still shown once the train has left it, s.
-    private static let shownAfter = 5.0
+    private static let shownAfter = 10.0
 
     /// The stop at a station to show at time t: the one the train stands at, or has just left.
     func shown(at t: Double) -> Entry? {

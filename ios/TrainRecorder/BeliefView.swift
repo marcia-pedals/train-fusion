@@ -149,7 +149,7 @@ private struct StatusCard: View {
     }
 }
 
-/// Where the train is: while it stands at a station and for 5 s after, that stop as it unfolds
+/// Where the train is: while it stands at a station and for 10 s after, that stop as it unfolds
 /// (StopWidget);
 /// else the stop it last stood at, the next one, and how far along it has got. How it names
 /// them depends on how sure the model is of the station:

@@ -52,7 +52,44 @@ class Model(
     val stations: Map<String, Double>,  // the station layer's constants, and the rule for its stops
     val patterns: Map<String, Double>,  // model/patterns.py's: turning a schedule into stop patterns
     val pf: PF,  // model/pf.py's 1 Hz Rao-Blackwellized particle filter constants
+    val stop_events: StopEvents,
 ) {
+    /**
+     * The 10 Hz stop-event HMM (model/stop_events.py) and the constants of the stop instances
+     * made from it (model/stop_timeline.py).
+     */
+    @Serializable
+    class StopEvents(
+        val transitions: List<DoubleArray>,  // [from, to, probability]
+        val prior: DoubleArray,
+        val mode: IntArray,  // mode of every state, as in `Model.mode`
+        // lists of states
+        val open_chime: IntArray, val close_chime: IntArray, val close_gap: IntArray,
+        val fast_vetoed: IntArray, val chime_fast_vetoed: IntArray, val stop_penalized: IntArray,
+        // log-likelihood ratios of a chime, by the bins of its partials' prominences (dB)
+        val open_edges: List<DoubleArray>, val open_llr: List<DoubleArray>,
+        val close_edges: List<DoubleArray>, val close_llr: List<List<DoubleArray>>,
+        val accel_group: IntArray, val accel: Gauss, val da: Gauss, val hmag: Gauss,
+        val level_group: IntArray, val vib: Gauss, val sway_rest: Gauss, val sway_held: Gauss, val rumble: Gauss,
+        val constants: Constants,
+    ) {
+        @Serializable class Gauss(val mu: DoubleArray, val sd: DoubleArray)  // per group of states
+
+        @Serializable
+        class Constants(
+            val W_OPEN_CHIME: Double, val W_CLOSE_CHIME: Double, val W_ACCEL: Double, val W_DA: Double, val W_HMAG: Double,
+            val W_VIB: Double, val W_SWAY: Double, val W_RUMBLE: Double,
+            val W_FAST_VETO: Double, val W_CHIME_FAST: Double, val W_STOP_CTX: Double,
+            val V_FAST: Double, val V_CHIME_FAST: Double, val ACCEL_TURN_GATE: Double,
+            val ACCEL_OUTLIER_EPS: Double, val ACCEL_OUTLIER_SD: Double,
+            val LEVEL_OUTLIER_EPS: Double, val LEVEL_OUTLIER_FLOOR: Double,
+            val SETTLE_LAG_TICKS: Double, val LOOKBACK: Double, val HOLD_CONFIRM_S: Double,
+            val STATION_TOL_M: Double, val STATION_P_MIN: Double, val STATION_CHIME_MAX_M: Double,
+            val FORCE_CLOSE_V: Double, val FORCE_CLOSE_S: Double, val FORCE_CLOSE_SLOW_V: Double, val FORCE_CLOSE_MIN_AGE_S: Double,
+            val MERGE_DIST_M: Double, val MERGE_MAX_V: Double,
+        )
+    }
+
     @Serializable class Chime(val log_in: DoubleArray, val log_out: DoubleArray)
 
     @Serializable
@@ -183,6 +220,7 @@ class Model(
 /** What the app shows: the model's belief about one second, using only the past. */
 data class Belief(
     var stopLog: List<Stop> = emptyList(),  // oldest first
+    var standing: Standing? = null,  // from the wheels stopping at a station to 10 s after they start
     var track: Track? = null,  // where on the line it has been
     var place: Place? = null,  // null until the first stop, and while no station is likely enough
     var second: Int = 0,  // recording time this belief is about: the latest second that is complete
@@ -283,9 +321,18 @@ data class Belief(
         var closed: Int? = null,  // ... and of the door-close chime
         var station: String? = null,  // in the most likely explanation of the stops so far; null: not at a station
         var left: Int? = null,  // when the train was first moving again after it; null while still there
+        var instance: StopInstance? = null,  // the same stop at 10 Hz, if it was found there too
     ) {
         val id: Int get() = at
     }
+
+    /** The stop at a station the train is standing at, or has just left. */
+    data class Standing(
+        val instance: StopInstance,
+        val station: String?,  // the likeliest; null before there is any idea
+        val confidence: Double,  // its probability
+        val number: Int,  // which stop of the ride it is, 1 first
+    )
 
     /** One of the station layer's stop patterns ([StopPattern]) and P(it | the stops so far). */
     data class Pattern(
